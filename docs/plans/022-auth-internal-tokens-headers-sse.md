@@ -604,3 +604,24 @@ Rollback (not run): git revert --no-edit fa30366b..09cc2781 on main and push; fa
 No throwaway containers; temp files /tmp/t12-* removed; tree clean.
 
 No commits: nothing to integrate.
+
+### 2026-11-27 · T14 · done
+Convention changed: lilnas-auth stays the shipped default; going public = swap the label to
+middlewares=lilnas-cookie-strip, never remove it. The one place that explains why (the cookie) is
+reference/caveats.md, new subsection "Why every route carries a middleware"; the other four files
+point to it. Every mention of going public states the cost: errors while auth is down/restarting,
+still open to the internet with no login.
+Old "remove" instructions -> now:
+- docs/lilnas-expose.md:5 banner: adds "swap lilnas-auth for lilnas-cookie-strip, never remove the middleware"
+- docs/lilnas-expose.md:63 "Remove this label to make the route public" -> "Swap this label (never remove it)..."
+- docs/lilnas-expose.md paragraph after the snippet: full cookie text -> how to swap + cost + pointer to caveats.md
+- SKILL.md:22 "operator removes it deliberately" -> "swaps it to lilnas-cookie-strip, never removes it"
+- SKILL.md:195 completion message "remove the middlewares=lilnas-auth label" -> "swap ... to middlewares=lilnas-cookie-strip (never remove it)" + cost
+- examples/docker-compose.yml whoami "REMOVE this label / Removal is the deliberate opt-out" -> "SWAP this label; never remove it",
+  lilnas-auth active with the commented lilnas-cookie-strip line below; vite-app example gains the same commented swap
+- reference/convention.md:52 "REMOVE this label ... removal is the deliberate opt-out" -> "SWAP ... never remove it; swapping to lilnas-cookie-strip is the opt-out"
+- reference/caveats.md:45 "removal is the deliberate opt-out" -> "swapping ... never removing the middleware"
+Remaining "remove" hits are "never remove" or unrelated (compose down, networks, reaper, cookie strip).
+All five files failed prettier -c at base; I matched their style and didn't reformat them. The example compose file still parses (docker compose config -q).
+Checks all pass (jest: auth 1089, utils 34, download 112, dev 26, icloud-backup 24). No code/test changes.
+Temp logs /tmp/t14-* removed; no containers; tree clean.

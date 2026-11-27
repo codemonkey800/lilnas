@@ -1012,7 +1012,8 @@ phases:
         files:
           - docs/lilnas-expose.md
           - plugins/lilnas/skills/expose/
-        status: todo
+        status: done
+        commit: ad40bed1108cf8d0391e99b04c1d646f511255c8
         body: |-
           The expose convention puts a Docker Compose project outside this repo at
           `https://<name>.dev.lilnas.io`. It ships the `lilnas-auth` middleware by default and
