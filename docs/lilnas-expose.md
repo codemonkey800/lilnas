@@ -2,7 +2,7 @@
 
 This document covers how to expose a Docker Compose project running on the NAS host at `https://<name>.dev.lilnas.io` using the shared `lilnas-proxy` network and the production Traefik proxy.
 
-> **⚠️ Security:** Every exposed route is reachable from anywhere on the internet. Dev servers are typically unhardened — enable `lilnas-auth` gating for any route with data or debug surfaces. The example and skill both ship with gating active by default.
+> **⚠️ Security:** Every exposed route is reachable from anywhere on the internet. Dev servers are typically unhardened — enable `lilnas-auth` gating for any route with data or debug surfaces. The example and skill both ship with gating active by default; to go public, swap `lilnas-auth` for `lilnas-cookie-strip`, never remove the middleware.
 
 The guided path is the **`/lilnas:expose` skill** (recommended — includes safety guards, HMR config, and a live walkthrough). This document covers the manual path and install steps.
 
@@ -60,13 +60,13 @@ services:
       - traefik.http.routers.dev-<name>.entrypoints=websecure
       - traefik.http.routers.dev-<name>.tls=true
       - traefik.http.services.dev-<name>.loadbalancer.server.port=<port>
-      # Remove this label to make the route public:
+      # Swap this label (never remove it) to make the route public:
       - traefik.http.routers.dev-<name>.middlewares=lilnas-auth
       # Public, but without the visitor's lilnas session cookie (depends on auth being up):
       # - traefik.http.routers.dev-<name>.middlewares=lilnas-cookie-strip
 ```
 
-A route without `lilnas-auth` receives the signed-in visitor's lilnas session cookie (`__Secure-lilnas-auth.session_token`, scoped to `.lilnas.io`). That cookie passes `/verify` for every host the visitor may reach, so a dev server that logs or leaks request headers leaks a working session. Use `middlewares=lilnas-cookie-strip` instead to remove it; the cost is that the route depends on auth and returns errors while the auth backend is down or restarting. A gated route (`lilnas-auth`) never receives the cookie.
+To make a route public, swap `middlewares=lilnas-auth` for `middlewares=lilnas-cookie-strip`. The cost: the route returns errors while the auth backend is down or restarting, and it is still open to the internet with no login. A route with neither middleware is not part of the convention, because it receives the visitor's lilnas session cookie; see `plugins/lilnas/skills/expose/reference/caveats.md` (Why every route carries a middleware).
 
 Replace `<name>` with your chosen subdomain and `<port>` with the container-internal port.
 
@@ -108,7 +108,7 @@ When running a Vite or Next.js dev server behind Traefik, HMR WebSockets require
 
 ## Runnable example
 
-A `traefik/whoami` fixture is bundled at `plugins/lilnas/skills/expose/examples/docker-compose.yml`. It ships with `lilnas-auth` active and demonstrates the full label set.
+A `traefik/whoami` fixture is bundled at `plugins/lilnas/skills/expose/examples/docker-compose.yml`. It ships with `lilnas-auth` active, shows the `lilnas-cookie-strip` swap as the commented alternative, and demonstrates the full label set.
 
 ---
 

@@ -49,16 +49,18 @@ services:
       # Service: the container-internal port your app listens on
       - traefik.http.services.dev-<name>.loadbalancer.server.port=<port>
 
-      # Access control: REMOVE this label to make the route public (R11)
-      # Shipped active by default — removal is the deliberate opt-out.
+      # Access control: SWAP this label to make the route public (R11)
+      # Shipped active by default — never remove it; swapping to
+      # lilnas-cookie-strip is the deliberate opt-out.
       # lilnas-auth is the self-hosted ForwardAuth provider in apps/auth
       # (Google OAuth via Better Auth) — see infra/proxy.yml.
       - traefik.http.routers.dev-<name>.middlewares=lilnas-auth
-      # Public alternative that still strips the visitor's lilnas session cookie
-      # (depends on auth being up): middlewares=lilnas-cookie-strip
+      # Public alternative that strips the visitor's lilnas session cookie
+      # (depends on auth being up):
+      # - traefik.http.routers.dev-<name>.middlewares=lilnas-cookie-strip
 ```
 
-A route without `lilnas-auth` receives the signed-in visitor's lilnas session cookie, which passes `/verify` for every host the visitor may reach. `middlewares=lilnas-cookie-strip` removes it, at the cost of depending on auth (the route returns errors while the auth backend is down or restarting).
+To go public, swap `middlewares=lilnas-auth` for `middlewares=lilnas-cookie-strip`. The cost: the route returns errors while the auth backend is down or restarting, and it is still open to the internet with no login. A route with neither middleware is not part of the convention — it receives the visitor's lilnas session cookie; see `caveats.md` (Why every route carries a middleware).
 
 Replace `<name>` with your chosen subdomain label and `<port>` with the port your service listens on inside the container.
 

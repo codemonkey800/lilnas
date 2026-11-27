@@ -36,16 +36,17 @@ services:
       # Service — internal port of the whoami container
       - traefik.http.services.dev-whoami.loadbalancer.server.port=80
 
-      # Access control — REMOVE this label to make the route public.
-      # Shipped active by default: an authenticated user must log in via OAuth
-      # (apps/auth's lilnas-auth middleware) before reaching this service.
-      # Removal is the deliberate opt-out.
-      # A route without lilnas-auth receives the signed-in visitor's lilnas
-      # session cookie, which passes /verify for every host they may reach.
-      # To go public but strip that cookie, swap the label for this one
-      # (the route then depends on auth being up):
-      #   - traefik.http.routers.dev-whoami.middlewares=lilnas-cookie-strip
+      # Access control — SWAP this label to make the route public; never
+      # remove it. Shipped active by default: an authenticated user must log
+      # in via OAuth (apps/auth's lilnas-auth middleware) before reaching
+      # this service.
+      # To go public, swap it for the commented lilnas-cookie-strip label,
+      # which strips the visitor's lilnas session cookie. That route is open
+      # to the internet with no login and returns errors while the auth
+      # backend is down or restarting. A route with neither middleware is
+      # not part of the convention (see reference/caveats.md).
       - traefik.http.routers.dev-whoami.middlewares=lilnas-auth
+      # - traefik.http.routers.dev-whoami.middlewares=lilnas-cookie-strip
 
   # --- Vite dev server example (uncomment and adjust) ---
   # vite-app:
@@ -65,6 +66,8 @@ services:
   #     - traefik.http.routers.dev-vite-app.tls=true
   #     - traefik.http.services.dev-vite-app.loadbalancer.server.port=5173
   #     - traefik.http.routers.dev-vite-app.middlewares=lilnas-auth
+  #     # Public alternative (swap, never remove): lilnas-cookie-strip
+  #     # - traefik.http.routers.dev-vite-app.middlewares=lilnas-cookie-strip
   #
   # Add to vite.config.ts (v7):
   #   server:

@@ -38,13 +38,17 @@ Setting `certresolver` causes Traefik to issue a new per-host cert for the exact
 
 ## Routes are public by default
 
-Every exposed route is reachable at `https://<name>.dev.lilnas.io` from **anywhere on the internet** — no IP allowlist, no VPN, no authentication — unless the `lilnas-auth` middleware label is present.
+Every exposed route is reachable at `https://<name>.dev.lilnas.io` from **anywhere on the internet** — no IP allowlist, no VPN, no authentication — unless the `lilnas-auth` middleware label is present. `lilnas-cookie-strip` does not change that: a route carrying it is still open to anyone, with no login.
 
 Dev servers are typically **unhardened**: debug endpoints, seed data, source maps, no rate limiting, no input validation designed for adversarial traffic. Recommend gating any route that has data or debug surfaces behind `lilnas-auth`.
 
-The `examples/docker-compose.yml` bundled with this skill ships with `lilnas-auth` active by default; removal is the deliberate opt-out.
+The `examples/docker-compose.yml` bundled with this skill ships with `lilnas-auth` active by default. Going public means swapping that label to `middlewares=lilnas-cookie-strip` — never removing the middleware.
 
-A route without `lilnas-auth` also receives the signed-in visitor's lilnas session cookie (`__Secure-lilnas-auth.session_token`, scoped to `.lilnas.io`), which passes `/verify` for every host the visitor may reach. Anything on that dev server that logs or leaks request headers leaks a working session. `middlewares=lilnas-cookie-strip` removes the cookie, at the cost of depending on auth: the route returns errors while the auth backend is down or restarting. A gated route never receives the cookie.
+### Why every route carries a middleware
+
+A route with neither `lilnas-auth` nor `lilnas-cookie-strip` is not part of the convention. Such a route receives the signed-in visitor's lilnas session cookie (`__Secure-lilnas-auth.session_token`, scoped to `.lilnas.io`), which passes `/verify` for every host the visitor may reach. Anything on that dev server that logs or leaks request headers leaks a working session. A gated route never receives the cookie; `lilnas-cookie-strip` removes it before the request reaches the container.
+
+The cost of `lilnas-cookie-strip`: the route depends on auth and returns errors while the auth backend is down or restarting, and it is still open to the internet with no login.
 
 ---
 
