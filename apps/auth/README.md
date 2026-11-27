@@ -18,9 +18,10 @@ The session cookie is `__Secure-lilnas-auth.session_token`, scoped to `.lilnas.i
 
 - **Gated backends never do.** On an allow, `/verify` returns the request's cookies without any `lilnas-auth.` cookie, and the `lilnas-auth` middleware lists `Cookie` in `authResponseHeaders`, so Traefik forwards that sanitized `Cookie` header instead of the browser's.
 - **Routers with no auth can opt in to the same strip.** They carry the `lilnas-cookie-strip` middleware (forwardAuth to `http://auth:8081/strip-cookie`, which always allows). A router with it returns errors while the auth backend is down or restarting.
+- **Routers for apps that use no cookies drop every cookie.** `emby.lilnas.io` and `turbo.lilnas.io` each carry their own plain Traefik `headers` middleware (`emby-drop-cookies`, `turbo-drop-cookies`) that sets `customrequestheaders.Cookie` to an empty value, which deletes the `Cookie` request header. It is not forwardAuth and never calls the auth backend, so these routers keep working while auth is down. Only use it for an app that needs no cookie at all: turbo takes a bearer token from CI and Emby's clients send `X-Emby-Token`.
 - **Still receiving the cookie from a signed-in browser:**
   - `auth.lilnas.io`, which needs it.
-  - `emby.lilnas.io`, `immich.lilnas.io` and `turbo.lilnas.io`, left independent of auth uptime.
+  - `immich.lilnas.io`, left independent of auth uptime.
   - `rocky-roads.lilnas.io` (compose project `hop-road`, outside this repo).
   - Any dev route exposed without `lilnas-auth` or `lilnas-cookie-strip`.
 - **Rollback rule.** Once `Cookie` is in `authResponseHeaders`, the auth image must not be rolled back to one that predates the sanitized header, or gated backends lose all their cookies. Roll back by reverting on `main`.

@@ -85,4 +85,10 @@ services:
       - traefik.http.routers.emby.rule=Host(`emby.lilnas.io`)
       - traefik.http.routers.emby.entrypoints=websecure
       - traefik.http.routers.emby.tls.certresolver=le
+      # Drops every Cookie header before Emby sees the request, so a signed-in
+      # browser's lilnas session cookie never reaches it. A plain headers middleware, not
+      # forwardAuth: it does not depend on lilnas-auth being up. Only valid for an app that
+      # uses no cookies (Emby's clients authenticate with X-Emby-Token).
+      - traefik.http.routers.emby.middlewares=emby-drop-cookies
+      - traefik.http.middlewares.emby-drop-cookies.headers.customrequestheaders.Cookie=
 
