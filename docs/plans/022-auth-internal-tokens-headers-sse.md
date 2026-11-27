@@ -593,3 +593,14 @@ Checked:
 
 ### 2026-11-27 · H7 · approved
 Approved.
+
+### 2026-11-27 · T12 · done
+Pushed 09cc27813e97553fc069e75933e391ce8e82d60b to main (fast-forward from fa30366b). Rollback sha fa30366b93c63c10d9760334d6c83aac8d2a9d88.
+CI https://github.com/codemonkey800/lilnas/actions/runs/46083527087: success; auth image built + deployed, auth and auth-frontend recreated, nothing held back.
+Pre-push gates: ancestry ok; diff only apps/auth/** + docs/plans/**; deploy.yml adds only the ENFORCE line + comment; 24h of pre-push auth logs show only the two earlier probes (portal missing, dev forbidden on admin-check); all 4 caller tokens 64 chars.
+Prod: auth healthy with INTERNAL_TOKEN_ENFORCE=true. Own-token probes: download 200/200/400, icloud 200, dev 200, reaper 200. Portal no token and made-up token: 401 on all 4 routes. Out of scope: 403 ×3. /health 200, /verify 302 to login, /strip-cookie 200; auth-frontend /me 401, /health 200. Download /download/activity 200, giving an ok admin-check line (enforced=true). No "Failed to reach auth" in the 4 callers. Auth rejections since restart are only my probes; no token in the logs. Internet: /login 200, sonarr 302 to login, /admin/check and /internal/host-activity on auth.lilnas.io 404. No unhealthy, restarting or exited services.
+Plan checks all pass (jest: auth 1089, utils 34, download 112, dev 26, icloud-backup 24).
+Rollback (not run): git revert --no-edit fa30366b..09cc2781 on main and push; fallback LILNAS_TAG=fa30366b93c6 docker compose up -d auth auth-frontend in /opt/lilnas.
+No throwaway containers; temp files /tmp/t12-* removed; tree clean.
+
+No commits: nothing to integrate.
