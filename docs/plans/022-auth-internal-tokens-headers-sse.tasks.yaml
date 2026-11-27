@@ -955,7 +955,8 @@ phases:
           - infra/media.yml
           - apps/auth/src/verify/__tests__/router-cookie-coverage.spec.ts
           - apps/auth/README.md
-        status: todo
+        status: done
+        commit: 2cbdc7f36e64e5f23dbd47ccedccbf2822675486
         body: |-
           The lilnas session cookie is scoped to `.lilnas.io`, so a signed-in browser sends it to
           `turbo.lilnas.io` and `emby.lilnas.io`, which have no auth middleware and must not depend

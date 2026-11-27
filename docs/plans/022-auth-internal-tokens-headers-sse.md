@@ -625,3 +625,21 @@ Remaining "remove" hits are "never remove" or unrelated (compose down, networks,
 All five files failed prettier -c at base; I matched their style and didn't reformat them. The example compose file still parses (docker compose config -q).
 Checks all pass (jest: auth 1089, utils 34, download 112, dev 26, icloud-backup 24). No code/test changes.
 Temp logs /tmp/t14-* removed; no containers; tree clean.
+
+### 2026-11-27 · T13 · done
+Case taken: H1 said emby uses no cookies, so BOTH turbo and emby got the cookie-drop middleware
+(turbo-drop-cookies, emby-drop-cookies: plain Traefik headers middlewares setting
+customrequestheaders.Cookie= empty; not forwardAuth). EXEMPT is now only auth + immich;
+EXPECTED_DROPPED = ['emby', 'turbo'].
+Spec additions: dropped state in the exactly-one check; dropped set exact; every
+customrequestheaders.Cookie label must be empty; a drop middleware carries no other label; a router
+with a drop middleware has neither lilnas-auth nor lilnas-cookie-strip. Map-form labels with null
+values now read as empty (labelEntries).
+Shown to fail (then restored via git checkout): non-empty drop value on turbo -> 3 failed;
+emby router middlewares label removed -> 2 failed; turbo-drop-cookies added to gated storage-admin
+-> 3 failed (including the "neither lilnas-auth nor lilnas-cookie-strip" test).
+Infra files match the existing style (both failed prettier -c at base, untouched otherwise); no other
+label/service changed; infra/proxy.yml untouched. Not pushed; takes effect on the next push to main
+(CI recreates turbo and emby).
+Checks: all pass. jest auth 1093, utils 34, download 112, dev 26, icloud-backup 24. No containers;
+/tmp/t13-* removed; tree clean.
