@@ -669,3 +669,6 @@ Checked:
 - The refactor of collectRouters through serviceLabelSets could change which routers are found — router-cookie-coverage.spec.ts: The logic is the same: entries are trimmed once in serviceLabelSets and the ROUTER_LABEL match is unchanged.
 - Leftover instructions to remove the middleware in the expose skill — plugins/lilnas/skills/expose, docs/lilnas-expose.md: A grep for remov finds only 'never remove', compose-down teardown, the reaper, and the cookie-strip description.
 - Other docs might still describe turbo or emby as having no middleware — docs (excluding archive), apps/auth, plugins: The only mentions are in docs/plans/018, which is a historical plan.
+
+### 2026-11-28 · H9 · approved
+Approved.
