@@ -931,7 +931,7 @@ phases:
         after:
           - T12
         files: []
-        status: todo
+        status: approved
         body: |-
           Push 3 is live: the internal routes now refuse callers without a token. Read T12's
           table first: the four callers answer 200, another container gets 401, a caller outside

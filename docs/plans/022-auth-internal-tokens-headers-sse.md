@@ -643,3 +643,6 @@ label/service changed; infra/proxy.yml untouched. Not pushed; takes effect on th
 (CI recreates turbo and emby).
 Checks: all pass. jest auth 1093, utils 34, download 112, dev 26, icloud-backup 24. No containers;
 /tmp/t13-* removed; tree clean.
+
+### 2026-11-28 · H8 · approved
+Approved.
