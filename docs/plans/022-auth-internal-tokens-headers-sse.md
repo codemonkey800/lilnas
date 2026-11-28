@@ -646,3 +646,26 @@ Checks: all pass. jest auth 1093, utils 34, download 112, dev 26, icloud-backup 
 
 ### 2026-11-28 · H8 · approved
 Approved.
+
+### 2026-11-28 · Phase 4 · review cycle 1
+Phase 4 is clean. T12 committed nothing; its push and probes are claims a person should confirm against CI run 46083527087. T13 adds plain headers cookie-drop middlewares on turbo and emby plus the dropped state in the coverage spec, and T14 changes the expose convention from remove to swap, both as specified.
+
+Spec check:
+- extra: labelEntries: map-form labels with null values read as empty (apps/auth/src/verify/__tests__/router-cookie-coverage.spec.ts) — This was not asked for, but it is needed so a map-form `Cookie:` label with no value counts as a drop. It changes no behaviour for the current files.
+- extra: every Cookie request-header label is empty (extra test) (apps/auth/src/verify/__tests__/router-cookie-coverage.spec.ts) — An extra guard that a Cookie label never sets a value. It is consistent with the task.
+- unverifiable: T12: push to main, watch CI, verify enforcement in production (production / CI run https://github.com/codemonkey800/lilnas/actions/runs/46083527087) — No diff. The pushed sha 09cc2781, rollback sha fa30366b and probe results are claims in the notes; a person should confirm the CI run and the auth container's INTERNAL_TOKEN_ENFORCE.
+- unverifiable: Read the verdict of the human check on Emby (H1 checkpoint) — T13 says H1 found that Emby uses no cookies. A person should confirm that verdict before push 4 recreates emby.
+- unverifiable: Show the spec fails when the drop label is non-empty, when the middlewares label is removed, or when a drop middleware is added to a gated router (apps/auth/src/verify/__tests__/router-cookie-coverage.spec.ts) — T13 reports 3, 2 and 3 failures for these mutations. Reading the tests, each mutation should fail them, but the runs themselves are claims.
+
+Declined to judge:
+- The spec's DROP_KEY match is case-sensitive, so a lowercase customrequestheaders.cookie label would not count as a drop or be checked for emptiness. — The task says to keep Cookie capitalised and the spec enforces that form; a lowercase variant would fail the exactly-one-state test anyway for any lilnas.io router.
+- The rollback note in T12 reverts the whole push range fa30366b..09cc2781 instead of a single commit. — It is a report detail, not code, and reverting the push range is the intended rollback.
+- Prettier failures in infra/*.yml and the expose docs — They failed at base; the task says to match the style, and the diff does.
+
+Checked:
+- An empty Traefik label value may not remove the header — infra/shared.yml:58, infra/media.yml:93: This matches Traefik's documented way to remove a request header, customrequestheaders.<Header>= with an empty value. No other customrequestheaders.Cookie label exists in infra or apps.
+- A new middleware name could contain lilnas-auth, which apps/dev's compose-file.ts treats as gated — infra/shared.yml, infra/media.yml: The names turbo-drop-cookies and emby-drop-cookies do not contain the substring.
+- The coverage spec might not scan the files that hold the new labels — apps/auth/src/verify/__tests__/router-cookie-coverage.spec.ts composeFiles(): It scans apps/*/deploy.yml and infra/*.yml (not .dev.yml), which includes shared.yml and media.yml. Middleware labels are collected across every scanned file.
+- The refactor of collectRouters through serviceLabelSets could change which routers are found — router-cookie-coverage.spec.ts: The logic is the same: entries are trimmed once in serviceLabelSets and the ROUTER_LABEL match is unchanged.
+- Leftover instructions to remove the middleware in the expose skill — plugins/lilnas/skills/expose, docs/lilnas-expose.md: A grep for remov finds only 'never remove', compose-down teardown, the reaper, and the cookie-strip description.
+- Other docs might still describe turbo or emby as having no middleware — docs (excluding archive), apps/auth, plugins: The only mentions are in docs/plans/018, which is a historical plan.
