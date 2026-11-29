@@ -672,3 +672,80 @@ Checked:
 
 ### 2026-11-28 · H9 · approved
 Approved.
+
+### 2026-11-28 · T15 · done
+Pushed 3fd3cecc38209edcef07aa8d8716ad61be8e62d4 to main (09cc2781..3fd3cecc, fast-forward).
+Rollback sha: 09cc27813e97553fc069e75933e391ce8e82d60b.
+CI: https://github.com/codemonkey800/lilnas/actions/runs/46185654576, conclusion success.
+Deploy plan: rebuilt and recreated auth + auth-frontend (image rebuild triggered by the spec
+change); up -d recreated emby and turbo; radarr/sabnzbd/sonarr/storage stayed Running.
+Pre-checks: is-ancestor OK; diff touched only the allowed paths; the infra diff is only
+labels and comments on turbo (shared.yml) and emby (media.yml).
+Post-deploy:
+- turbo labels: routers.turbo.middlewares=turbo-drop-cookies, middlewares.turbo-drop-cookies.headers.customrequestheaders.Cookie=""
+- emby labels: routers.emby.middlewares=emby-drop-cookies, middlewares.emby-drop-cookies.headers.customrequestheaders.Cookie=""
+- turbo started 2026-11-28T20:23:02.08Z, emby 20:23:02.60Z (push 20:17:55Z)
+- Traefik not recreated (id c1a26eb8339d, started 2026-11-25T15:25:47Z); no log error names
+  turbo, emby or the *-drop-cookies middlewares. Errors seen: lilnas-auth@docker verify
+  failures while auth was recreated (20:22:58–20:23:01Z), context-canceled at 20:20Z (before
+  the deploy), and 4 on nexus-code@docker. All unrelated.
+- turbo log: bodyLimit configured, Registered static auth, listening on :3000. Clean start.
+Snapshot before == after (diff identical), with and without Cookie: a=1:
+  turbo / 404 application/json; turbo /v8/artifacts/status 200 application/json;
+  emby / 302; emby /web/index.html 200 text/html; emby /emby/System/Info/Public 200
+  application/json (keys Id, LocalAddresses, RemoteAddresses, ServerName, Version);
+  immich / 200 text/html; auth /login 200 text/html; sonarr / 302;
+  wss://emby.lilnas.io/embywebsocket handshake 101.
+I cannot see the headers the backends receive. The phase 1 test setup proved the label removes
+the Cookie header; this task only shows responses are unchanged when a cookie is sent.
+Rollback steps (not run): git revert 3fd3cecc (or the T13 commit 2cbdc7f3) on main, then
+git push origin main. CI then recreates turbo and emby without the middleware.
+All six plan checks pass (auth jest 1093/1093, utils 34, download 112, dev 26, icloud-backup 24).
+Temp dir /tmp/t15 removed; no throwaway containers; tree clean.
+
+No commits: nothing to integrate.
+
+### 2026-11-28 · H10 · approved
+Approved.
+
+### 2026-11-28 · Final report
+Run outcome: all 15 tasks done and all 10 checkpoints approved. Pushes to main: four (push 1 T4 at 91445071, push 2 T10 at fa30366b, push 3 T12 at 09cc2781, push 4 T15 at 3fd3cecc). Every push went through CI green and a production check. Run commits: `10fdba0e..HEAD`.
+
+Tasks:
+- T1 security headers, in-flight limit, x-powered-by off: done, 374a6bcb (plan commit 447c18dc).
+- T2 `/sse/pending` 401 without session, per-user stream cap: done, 4e3f470a.
+- T3 live rig on Traefik v3.7.15: done, 623437e1. 35 of 35 rows PASS, twice.
+- T4 push 1 (headers and SSE limits) to main: done, pushed 91445071; CI run 45892634636 green. Rollback ebedb27c.
+- T5 `InternalTokenGuard`, allow-and-log unless enforced: done, 1fb50540.
+- T6 `AuthClient` sends bearer token: done, 5defed8d.
+- T7 dev dashboard and idle reaper send bearer token: done, 39c7b747.
+- T8 four tokens generated, env files wired: done, 569b99d2. Values not printed.
+- T9 live check of each real client against an enforcing backend: done, 6a4a7ac6.
+- T10 push 2 (tokens sent and accepted, not required): done, pushed fa30366b; CI 45986299693 green.
+- T11 `INTERNAL_TOKEN_ENFORCE=true` on the auth backend: done, acf4a4ff.
+- T12 push 3 (enforcement): done, pushed 09cc2781; CI 46083527087 green. Own-token probes 200, out-of-scope probes 403, portal with no or made-up token 401.
+- T13 cookie-drop middleware on turbo and emby, coverage spec, README: done, 2cbdc7f3.
+- T14 expose convention: public dev routes swap to `lilnas-cookie-strip`, never remove the middleware: done, ad40bed1.
+- T15 push 4 (turbo and emby labels): done, pushed 3fd3cecc; CI 46185654576 green.
+
+Human checkpoints (all approved): H1 (emby uses no cookies, so emby also got the drop), H2 (auth DB dir tightened; October copy moved to /storage/backups/lilnas-auth/), H3 through H10 (go/no-go and post-push checks).
+
+Deviations:
+- Push 2 (T10) included `apps/icloud-backup/src/__tests__/deploy.spec.ts`, which was outside the gate's allowed list. It is T8's one-line expected-keys update, recorded in review cycle 1 before H5. It changes no deployed behaviour.
+- T13 added the cookie-drop to emby as well as turbo, because H1 found emby uses no cookies. The coverage spec's `EXEMPT` list is now only auth and immich.
+- T13 also made `labelEntries` read map-form labels with null values as empty. T3's rig changed two labels: `traefik.enable` is dropped and `tls.certresolver=le` became `tls=true`, both for the rig only.
+- T14 changed the expose convention from "remove the label to go public" to "swap `lilnas-auth` for `lilnas-cookie-strip`". Five files were touched, all of which already failed prettier at base; their style was matched, not reformatted.
+
+Review findings still open (not fixed in this run; no task was scheduled for them):
+- F1 (P2): `packages/utils/src/auth/client.ts:26`. `bearerFor` only trims. A token with CR, LF or NUL makes fetch throw a TypeError whose message quotes the header, and the callers log that message. Tokens are `openssl rand -hex 32`, so this is latent.
+- F2 (P2): `apps/dev/src/compose/compose-runner.service.ts:151` spawns compose with `...process.env`, and the dev dashboard's env now contains `AUTH_INTERNAL_TOKEN` (via `apps/dev/deploy.yml` `env_file`). Every compose child the dashboard runs inherits the token. No compose file uses it today.
+- Suspicion (trim asymmetry): `AuthClient` trims the token, but the guard hashes the raw `INTERNAL_TOKEN_*` value. The generated 64-hex values have no whitespace, and H6 and T12 confirmed the callers are recognised, so this is not an active fault.
+
+Open for the operator:
+- Traefik's `ipstrategy depth=0` keys the in-flight limit on the real client IP only if nothing sits in front of Traefik. Verified by reading `infra/proxy.yml`; the rig confirmed the control case, not production's ingress path.
+- The frontend-side behaviour for a signed-out pending tab (401, 5 s rebuild, 30 s poll) was read from the code, not observed in a browser.
+- The cookie-drop was verified only for unchanged responses with a cookie sent (T15). Which headers the backends receive was not observed in production.
+- Rollback for any push: `git revert` the push range on main, or set `LILNAS_TAG` to the previous sha for the affected service.
+
+### 2026-11-28 · Landed
+Squash-merge of `feat/auth-internal-tokens-headers-sse` into `main` as `feat(auth-internal-tokens-headers-sse): squash-merge Auth hardening 2: security headers, tokens on internal routes, SSE limits, cookie drop for turbo and emby`, authored as Jeremy Asuncion.
