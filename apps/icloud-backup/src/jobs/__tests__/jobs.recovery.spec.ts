@@ -10,6 +10,7 @@ import {
   type Harness,
   LOG,
   settle,
+  until,
 } from './helpers/harness'
 
 describe('JobsService: restarts and shutdown', () => {
@@ -104,13 +105,13 @@ describe('JobsService: restarts and shutdown', () => {
       expect(view.job).toMatchObject({ attempt: 3, retryAt: null })
     })
 
-    it('does not add the totals of a job that had reached Immich twice', async () => {
-      const { account, job } = await leftBehind('provisioning')
+    it('counts a job that had reached Immich twice once', async () => {
+      const { job } = await leftBehind('provisioning')
       await h.jobsRepo.update(job.id, {
         downloadedItems: 5,
         downloadedBytes: 50,
       })
-      await h.accounts.addTotals(account.id, 5, 50)
+      for (let i = 0; i < 5; i++) await h.file('alice', `${i}.jpg`, 10)
 
       await h.service.onApplicationBootstrap()
       await h.untilProcs(1, 'download')
@@ -120,12 +121,13 @@ describe('JobsService: restarts and shutdown', () => {
       expect(view.account).toMatchObject({ totalItems: 5, totalBytes: 50 })
     })
 
-    it('adds to what a half-finished download had already counted', async () => {
+    it('counts what a half-finished download had already written', async () => {
       const { job } = await leftBehind('downloading')
       await h.jobsRepo.update(job.id, {
         downloadedItems: 5,
         downloadedBytes: 50,
       })
+      for (let i = 0; i < 5; i++) await h.file('alice', `${i}.jpg`, 10)
       await h.service.onApplicationBootstrap()
       await h.untilProcs(1, 'download')
       const proc = h.procs.downloads[0]!
@@ -133,6 +135,27 @@ describe('JobsService: restarts and shutdown', () => {
       proc.exit(0)
       const view = await h.untilState(alice, 'done')
       expect(view.account).toMatchObject({ totalItems: 6, totalBytes: 58 })
+    })
+
+    it('re-counts the folders of idle accounts from disk on start', async () => {
+      const account = await h.seedAccount(alice, APPLE.alice)
+      await h.accounts.setTotals(
+        account.id,
+        { items: 1, bytes: 5 },
+        { backedUp: true },
+      )
+      await h.file('alice', '2023/a.heic', 40)
+      await h.file('alice', '2023/b.mov', 60)
+
+      await h.service.onApplicationBootstrap()
+      await until(
+        async () => (await h.accounts.findById(account.id))?.totalItems === 2,
+        'the folder to be re-counted',
+      )
+      expect(await h.accounts.findById(account.id)).toMatchObject({
+        totalItems: 2,
+        totalBytes: 100,
+      })
     })
 
     it('runs jobs of several people through the same download slots', async () => {

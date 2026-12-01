@@ -39,6 +39,7 @@ import {
   judgePasswordAttempt,
 } from './auth-failure'
 import { FifoGate } from './fifo-gate'
+import { measureFolder } from './folder-size'
 import {
   AUTH_EXIT_GRACE_MS,
   DISK_CHECK_MS,
@@ -223,6 +224,7 @@ export class JobsService
    * icloudpd skips what is already on disk.
    */
   async onApplicationBootstrap(): Promise<void> {
+    this.track(this.recountIdleAccounts())
     const rows = await this.jobsRepo.findNonTerminal()
     for (const job of rows) {
       try {
@@ -231,6 +233,30 @@ export class JobsService
         this.logger.error(
           { jobId: job.id, error: errorMessage(err) },
           'Could not recover a job',
+        )
+      }
+    }
+  }
+
+  /**
+   * Totals used to count only what each run downloaded, so accounts backed up
+   * before the totals came from disk are low. Re-count them once per start;
+   * accounts with a job in flight are counted when it finishes.
+   */
+  private async recountIdleAccounts(): Promise<void> {
+    const busy = new Set(
+      (await this.jobsRepo.findNonTerminal()).map(job => job.accountId),
+    )
+    const { photosRoot } = readConfig()
+    for (const account of await this.accounts.list()) {
+      if (!account.lastBackupAt || busy.has(account.id)) continue
+      try {
+        const totals = await measureFolder(join(photosRoot, account.slug))
+        await this.accounts.setTotals(account.id, totals)
+      } catch (err) {
+        this.logger.warn(
+          { accountId: account.id, error: errorMessage(err) },
+          'Could not count the files in a backup folder',
         )
       }
     }
@@ -1373,7 +1399,11 @@ export class JobsService
   // --- after the download ---
 
   private async completeBackup(run: Run): Promise<void> {
-    await this.accounts.addTotals(run.accountId, run.downloaded, run.bytes)
+    await this.accounts.setTotals(
+      run.accountId,
+      await measureFolder(join(readConfig().photosRoot, run.slug)),
+      { backedUp: true },
+    )
     await this.setState(run, 'provisioning')
 
     try {

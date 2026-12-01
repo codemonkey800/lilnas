@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common'
-import { asc, eq, sql } from 'drizzle-orm'
+import { asc, eq } from 'drizzle-orm'
 
 import { type Database, DB } from 'src/db/database'
 import { type Account, accounts } from 'src/db/schema'
@@ -116,15 +116,24 @@ export class AccountsRepo {
       .where(eq(accounts.id, id))
   }
 
-  /** Adds to the running totals and stamps `lastBackupAt`. */
-  async addTotals(id: string, items: number, bytes: number): Promise<void> {
+  /**
+   * Replaces the totals with what is on disk. `backedUp` also stamps
+   * `lastBackupAt`, for a backup that just finished; a re-count on its own
+   * leaves it alone.
+   */
+  async setTotals(
+    id: string,
+    totals: { items: number; bytes: number },
+    options: { backedUp?: boolean } = {},
+  ): Promise<void> {
+    const now = new Date()
     await this.db
       .update(accounts)
       .set({
-        totalItems: sql`${accounts.totalItems} + ${items}`,
-        totalBytes: sql`${accounts.totalBytes} + ${bytes}`,
-        lastBackupAt: new Date(),
-        updatedAt: new Date(),
+        totalItems: totals.items,
+        totalBytes: totals.bytes,
+        ...(options.backedUp ? { lastBackupAt: now } : {}),
+        updatedAt: now,
       })
       .where(eq(accounts.id, id))
   }

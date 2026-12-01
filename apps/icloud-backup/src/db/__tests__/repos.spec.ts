@@ -90,7 +90,7 @@ describe('db repositories (PGlite, real migrations)', () => {
       expect((await accounts.findById(b.id))?.appleId).toBeNull()
     })
 
-    it('stores the Immich link and adds to the totals', async () => {
+    it('stores the Immich link and replaces the totals', async () => {
       const a = await newAccount()
       await accounts.setImmich(a.id, {
         userId: 'iu',
@@ -98,8 +98,13 @@ describe('db repositories (PGlite, real migrations)', () => {
         email: 'x@example.com',
         createdByUs: true,
       })
-      await accounts.addTotals(a.id, 3, 5_000_000_000)
-      await accounts.addTotals(a.id, 2, 10)
+      await accounts.setTotals(a.id, { items: 3, bytes: 5_000_000_000 })
+      expect((await accounts.findById(a.id))?.lastBackupAt).toBeNull()
+      await accounts.setTotals(
+        a.id,
+        { items: 5, bytes: 5_000_000_010 },
+        { backedUp: true },
+      )
       expect(await accounts.findById(a.id)).toMatchObject({
         immichUserId: 'iu',
         immichLibraryId: 'il',
