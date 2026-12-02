@@ -23,7 +23,6 @@ const APP_ICONS: Record<string, IconName> = {
   'icloud-backup': 'grid',
   immich: 'monitor',
   'nexus-code': 'terminal',
-  'nexus-code-mbp': 'terminal',
   'nexus-code-work': 'terminal',
   prometheus: 'activity',
   radarr: 'film',
