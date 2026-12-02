@@ -868,7 +868,7 @@ describe('security dashboard: scanner probe panels', () => {
       for (const t of p.targets) {
         assert.ok(
           t.expr.includes(
-            '| RouterName !~ "nexus-code(-work)?@docker" or RequestPath !~ "[^?]*/@fs/.*"',
+            '| RouterName !~ "nexus-code(-work|-mbp)?@docker" or RequestPath !~ "[^?]*/@fs/.*"',
           ),
           `panel ${p.id} does not exclude nexus-code /@fs/ assets`,
         )
