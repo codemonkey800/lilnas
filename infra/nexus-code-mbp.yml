@@ -34,17 +34,8 @@ services:
       - traefik.http.routers.nexus-code-mbp.rule=Host(`nexus-code-mbp.lilnas.io`)
       - traefik.http.routers.nexus-code-mbp.entrypoints=websecure
       - traefik.http.routers.nexus-code-mbp.tls=true
-      # Order matters: lilnas-auth first, so an unauthenticated/ungranted
-      # request never reaches nexus-proxy-token-mbp or the backend.
-      - traefik.http.routers.nexus-code-mbp.middlewares=lilnas-auth,nexus-proxy-token-mbp
+      - traefik.http.routers.nexus-code-mbp.middlewares=lilnas-auth
       - traefik.http.services.nexus-code-mbp.loadbalancer.server.port=80
-      # The nexus-code instance behind this proxy runs on the MBP and is
-      # reached over an SSH reverse tunnel, so it is reachable without passing
-      # through Traefik. This middleware proves a request came through Traefik.
-      # It uses its own token (not nexus-code's), so the laptop never holds the
-      # server's. NEXUS_PROXY_TOKEN_MBP is a Compose-interpolation-only value
-      # from infra/.env.nexus-code, via this file's include: entry.
-      - traefik.http.middlewares.nexus-proxy-token-mbp.headers.customrequestheaders.X-Nexus-Proxy-Token=${NEXUS_PROXY_TOKEN_MBP}
 
 networks:
   lilnas-proxy:
