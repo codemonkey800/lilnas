@@ -5,23 +5,6 @@ x-logging: &default-logging
     max-file: '3'
 
 services:
-  yacht:
-    image: selfhostedpro/yacht:sha-dd5058b
-    restart: unless-stopped
-    logging: *default-logging
-    environment:
-      DISABLE_AUTH: true
-    volumes:
-      - /storage/app-data/yacht:/config
-      - /var/run/docker.sock:/var/run/docker.sock
-    labels:
-      - traefik.enable=true
-      - traefik.http.services.yacht.loadbalancer.server.port=8000
-      - traefik.http.routers.yacht.rule=Host(`yacht.lilnas.io`)
-      - traefik.http.routers.yacht.entrypoints=websecure
-      - traefik.http.routers.yacht.tls.certresolver=le
-      - traefik.http.routers.yacht.middlewares=lilnas-auth
-
   prometheus:
     image: prom/prometheus:v3.15.0
     restart: unless-stopped

@@ -92,11 +92,6 @@ export const SERVICE_META: Record<string, ServiceMeta> = {
     description: 'AI coding agent',
     icon: 'laptop',
   },
-  'yacht.lilnas.io': {
-    name: 'Yacht',
-    description: 'Container management',
-    icon: 'server',
-  },
   'storage.lilnas.io': {
     name: 'Storage',
     description: 'Object storage (MinIO)',

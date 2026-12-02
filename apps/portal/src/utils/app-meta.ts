@@ -36,7 +36,6 @@ const APP_ICONS: Record<string, IconName> = {
   traefik: 'layers',
   turbo: 'activity',
   'work-docs': 'file',
-  yacht: 'server',
 }
 
 export function getSubdomain(host: string): string {
