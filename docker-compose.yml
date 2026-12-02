@@ -16,7 +16,8 @@ include:
   - ./infra/media.yml
   - ./infra/minecraft.yml
   - ./infra/monitoring.yml
-  - ./infra/nexus-code-mbp.yml
+  - path: ./infra/nexus-code-mbp.yml
+    env_file: ./infra/.env.nexus-code.decrypted
   - ./infra/nexus-code-work.yml
   - ./infra/work-docs.yml
   - path: ./infra/nexus-code.yml
