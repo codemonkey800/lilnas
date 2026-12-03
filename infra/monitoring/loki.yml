@@ -29,6 +29,9 @@ schema_config:
 
 limits_config:
   retention_period: 2160h # 90 days
+  # Default 500. Applies before topk(), so the security dashboard's per-path
+  # panels hit it on any day a scanner probes 500+ distinct paths.
+  max_query_series: 5000
 
 compactor:
   working_directory: /loki/compactor
