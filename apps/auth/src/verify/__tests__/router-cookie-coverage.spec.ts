@@ -9,6 +9,10 @@ import { parse } from 'yaml'
 //   `traefik.http.middlewares.<name>.headers.customrequestheaders.Cookie=`
 //   (empty value), which deletes the whole Cookie header without calling the
 //   auth backend; only for apps that use no cookies,
+// - denied: it names an ipallowlist middleware whose only label is
+//   `traefik.http.middlewares.<name>.ipallowlist.sourcerange=127.0.0.1/32`,
+//   so Traefik answers 403 to every request and nothing reaches the app
+//   (the `<app>-metrics-deny` routers that hide /metrics paths),
 // - or named in EXEMPT below with a reason.
 // A new open router with none of these therefore fails here instead of
 // silently receiving lilnas-auth's session cookies.
@@ -24,6 +28,12 @@ const EXEMPT: Record<string, string> = {
 }
 
 const EXPECTED_DROPPED = ['emby', 'turbo']
+
+const EXPECTED_DENIED = [
+  'equations-metrics-deny',
+  'storage-metrics-deny',
+  'theater-metrics-deny',
+]
 
 const EXPECTED_STRIPPED = [
   'dashcam',
@@ -85,6 +95,9 @@ const MIDDLEWARE_LABEL = /^traefik\.http\.middlewares\.([^.]+)\.([^=]+)=(.*)$/
 
 const DROP_KEY = 'headers.customrequestheaders.Cookie'
 
+const DENY_KEY = 'ipallowlist.sourcerange'
+const DENY_RANGE = '127.0.0.1/32'
+
 // Every middleware label in the scanned files, keyed by middleware name.
 function collectMiddlewareLabels(): Map<string, MiddlewareLabel[]> {
   const byName = new Map<string, MiddlewareLabel[]>()
@@ -110,6 +123,20 @@ function dropMiddlewareNames(
   const names = new Set<string>()
   for (const [name, list] of labels) {
     if (list.some(l => l.key === DROP_KEY && l.value === '')) names.add(name)
+  }
+  return names
+}
+
+// A deny middleware is one some service labels with a loopback-only
+// ipallowlist. No request reaches Traefik from loopback, so it refuses all.
+function denyMiddlewareNames(
+  labels: Map<string, MiddlewareLabel[]>,
+): Set<string> {
+  const names = new Set<string>()
+  for (const [name, list] of labels) {
+    if (list.some(l => l.key === DENY_KEY && l.value === DENY_RANGE)) {
+      names.add(name)
+    }
   }
   return names
 }
@@ -148,14 +175,15 @@ function hasMiddleware(router: Router, middleware: string): boolean {
   )
 }
 
-function hasDropMiddleware(router: Router, drops: Set<string>): boolean {
-  return [...drops].some(name => hasMiddleware(router, name))
+function hasAnyMiddleware(router: Router, names: Set<string>): boolean {
+  return [...names].some(name => hasMiddleware(router, name))
 }
 
 describe('router cookie coverage', () => {
   const routers = collectRouters()
   const middlewareLabels = collectMiddlewareLabels()
   const drops = dropMiddlewareNames(middlewareLabels)
+  const denies = denyMiddlewareNames(middlewareLabels)
 
   it('finds the lilnas.io routers (guards the collector itself)', () => {
     const names = routers.map(r => r.name)
@@ -164,19 +192,22 @@ describe('router cookie coverage', () => {
   })
 
   it.each(routers.map(r => [r.name, r] as const))(
-    'router %s is exactly one of gated, stripped, dropped or exempt',
+    'router %s is exactly one of gated, stripped, dropped, denied or exempt',
     (name, router) => {
       const states = [
         hasMiddleware(router, GATED) ? 'gated' : undefined,
         hasMiddleware(router, STRIPPED) ? 'stripped' : undefined,
-        hasDropMiddleware(router, drops) ? 'dropped' : undefined,
+        hasAnyMiddleware(router, drops) ? 'dropped' : undefined,
+        hasAnyMiddleware(router, denies) ? 'denied' : undefined,
         name in EXEMPT ? 'exempt' : undefined,
       ].filter(Boolean)
 
       // Message names the router and file so a failure says what to fix.
       expect({ router: `${name} (${router.file})`, states }).toEqual({
         router: `${name} (${router.file})`,
-        states: [expect.stringMatching(/^(gated|stripped|dropped|exempt)$/)],
+        states: [
+          expect.stringMatching(/^(gated|stripped|dropped|denied|exempt)$/),
+        ],
       })
       expect(states).toHaveLength(1)
     },
@@ -200,7 +231,7 @@ describe('router cookie coverage', () => {
 
   it('the dropped set is exactly the expected routers', () => {
     const dropped = routers
-      .filter(r => hasDropMiddleware(r, drops))
+      .filter(r => hasAnyMiddleware(r, drops))
       .map(r => r.name)
       .sort()
     expect(dropped).toEqual(EXPECTED_DROPPED)
@@ -232,12 +263,42 @@ describe('router cookie coverage', () => {
   })
 
   it('a router with a drop middleware has neither lilnas-auth nor lilnas-cookie-strip', () => {
-    for (const router of routers.filter(r => hasDropMiddleware(r, drops))) {
+    for (const router of routers.filter(r => hasAnyMiddleware(r, drops))) {
       expect({
         router: router.name,
         gated: hasMiddleware(router, GATED),
         stripped: hasMiddleware(router, STRIPPED),
       }).toEqual({ router: router.name, gated: false, stripped: false })
+    }
+  })
+
+  it('the denied set is exactly the expected metrics-deny routers', () => {
+    const denied = routers
+      .filter(r => hasAnyMiddleware(r, denies))
+      .map(r => r.name)
+      .sort()
+    expect(denied).toEqual(EXPECTED_DENIED)
+  })
+
+  it('a deny middleware sets nothing but the loopback-only allowlist', () => {
+    expect(denies.size).toBeGreaterThan(0)
+    for (const name of denies) {
+      const labels = (middlewareLabels.get(name) ?? []).map(
+        l => `${l.key}=${l.value}`,
+      )
+      expect({ middleware: name, labels }).toEqual({
+        middleware: name,
+        labels: [`${DENY_KEY}=${DENY_RANGE}`],
+      })
+    }
+  })
+
+  it('a router with a deny middleware has no other middleware', () => {
+    for (const router of routers.filter(r => hasAnyMiddleware(r, denies))) {
+      expect({ router: router.name, middlewares: router.middlewares }).toEqual({
+        router: router.name,
+        middlewares: [expect.stringMatching(/-metrics-deny(@docker)?$/)],
+      })
     }
   })
 })

@@ -1,8 +1,8 @@
 x-logging: &default-logging
   driver: json-file
   options:
-    max-size: "10m"
-    max-file: "3"
+    max-size: '10m'
+    max-file: '3'
 
 services:
   storage:
@@ -33,6 +33,21 @@ services:
       - traefik.http.routers.storage.middlewares=lilnas-cookie-strip
       - traefik.http.routers.storage.service=storage
       - traefik.http.services.storage.loadbalancer.server.port=9000
+
+      # Metrics deny: 403 for MinIO's Prometheus endpoints on the public
+      # hostname (v2 /minio/v2/metrics/*, v3 /minio/metrics/v3, legacy
+      # /minio/prometheus/metrics). MINIO_PROMETHEUS_AUTH_TYPE stays public
+      # because Prometheus scrapes storage:9000 on the compose network, which
+      # never passes through Traefik. The allowlist only admits loopback,
+      # which no request to Traefik comes from, so everyone is refused.
+      # Priority 1000 beats the base router's rule-length priority.
+      - traefik.http.routers.storage-metrics-deny.rule=Host(`storage.lilnas.io`) && PathRegexp(`(?i)^/minio/(v2/metrics|metrics|prometheus)`)
+      - traefik.http.routers.storage-metrics-deny.entrypoints=websecure
+      - traefik.http.routers.storage-metrics-deny.tls.certresolver=le
+      - traefik.http.routers.storage-metrics-deny.priority=1000
+      - traefik.http.routers.storage-metrics-deny.service=storage
+      - traefik.http.routers.storage-metrics-deny.middlewares=storage-metrics-deny
+      - traefik.http.middlewares.storage-metrics-deny.ipallowlist.sourcerange=127.0.0.1/32
 
       # Dashboard
       - traefik.http.routers.storage-admin.rule=Host(`storage-admin.lilnas.io`)

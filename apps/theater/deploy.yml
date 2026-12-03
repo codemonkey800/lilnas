@@ -24,11 +24,21 @@ services:
       # rewrites don't proxy the WebSocket Upgrade handshake — Traefik does,
       # natively — so `/socket.io` must reach the backend without going
       # through the frontend's rewrite at all. Same same-host
-      # base-router-plus-PathPrefix-router pattern as apps/swole/deploy.yml's
-      # `swole-metrics-deny` router.
+      # base-router-plus-path-router pattern as `theater-metrics-deny` below.
       - traefik.http.routers.theater-ws.rule=Host(`theater.lilnas.io`) && PathPrefix(`/socket.io`)
       - traefik.http.routers.theater-ws.entrypoints=websecure
       - traefik.http.routers.theater-ws.tls.certresolver=le
       - traefik.http.routers.theater-ws.middlewares=lilnas-cookie-strip
       - traefik.http.routers.theater-ws.service=theater-ws
       - traefik.http.services.theater-ws.loadbalancer.server.port=8081
+      # Metrics deny: 403 for /api/metrics on the public hostname (the
+      # frontend rewrites /api to the backend, which serves prom-client
+      # there). Theater is not scraped by Prometheus at all. Case-insensitive
+      # because /API/metrics answers too. Loopback-only allowlist = nobody.
+      - traefik.http.routers.theater-metrics-deny.rule=Host(`theater.lilnas.io`) && PathRegexp(`(?i)^/api/metrics`)
+      - traefik.http.routers.theater-metrics-deny.entrypoints=websecure
+      - traefik.http.routers.theater-metrics-deny.tls.certresolver=le
+      - traefik.http.routers.theater-metrics-deny.priority=1000
+      - traefik.http.routers.theater-metrics-deny.service=theater
+      - traefik.http.routers.theater-metrics-deny.middlewares=theater-metrics-deny
+      - traefik.http.middlewares.theater-metrics-deny.ipallowlist.sourcerange=127.0.0.1/32

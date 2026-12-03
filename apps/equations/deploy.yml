@@ -8,8 +8,8 @@ services:
     logging:
       driver: json-file
       options:
-        max-size: "10m"
-        max-file: "3"
+        max-size: '10m'
+        max-file: '3'
     env_file:
       - .env.prod.decrypted
     labels:
@@ -19,3 +19,15 @@ services:
       - traefik.http.routers.equations.tls.certresolver=le
       - traefik.http.routers.equations.middlewares=lilnas-cookie-strip
       - traefik.http.services.equations.loadbalancer.server.port=8080
+      # Metrics deny: 403 for /metrics on the public hostname. Prometheus
+      # scrapes equations:8080/metrics on the compose network, not through
+      # Traefik. Case-insensitive because Express routes are (/METRICS
+      # answers too); Traefik already normalises //, %-escapes and dot
+      # segments before matching. Loopback-only allowlist = nobody.
+      - traefik.http.routers.equations-metrics-deny.rule=Host(`equations.lilnas.io`) && PathRegexp(`(?i)^/metrics`)
+      - traefik.http.routers.equations-metrics-deny.entrypoints=websecure
+      - traefik.http.routers.equations-metrics-deny.tls.certresolver=le
+      - traefik.http.routers.equations-metrics-deny.priority=1000
+      - traefik.http.routers.equations-metrics-deny.service=equations
+      - traefik.http.routers.equations-metrics-deny.middlewares=equations-metrics-deny
+      - traefik.http.middlewares.equations-metrics-deny.ipallowlist.sourcerange=127.0.0.1/32
