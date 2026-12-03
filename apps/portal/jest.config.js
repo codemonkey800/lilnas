@@ -6,7 +6,7 @@ module.exports = {
   testEnvironment: 'jsdom',
   rootDir: '.',
   roots: ['<rootDir>/src'],
-  testMatch: ['**/__tests__/**/*.tsx', '**/?(*.)+(spec|test).tsx'],
+  testMatch: ['**/__tests__/**/*.tsx', '**/?(*.)+(spec|test).{ts,tsx}'],
   setupFilesAfterEnv: ['<rootDir>/src/__tests__/setup-dom.ts'],
   transform: {
     // The app's tsconfig sets `jsx: "preserve"` because Next.js does the JSX

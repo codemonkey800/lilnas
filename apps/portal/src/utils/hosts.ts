@@ -1,9 +1,9 @@
 'use server'
 
 import fs from 'fs/promises'
-import type { Container } from 'node-docker-api'
-import { Docker } from 'node-docker-api'
 import path from 'path'
+
+import { listContainers } from 'src/utils/docker-engine'
 
 const HOST_REGEX = /Host\(`([\S]+\.lilnas\.io)`\)/
 
@@ -25,16 +25,13 @@ function extractHostsFromLabels(labels: string[]): string[] {
 }
 
 async function getHostsFromDocker(): Promise<string[]> {
-  const docker = new Docker({ socketPath: '/var/run/docker.sock' })
+  const containers = await listContainers()
 
-  const containers = await docker.container.list()
-  const runningContainers = containers
-    .filter((container: Container) => container.data.State === 'running')
-    .map((container: Container) => container.data)
-
-  return runningContainers.flatMap(container =>
-    extractHostsFromLabels(Object.values(container.Labels)),
-  )
+  return containers
+    .filter(container => container.State === 'running')
+    .flatMap(container =>
+      extractHostsFromLabels(Object.values(container.Labels ?? {})),
+    )
 }
 
 async function getHostsFromFiles(): Promise<string[]> {

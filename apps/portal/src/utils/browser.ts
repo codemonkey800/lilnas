@@ -5,9 +5,9 @@ import {
   stopContainer,
 } from 'src/utils/docker-engine'
 
-// Hardcoded on purpose: the portal holds the Docker socket, so nothing a
-// request sends may choose which container gets started or stopped. Must
-// match container_name in infra/browser.yml.
+// Hardcoded on purpose: nothing a request sends may choose which container
+// gets started or stopped. Must match container_name in infra/browser.yml and
+// the allow-list of portal-docker-proxy in apps/portal/deploy.yml.
 const CONTAINER_NAME = 'lilnas-browser'
 
 // Reachable over the shared compose network; used to tell "container

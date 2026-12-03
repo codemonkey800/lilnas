@@ -8,10 +8,16 @@ services:
     logging:
       driver: json-file
       options:
-        max-size: "10m"
-        max-file: "3"
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+        max-size: '10m'
+        max-file: '3'
+    environment:
+      # No Docker socket: Engine API calls go through portal-docker-proxy.
+      DOCKER_HOST: tcp://portal-docker-proxy:2375
+    depends_on:
+      - portal-docker-proxy
+    networks:
+      - default
+      - portal-docker-proxy
     labels:
       - traefik.enable=true
       - traefik.http.routers.portal.rule=Host(`portal.lilnas.io`)
@@ -19,3 +25,48 @@ services:
       - traefik.http.routers.portal.tls.certresolver=le
       - traefik.http.routers.portal.middlewares=lilnas-auth
       - traefik.http.services.portal.loadbalancer.server.port=8080
+      # Two networks now; Traefik can't reach the internal one.
+      - traefik.docker.network=lilnas_default
+
+  # Filtering Docker socket proxy: the only container here that mounts the
+  # socket. It answers only `portal`, only on the internal network below, and
+  # only the Engine API calls the portal makes (src/utils/hosts.ts lists
+  # running containers for the app grid; src/utils/browser.ts inspects,
+  # starts, stops and reads stats of lilnas-browser). Every other method or
+  # path gets 403/405. Patterns are anchored (^...$) by the proxy and match
+  # the path only, not the query string.
+  # Never publish a port or add Traefik labels to this service.
+  portal-docker-proxy:
+    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+    command:
+      - -listenip=0.0.0.0
+      - -allowfrom=portal
+      - -allowGET=(/containers/json|/containers/lilnas-browser/(json|stats))
+      - -allowPOST=/containers/lilnas-browser/(start|stop)
+      - -watchdoginterval=300
+      - -stoponwatchdog
+      - -shutdowngracetime=5
+    # The image runs as nobody (65534); 972 is the host's docker group, which
+    # owns /var/run/docker.sock.
+    group_add:
+      - '972'
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - portal-docker-proxy
+
+networks:
+  portal-docker-proxy:
+    internal: true

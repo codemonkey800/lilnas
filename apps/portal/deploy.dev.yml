@@ -6,13 +6,54 @@ services:
     logging:
       driver: json-file
       options:
-        max-size: "10m"
-        max-file: "3"
+        max-size: '10m'
+        max-file: '3'
+    environment:
+      # Same filtered access as production (see deploy.yml).
+      DOCKER_HOST: tcp://portal-docker-proxy:2375
+    depends_on:
+      - portal-docker-proxy
+    networks:
+      - default
+      - portal-docker-proxy
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
       - ../..:/source
     working_dir: /source
     labels:
       - traefik.enable=true
       - traefik.http.routers.portal.rule=Host(`portal.localhost`)
       - traefik.http.services.portal.loadbalancer.server.port=8080
+      - traefik.docker.network=lilnas-dev_default
+
+  # Mirrors portal-docker-proxy in deploy.yml; keep the allow-lists in sync.
+  # Never publish a port or add Traefik labels to this service.
+  portal-docker-proxy:
+    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+    command:
+      - -listenip=0.0.0.0
+      - -allowfrom=portal
+      - -allowGET=(/containers/json|/containers/lilnas-browser/(json|stats))
+      - -allowPOST=/containers/lilnas-browser/(start|stop)
+      - -shutdowngracetime=5
+    group_add:
+      - '972'
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - portal-docker-proxy
+
+networks:
+  portal-docker-proxy:
+    internal: true

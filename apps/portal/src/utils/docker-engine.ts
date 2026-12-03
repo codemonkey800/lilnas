@@ -1,6 +1,30 @@
 import http from 'http'
 
-const SOCKET_PATH = '/var/run/docker.sock'
+const DEFAULT_SOCKET_PATH = '/var/run/docker.sock'
+
+type Endpoint = { socketPath: string } | { host: string; port: number }
+
+/**
+ * Where to send Engine API requests, from DOCKER_HOST like the docker CLI:
+ * `tcp://host:port` (production: the filtering socket proxy in deploy.yml),
+ * `unix:///path`, or unset for the local socket.
+ */
+export function resolveEndpoint(
+  dockerHost = process.env.DOCKER_HOST,
+): Endpoint {
+  if (!dockerHost) return { socketPath: DEFAULT_SOCKET_PATH }
+
+  if (dockerHost.startsWith('unix://')) {
+    return { socketPath: dockerHost.slice('unix://'.length) }
+  }
+
+  const url = new URL(dockerHost)
+  if (url.protocol !== 'tcp:' && url.protocol !== 'http:') {
+    throw new Error(`Unsupported DOCKER_HOST: ${dockerHost}`)
+  }
+
+  return { host: url.hostname, port: Number(url.port || 2375) }
+}
 
 export interface ContainerState {
   Status:
@@ -14,6 +38,11 @@ export interface ContainerState {
   Running: boolean
   StartedAt: string
   FinishedAt: string
+}
+
+export interface ContainerSummary {
+  State: string
+  Labels: Record<string, string> | null
 }
 
 interface ContainerInspect {
@@ -40,7 +69,7 @@ export class DockerEngineError extends Error {
 
 function request(method: 'GET' | 'POST', path: string) {
   return new Promise<EngineResponse>((resolve, reject) => {
-    const req = http.request({ socketPath: SOCKET_PATH, method, path }, res => {
+    const req = http.request({ ...resolveEndpoint(), method, path }, res => {
       let body = ''
       res.setEncoding('utf8')
       res.on('data', (chunk: string) => (body += chunk))
@@ -70,6 +99,14 @@ async function expectOk(
   }
 
   return res
+}
+
+/**
+ * Running containers, as `GET /containers/json` returns them.
+ */
+export async function listContainers(): Promise<ContainerSummary[]> {
+  const res = await expectOk('GET', '/containers/json')
+  return JSON.parse(res.body) as ContainerSummary[]
 }
 
 /**
