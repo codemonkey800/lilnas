@@ -16,8 +16,8 @@ services:
     logging:
       driver: json-file
       options:
-        max-size: "10m"
-        max-file: "3"
+        max-size: '10m'
+        max-file: '3'
     mem_limit: 1g
     env_file:
       - .env.prod.decrypted
@@ -34,8 +34,26 @@ services:
       # dashboard only reads these.
       - /home/jeremy/lilnas:/home/jeremy/lilnas:ro
       - /home/jeremy/dev:/home/jeremy/dev:ro
+      # Secrets in the checkout the dashboard never needs, masked so a file
+      # read bug here can't leak them. Each target must exist on the host
+      # (the parent mount is read-only, so Docker can't create it) or the
+      # container won't start. This does not contain the socket above:
+      # anything that can drive the daemon can bind-mount these anyway.
+      #   .env.keys: dotenvx private keys for every committed .env.prod
+      - /dev/null:/home/jeremy/lilnas/.env.keys:ro
+    tmpfs:
+      # apps/tdr-code runs on the host from this checkout with a plaintext
+      # production .env (and a copy under .next/standalone); it has no
+      # deploy.dev.yml, so the dashboard skips it anyway.
+      - /home/jeremy/lilnas/apps/tdr-code:ro,size=4k
+      # .claude/settings.local.json holds local tool credentials.
+      - /home/jeremy/lilnas/.claude:ro,size=4k
     healthcheck:
-      test: ['CMD-SHELL', 'node -e "const h=require(''http'');h.get(''http://localhost:8081/health'',r=>process.exit(r.statusCode===200?0:1)).on(''error'',()=>process.exit(1))"']
+      test:
+        [
+          'CMD-SHELL',
+          'node -e "const h=require(''http'');h.get(''http://localhost:8081/health'',r=>process.exit(r.statusCode===200?0:1)).on(''error'',()=>process.exit(1))"',
+        ]
       interval: 30s
       timeout: 5s
       retries: 3
