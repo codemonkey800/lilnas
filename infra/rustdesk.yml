@@ -1,13 +1,27 @@
 x-logging: &default-logging
   driver: json-file
   options:
-    max-size: "10m"
-    max-file: "3"
+    max-size: '10m'
+    max-file: '3'
 
+# Key enforcement: `-k _` makes each server load the key pair in its working
+# directory (/root, i.e. /storage/app-data/rustdesk/id_ed25519{,.pub}) and
+# refuse clients whose configured Key does not match the public key.
+#
+# - hbbs checks the key on punch-hole (connect) requests, which only the
+#   controlling device sends. hbbs already defaults to `-k -`, which does the
+#   same as `_`; the flag is here to make it explicit.
+# - hbbr checks the key on every relay connection. Both ends of a relayed
+#   session connect to hbbr, so the controlling device AND the controlled
+#   machine must have the Key field set (Settings > Network > ID/Relay
+#   server > Key). hbbr's default is no key, so this is the actual change.
+#
+# Port 21114 (the Pro web console) is forwarded on the router but nothing
+# here listens on it.
 services:
   rustdesk-hbbs:
     image: rustdesk/rustdesk-server:1.1.16
-    command: hbbs
+    command: hbbs -k _
     restart: unless-stopped
     logging: *default-logging
     ports:
@@ -21,7 +35,7 @@ services:
 
   rustdesk-hbbr:
     image: rustdesk/rustdesk-server:1.1.16
-    command: hbbr
+    command: hbbr -k _
     restart: unless-stopped
     logging: *default-logging
     ports:
