@@ -17,9 +17,10 @@
 #     too); everything else, including this repo, one container at a time.
 #   - Never touches lilnas-traefik / lilnas-auth, whatever their labels say.
 #
-# Needs read-write access to the Docker socket to stop/rm containers -- see
-# reaper.sh for exactly what it does with that access (inspect/stop/rm
-# against enrolled containers and their project siblings, nothing else).
+# No Docker socket of its own: Engine API calls go through
+# dev-idle-reaper-docker-proxy below, which allows only listing containers and
+# stopping/removing a container by full ID. reaper.sh decides which IDs
+# (enrolled containers and their project siblings, never the denylist).
 
 services:
   dev-idle-reaper:
@@ -36,9 +37,60 @@ services:
       - DEFAULT_MAX_IDLE_HOURS=2
       - AUTH_URL=http://auth:8081
       - DEV_PROJECTS_ROOT=/home/jeremy/dev
+      - DOCKER_HOST=tcp://dev-idle-reaper-docker-proxy:2375
+    depends_on:
+      - dev-idle-reaper-docker-proxy
+    networks:
+      # default reaches auth; the proxy network reaches the Docker API.
+      - default
+      - dev-idle-reaper-docker-proxy
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
       - dev-idle-reaper-state:/var/lib/reaper
+
+  # Filtering Docker socket proxy: the only container here that mounts the
+  # socket. It answers only `dev-idle-reaper`, only on the internal network
+  # below, and only the three calls reaper.sh makes:
+  #   GET    /containers/json        list (reaper adds ?all=true)
+  #   POST   /containers/<id>/stop   stop, by full 64-hex container ID
+  #   DELETE /containers/<id>        remove, by full 64-hex container ID
+  # Every other method or path gets 403/405. Patterns are anchored (^...$) by
+  # the proxy and match the path only, not the query string.
+  # Never publish a port or add Traefik labels to this service.
+  dev-idle-reaper-docker-proxy:
+    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+    command:
+      - -listenip=0.0.0.0
+      - -allowfrom=dev-idle-reaper
+      - -allowGET=/containers/json
+      - -allowPOST=/containers/[0-9a-f]{64}/stop
+      - -allowDELETE=/containers/[0-9a-f]{64}
+      - -watchdoginterval=300
+      - -stoponwatchdog
+      - -shutdowngracetime=5
+    # The image runs as nobody (65534); 972 is the host's docker group, which
+    # owns /var/run/docker.sock.
+    group_add:
+      - '972'
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - dev-idle-reaper-docker-proxy
+
+networks:
+  dev-idle-reaper-docker-proxy:
+    internal: true
 
 volumes:
   dev-idle-reaper-state:

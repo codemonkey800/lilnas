@@ -57,6 +57,10 @@ DEFAULT_MAX_IDLE_HOURS="${DEFAULT_MAX_IDLE_HOURS:-2}"
 AUTH_URL="${AUTH_URL:-http://auth:8081}"
 AUTH_INTERNAL_TOKEN="${AUTH_INTERNAL_TOKEN:-}"
 DEV_PROJECTS_ROOT="${DEV_PROJECTS_ROOT:-/home/jeremy/dev}"
+# Engine API endpoint, docker-CLI style: tcp://host:port (production: the
+# filtering dev-idle-reaper-docker-proxy in deploy.yml), unix:///path, or
+# unset for the local socket.
+DOCKER_HOST="${DOCKER_HOST:-unix:///var/run/docker.sock}"
 STATE_DIR="/var/lib/reaper"
 STATE_FILE="$STATE_DIR/state.json"
 
@@ -105,7 +109,36 @@ log() {
 }
 
 docker_api() {
-    curl -s --unix-socket /var/run/docker.sock "http://localhost$1"
+    # $1=path [$2=method, default GET] -- prints the body; fails on transport
+    # errors and HTTP >= 400 (the proxy answers 403/405 to anything off its
+    # allow-list). A stop waits out the container's stop timeout, hence 60s.
+    api_path="$1"
+    api_method="${2:-GET}"
+    case "$DOCKER_HOST" in
+    unix://*)
+        curl -sS --fail --max-time 60 -X "$api_method" \
+            --unix-socket "${DOCKER_HOST#unix://}" "http://localhost$api_path"
+        ;;
+    tcp://*)
+        curl -sS --fail --max-time 60 -X "$api_method" \
+            "http://${DOCKER_HOST#tcp://}$api_path"
+        ;;
+    *)
+        log "unsupported DOCKER_HOST: $DOCKER_HOST" >&2
+        return 1
+        ;;
+    esac
+}
+
+remove_containers() {
+    # $@=container IDs -- stop then remove each, the way `docker stop` +
+    # `docker rm` did (no force, no volume removal).
+    for id in "$@"; do
+        docker_api "/containers/$id/stop" POST >/dev/null \
+            || log "stop $id failed"
+        docker_api "/containers/$id" DELETE >/dev/null \
+            || log "remove $id failed"
+    done
 }
 
 state_set() {
@@ -253,9 +286,7 @@ poll_once() {
         reap)
             log "$key: idle ${idle}h (>= ${max}h), $users users in the last ${max}h -- stopping and removing $names"
             # shellcheck disable=SC2086 # $ids is a space-separated ID list
-            docker stop $ids >/dev/null 2>&1
-            # shellcheck disable=SC2086
-            docker rm $ids >/dev/null 2>&1
+            remove_containers $ids
             for id in $ids; do state_drop "$id"; done
             ;;
         exempt)
@@ -275,7 +306,7 @@ poll_once() {
 }
 
 if [ -n "$AUTH_INTERNAL_TOKEN" ]; then auth_token_state=set; else auth_token_state=unset; fi
-log "dev-idle-reaper starting (poll every ${POLL_INTERVAL_SECONDS}s, default max idle ${DEFAULT_MAX_IDLE_HOURS}h, auth ${AUTH_URL}, auth token ${auth_token_state}, project root ${PROJECTS_ROOT_PREFIX})"
+log "dev-idle-reaper starting (poll every ${POLL_INTERVAL_SECONDS}s, default max idle ${DEFAULT_MAX_IDLE_HOURS}h, auth ${AUTH_URL}, auth token ${auth_token_state}, project root ${PROJECTS_ROOT_PREFIX}, docker ${DOCKER_HOST})"
 
 while true; do
     poll_once
