@@ -22,6 +22,10 @@ services:
       # Serves Prometheus metrics on 8081 (api) and 8082 (microservices) inside
       # the container; scraped by infra/monitoring/prometheus.yml, no published port.
       IMMICH_TELEMETRY_INCLUDE: all
+      # v3.4.x passes its default host "::" to the OTel Prometheus exporter,
+      # which builds the unparseable base URL http://:::8081/ and answers every
+      # scrape with 400. The Docker network is IPv4-only, so 0.0.0.0 loses nothing.
+      IMMICH_HOST: 0.0.0.0
     depends_on:
       - immich-redis
       - immich-database
