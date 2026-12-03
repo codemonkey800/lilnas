@@ -1,7 +1,7 @@
-import { existsSync } from 'fs'
-import { Docker } from 'node-docker-api'
-
-import { CommandsService } from 'src/commands/command.service'
+import {
+  CommandsService,
+  RESTART_EXIT_DELAY_MS,
+} from 'src/commands/command.service'
 import { TdrBotMetricsService } from 'src/tdr-bot-metrics.service'
 
 jest.mock('necord', () => {
@@ -16,22 +16,9 @@ jest.mock('necord', () => {
   }
 })
 
-jest.mock('fs', () => ({
-  ...jest.requireActual('fs'),
-  existsSync: jest.fn(),
-}))
-
-jest.mock('os', () => ({
-  ...jest.requireActual('os'),
-  hostname: jest.fn(() => 'abc123def456'),
-}))
-
 jest.mock('src/utils/crumbl', () => ({
   getWeeklyCookiesMessages: jest.fn(),
 }))
-
-const mockExistsSync = existsSync as jest.MockedFunction<typeof existsSync>
-const MockDocker = Docker as unknown as jest.Mock
 
 function createInteraction() {
   return {
@@ -49,35 +36,92 @@ function createService() {
 }
 
 describe('CommandsService.restart', () => {
+  const originalSelfRestart = process.env.SELF_RESTART
+  let kill: jest.SpyInstance
+
   beforeEach(() => {
-    jest.clearAllMocks()
+    jest.useFakeTimers()
+    kill = jest.spyOn(process, 'kill').mockImplementation(() => true)
   })
 
-  it('restarts only its own container, looked up by hostname', async () => {
-    const restart = jest.fn().mockResolvedValue(undefined)
-    const get = jest.fn(() => ({ restart }))
-    MockDocker.mockImplementation(() => ({ container: { get } }))
-    mockExistsSync.mockReturnValue(true)
+  afterEach(() => {
+    jest.useRealTimers()
+    kill.mockRestore()
+    if (originalSelfRestart === undefined) {
+      delete process.env.SELF_RESTART
+    } else {
+      process.env.SELF_RESTART = originalSelfRestart
+    }
+  })
+
+  it('replies, then sends itself SIGTERM so the restart policy brings it back', async () => {
+    process.env.SELF_RESTART = 'true'
 
     const interaction = createInteraction()
     await createService().restart([interaction] as never)
 
-    expect(get).toHaveBeenCalledWith('abc123def456')
-    expect(restart).toHaveBeenCalledTimes(1)
     expect(interaction.reply).toHaveBeenCalledWith(
       expect.stringContaining('Restarting TDR bot'),
     )
+    expect(kill).not.toHaveBeenCalled()
+
+    jest.advanceTimersByTime(RESTART_EXIT_DELAY_MS)
+
+    expect(kill).toHaveBeenCalledTimes(1)
+    expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM')
   })
 
-  it('refuses to restart when no Docker socket is mounted', async () => {
-    mockExistsSync.mockReturnValue(false)
+  it('only signals after the reply has been sent', async () => {
+    process.env.SELF_RESTART = 'true'
+
+    let resolveReply!: () => void
+    const interaction = createInteraction()
+    interaction.reply.mockReturnValue(
+      new Promise<void>(resolve => (resolveReply = resolve)),
+    )
+
+    const pending = createService().restart([interaction] as never)
+    jest.advanceTimersByTime(RESTART_EXIT_DELAY_MS * 5)
+    expect(kill).not.toHaveBeenCalled()
+
+    resolveReply()
+    await pending
+    jest.advanceTimersByTime(RESTART_EXIT_DELAY_MS)
+
+    expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM')
+  })
+
+  it('still restarts when the reply fails', async () => {
+    process.env.SELF_RESTART = 'true'
 
     const interaction = createInteraction()
-    await createService().restart([interaction] as never)
+    interaction.reply.mockRejectedValue(new Error('Unknown interaction'))
 
-    expect(MockDocker).not.toHaveBeenCalled()
-    expect(interaction.reply).toHaveBeenCalledWith(
-      'Restart is unavailable in this environment',
-    )
+    await expect(
+      createService().restart([interaction] as never),
+    ).resolves.toBeUndefined()
+    jest.advanceTimersByTime(RESTART_EXIT_DELAY_MS)
+
+    expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM')
   })
+
+  it.each([undefined, 'false', ''])(
+    'refuses to restart when SELF_RESTART is %p',
+    async value => {
+      if (value === undefined) {
+        delete process.env.SELF_RESTART
+      } else {
+        process.env.SELF_RESTART = value
+      }
+
+      const interaction = createInteraction()
+      await createService().restart([interaction] as never)
+      jest.advanceTimersByTime(RESTART_EXIT_DELAY_MS * 5)
+
+      expect(interaction.reply).toHaveBeenCalledWith(
+        'Restart is unavailable in this environment',
+      )
+      expect(kill).not.toHaveBeenCalled()
+    },
+  )
 })

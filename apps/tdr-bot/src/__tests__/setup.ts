@@ -186,24 +186,6 @@ jest.mock('minio', () => ({
   })),
 }))
 
-// Mock node-docker-api
-jest.mock('node-docker-api', () => ({
-  Docker: jest.fn().mockImplementation(() => ({
-    container: {
-      list: jest.fn().mockResolvedValue([]),
-      get: jest.fn().mockImplementation((_id: string) => {
-        void _id
-        return {
-          status: jest.fn().mockResolvedValue({ state: { Status: 'running' } }),
-          start: jest.fn().mockResolvedValue(undefined),
-          stop: jest.fn().mockResolvedValue(undefined),
-          logs: jest.fn().mockResolvedValue({ on: jest.fn() }),
-        }
-      }),
-    },
-  })),
-}))
-
 // Mock axios for equation service
 jest.mock('axios')
 

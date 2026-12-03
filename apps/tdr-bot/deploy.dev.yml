@@ -99,8 +99,8 @@ services:
       # by the download dev container.
       - '127.0.0.1:8091:8080'
 
-    # No /var/run/docker.sock: /restart reports itself unavailable here, so a
-    # dev instance can never restart containers on the production host.
+    # No SELF_RESTART: /restart reports itself unavailable here, because
+    # `nest start -w` would leave an exited backend down until the next edit.
     volumes:
       - ../..:/source
       # The host's node_modules are built for node 24 and this image runs

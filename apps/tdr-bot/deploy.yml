@@ -1,8 +1,8 @@
 x-logging: &default-logging
   driver: json-file
   options:
-    max-size: "10m"
-    max-file: "3"
+    max-size: '10m'
+    max-file: '3'
 
 services:
   tdr-bot-db:
@@ -41,13 +41,15 @@ services:
     logging: *default-logging
     environment:
       POSTGRES_HOST: tdr-bot-db
+      # /restart exits the bot and relies on `restart: unless-stopped` above to
+      # start it again; no Docker socket needed. Drop this if the restart
+      # policy ever goes away.
+      SELF_RESTART: 'true'
     env_file:
       - .env.prod.decrypted
     depends_on:
       tdr-bot-db:
         condition: service_healthy
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
     labels:
       - traefik.enable=true
       - traefik.http.routers.tdr.rule=Host(`tdr.lilnas.io`)
