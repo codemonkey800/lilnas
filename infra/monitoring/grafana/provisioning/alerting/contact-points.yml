@@ -1,0 +1,72 @@
+# Where Grafana alerts go: the Discord channel #tdr-alerts, through a channel
+# webhook. The webhook URL is a secret: it comes from
+# DISCORD_ALERTS_WEBHOOK_URL in infra/.env.grafana (encrypted, loaded by the
+# grafana service through env_file). See docs/monitoring.md, Alerting.
+#
+# Grafana refuses to start if url is empty, so infra/monitoring.yml loads a
+# placeholder from ../../grafana-defaults.env first; the secret overrides it.
+# Only contact point settings expand $__env{...}; templates and rules do not.
+apiVersion: 1
+
+templates:
+  - orgId: 1
+    name: lilnas-discord
+    template: |
+      {{ define "lilnas.discord.title" -}}
+      {{ if eq .Status "firing" }}[FIRING]{{ else }}[RESOLVED]{{ end }} {{ .CommonLabels.alertname }}
+      {{- end }}
+
+      {{ define "lilnas.discord.message" -}}
+      {{ range .Alerts -}}
+      {{ if eq .Status "firing" }}**{{ .Annotations.summary }}**{{ else }}Resolved: {{ .Annotations.summary }}{{ end }}
+      {{ with .Annotations.description }}{{ . }}
+      {{ end }}
+      {{- end }}
+      {{- end }}
+
+contactPoints:
+  # Alerts about a condition (a burst, a spike): sends FIRING and RESOLVED.
+  - orgId: 1
+    name: tdr-alerts
+    receivers:
+      - uid: tdr-alerts-discord
+        type: discord
+        disableResolveMessage: false
+        settings:
+          url: $__env{DISCORD_ALERTS_WEBHOOK_URL}
+          title: '{{ template "lilnas.discord.title" . }}'
+          message: '{{ template "lilnas.discord.message" . }}'
+          use_discord_username: false
+
+  # Alerts about a single event (a new login source, one probe that got an
+  # answer): the "resolved" that follows ten minutes later says nothing, so
+  # only FIRING is sent. Same channel and webhook.
+  - orgId: 1
+    name: tdr-alerts-events
+    receivers:
+      - uid: tdr-alerts-events-discord
+        type: discord
+        disableResolveMessage: true
+        settings:
+          url: $__env{DISCORD_ALERTS_WEBHOOK_URL}
+          title: '{{ template "lilnas.discord.title" . }}'
+          message: '{{ template "lilnas.discord.message" . }}'
+          use_discord_username: false
+
+# The whole notification policy tree. Provisioning it replaces whatever was
+# set in the UI.
+policies:
+  - orgId: 1
+    receiver: tdr-alerts
+    group_by: ['grafana_folder', 'alertname']
+    group_wait: 30s
+    group_interval: 5m
+    repeat_interval: 12h
+    routes:
+      - receiver: tdr-alerts-events
+        object_matchers:
+          - ['kind', '=', 'event']
+        group_by: ['grafana_folder', 'alertname']
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 24h

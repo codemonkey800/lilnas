@@ -1,6 +1,6 @@
 # Monitoring
 
-Metrics go to Prometheus (kept 90 days), logs go to Loki (see `docs/logging.md`), and both are read in Grafana at `https://grafana.lilnas.io`. Eleven dashboards are provisioned from files in the repo; the Overview is the home page.
+Metrics go to Prometheus (kept 90 days), logs go to Loki (see `docs/logging.md`), and both are read in Grafana at `https://grafana.lilnas.io`. Eleven dashboards are provisioned from files in the repo; the Overview is the home page. Five security alert rules post to the Discord channel `#tdr-alerts` (see Alerting).
 
 ```mermaid
 flowchart LR
@@ -12,6 +12,7 @@ flowchart LR
   logs["Container output, Traefik access log,<br/>host journal (Alloy)"] --> loki["Loki<br/>90 days"]
   prom --> grafana["Grafana<br/>11 dashboards"]
   loki --> grafana
+  grafana -->|"alert rules"| discord["Discord #tdr-alerts"]
 ```
 
 ## Dashboards
@@ -57,6 +58,61 @@ Jobs are in `infra/monitoring/prometheus.yml`; the containers are in `infra/moni
 - **Exportarr:** `ENABLE_ADDITIONAL_METRICS` stays off. For Sonarr it makes scrapes about 8x slower, and for Radarr it adds nothing.
 - **Immich:** the exposed business metric is `immich_users_total`, plus per-repository duration histograms and the `system_*` and `process_*` OpenTelemetry metrics. There are no `http_server_*` series.
 
+## Alerting
+
+Grafana evaluates the rules itself (there is no Alertmanager or Loki ruler) and posts to the Discord channel `#tdr-alerts` through a channel webhook. Everything is provisioned from `infra/monitoring/grafana/provisioning/alerting/` and is read-only in the Grafana UI.
+
+| File                 | Holds                                                        |
+| -------------------- | ------------------------------------------------------------ |
+| `contact-points.yml` | The Discord message template, two contact points, the policy |
+| `security-rules.yml` | The five rules below, in the Grafana folder Security         |
+
+### Rules
+
+All query Loki. "History" is what the rule would have done from 2026-11-16 (when the host journal reached Loki) to 2026-12-02.
+
+| Rule                         | Fires when                                                                                                                                                                        | Evaluated                 | History                                                        |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- | -------------------------------------------------------------- |
+| SSH login from a new address | A successful SSH login whose source /24 (IPv4) or address (IPv6) had no login in the previous 30 days. CI's `deploy` logins from Tailscale (100.64.0.0/10) are left out           | Every minute, last 10 min | Once: 99.131.35.101 on 2026-11-22, the owner's first login     |
+| Failed web sign-ins          | 5 or more in 15 minutes on one hostname: Emby `AuthenticateByName` or Immich `/api/auth/login` answering 4xx, or `auth.lilnas.io` sending a sign-in to `/login?error=`            | Every minute, last 15 min | Never; the most in 15 minutes was 2 (Immich, from the LAN)     |
+| SSH failed-login burst       | More than 100 failed SSH attempts in an hour (invalid user, failed password, disallowed user, known user with a wrong key; local `::1` retries excluded)                          | Every 5 min, last hour    | Never; 48 to 362 a day, busiest hour 31                        |
+| Scanner probe spike          | More than 1,000 scanner probes (`.env`, `.git`, `.aws`, `wp-login`, `phpmyadmin`, `/@fs/`) in an hour                                                                             | Every 5 min, last hour    | 2026-11-18, -19 and -20; the median hour has 77                |
+| Scanner probe answered       | A scanner probe the app itself answered with 2xx. Leaves out `lilnas-auth` redirects, dashcam, Immich, Emby `/dashboard/` and nexus-code `/@fs/` (see `docs/logging.md`, Queries) | Every 5 min, last 10 min  | Never (one Emby `/dashboard/.env` bookmark page, now excluded) |
+
+- **Events and conditions:** "SSH login from a new address" and "Scanner probe answered" are labelled `kind=event` and go to the `tdr-alerts-events` contact point, which sends no RESOLVED message. The other three go to `tdr-alerts`, which sends FIRING and RESOLVED.
+- **Timing:** grouped by rule, the first message after 30 seconds, changes every 5 minutes, and a repeat every 12 hours (24 for events) while still firing.
+- **Errors:** a failing query fires a `DatasourceError` alert to the same channel, so a broken Loki is noticed. An empty result is normal and counts as OK.
+- **New-address memory:** the first 30 days after the deploy can alert once for each of the owner's usual addresses that has not logged in since 2026-11-16.
+- **`$` in rules:** Grafana does not expand environment variables inside rule fields, so LogQL's `${1}` and templates' `$labels` are written as-is. Contact point settings do expand `$__env{NAME}`.
+
+### Webhook
+
+The contact points read `DISCORD_ALERTS_WEBHOOK_URL`. `infra/monitoring/grafana/grafana-defaults.env` sets a placeholder on an `.invalid` host, because Grafana refuses to start when a Discord contact point has no URL; the optional `infra/.env.grafana.decrypted`, listed after it, overrides it. Until that file exists, alerts appear at `https://grafana.lilnas.io/alerting/list` and every send fails with a DNS error in Grafana's log.
+
+Setting it up, once:
+
+1. In Discord, on `#tdr-alerts`: Edit Channel, Integrations, Webhooks, New Webhook, then Copy Webhook URL.
+2. In `/home/jeremy/lilnas`, create `infra/.env.grafana` with one line, `DISCORD_ALERTS_WEBHOOK_URL=<the URL>` (template: `infra/.env.grafana.example`).
+3. `pnpm exec dotenvx encrypt -fk .env.keys -f infra/.env.grafana`. This encrypts the file in place and adds `DOTENV_PRIVATE_KEY_GRAFANA` to `.env.keys`.
+4. `pnpm lilnas secrets verify && pnpm lilnas secrets decrypt`.
+5. Copy the key to the host and the backup: `sudo install -o deploy -g deploy -m 0600 /home/jeremy/lilnas/.env.keys /opt/lilnas/.env.keys`, then refresh `/storage/backups/lilnas-secrets/`. Without this the next deploy stops at the decrypt step.
+6. Commit `infra/.env.grafana` and push. The deploy decrypts it and recreates Grafana.
+
+To change the URL later: `pnpm exec dotenvx set DISCORD_ALERTS_WEBHOOK_URL '<url>' -fk .env.keys -f infra/.env.grafana`, commit, push.
+
+### Changing a rule
+
+Edit `security-rules.yml`. Each query runs as-is in Grafana Explore (Loki), which is the place to try a threshold against past data. Check that Grafana accepts the files with a throwaway container, which has no Traefik labels and is not on the lilnas network, so its rules only log query errors:
+
+```bash
+docker run -d --name grafana-check -e DISCORD_ALERTS_WEBHOOK_URL=https://x.invalid/ \
+  -v "$PWD/infra/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro" grafana/grafana:13.2.4
+until docker logs grafana-check 2>&1 | grep -qE 'HTTP Server Listen|Failed to provision'; do sleep 2; done
+docker logs grafana-check 2>&1 | grep 'Failed to provision'; docker rm -f grafana-check
+```
+
+No output means the files were accepted (Grafana provisions before it starts listening). A rejected file stops Grafana from starting, so always run this before pushing.
+
 ## Secrets
 
 Each is an encrypted env file (see `docs/deploy.md`, Secrets). The container loads the `.decrypted` sibling through `env_file:`.
@@ -67,6 +123,7 @@ Each is an encrypted env file (see `docs/deploy.md`, Secrets). The container loa
 | `infra/.env.exportarr-radarr`  | `APIKEY`                               | `exportarr-radarr`                       |
 | `infra/.env.exportarr-sabnzbd` | `APIKEY`                               | `exportarr-sabnzbd`                      |
 | `infra/.env.postgres-exporter` | `DATA_SOURCE_USER`, `DATA_SOURCE_PASS` | the three `postgres-exporter-*` services |
+| `infra/.env.grafana`           | `DISCORD_ALERTS_WEBHOOK_URL`           | `grafana` (optional; see Alerting)       |
 
 - **A new Postgres server** needs a `postgres-exporter-<name>` service, a target in the `postgres` job, and the `lilnas_monitor` role on that server. Create the role with `infra/monitoring/scripts/postgres-monitor-roles.sh` (add the container name to its `CONTAINERS` list first). It reads the password from the decrypted env file and is safe to re-run. `--drop` removes the role and `--dry-run` prints the SQL.
 - **The role** has `LOGIN`, `pg_monitor` and `CONNECT` on its own database. It is not a superuser and has no table grants.
@@ -99,13 +156,14 @@ Both run on this host without arguments for every dashboard. `live` needs the `l
 
 ### What a push redeploys
 
-| Change                                                            | Deploy action                                           |
-| ----------------------------------------------------------------- | ------------------------------------------------------- |
-| A file under `infra/monitoring/grafana/provisioning/`             | Force-recreates Grafana                                 |
-| `infra/monitoring/prometheus.yml`                                 | Force-recreates Prometheus                              |
-| `infra/monitoring/config.alloy`, `loki.yml`                       | Force-recreates Alloy or Loki                           |
-| `infra/monitoring.yml`                                            | `up -d` for its services; only changed ones restart     |
-| An encrypted `infra/.env.exportarr-*` or `.env.postgres-exporter` | Re-decrypts, then `up -d` for the services that load it |
+| Change                                                                  | Deploy action                                           |
+| ----------------------------------------------------------------------- | ------------------------------------------------------- |
+| A file under `infra/monitoring/grafana/provisioning/`                   | Force-recreates Grafana                                 |
+| `infra/monitoring/prometheus.yml`                                       | Force-recreates Prometheus                              |
+| `infra/monitoring/config.alloy`, `loki.yml`                             | Force-recreates Alloy or Loki                           |
+| `infra/monitoring.yml`                                                  | `up -d` for its services; only changed ones restart     |
+| An encrypted `infra/.env.exportarr-*` or `.env.postgres-exporter`       | Re-decrypts, then `up -d` for the services that load it |
+| `infra/.env.grafana` or `infra/monitoring/grafana/grafana-defaults.env` | Re-decrypts if needed, then `up -d grafana`             |
 
 Validate before pushing:
 
@@ -119,12 +177,13 @@ pnpm exec prettier -c infra/monitoring infra/monitoring.yml docs
 
 - **Targets:** `https://prometheus.lilnas.io/targets` lists every job. All should be `UP`. The Overview's "Targets that are down" panel shows the same.
 - **Dashboards:** run `node infra/monitoring/scripts/check-dashboards.mjs live`. The summary should show no `ERROR`.
-- **Provisioning:** `docker compose -p lilnas logs grafana` shows a rejected dashboard file with the reason.
+- **Provisioning:** `docker compose -p lilnas logs grafana` shows a rejected dashboard or alerting file with the reason.
+- **Alert rules:** `https://grafana.lilnas.io/alerting/list` shows the five rules in folder Security; each should be Normal with health OK, not Error.
 - **Exporter logs:** `docker compose -p lilnas logs <service>` for `smartctl-exporter`, `exportarr-sonarr`, `exportarr-radarr`, `exportarr-sabnzbd` and `postgres-exporter-<server>`. The same output is in Loki as `{service="<service>"}`.
 - **A job is down:** `pg_up` of `0` means the `lilnas_monitor` role is missing or the password differs from the env file; run the roles script again. A failing exportarr job usually means a wrong `APIKEY`.
 
 ## What is not monitored yet
 
-- **Alerting.** There are no alert rules, contact points or Alertmanager. The dashboards are for looking, and nothing pages anyone.
+- **Alerting beyond security.** The only rules are the five security ones; disk health, targets down, backups and the like only show on the dashboards.
 - **valkey.** Immich's cache has no exporter.
 - **Emby's own API.** Emby is only seen through Traefik and its container metrics.

@@ -42,6 +42,13 @@ services:
     volumes:
       - /storage/app-data/grafana:/var/lib/grafana
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+    # DISCORD_ALERTS_WEBHOOK_URL for the alert contact points
+    # (provisioning/alerting/contact-points.yml). The later file wins: the
+    # secret, once it exists, overrides the placeholder in the defaults.
+    env_file:
+      - ./monitoring/grafana/grafana-defaults.env
+      - path: ./.env.grafana.decrypted
+        required: false
     labels:
       - traefik.enable=true
       - traefik.http.routers.grafana.rule=Host(`grafana.lilnas.io`)

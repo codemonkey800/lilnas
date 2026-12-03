@@ -1,0 +1,236 @@
+# Security alert rules, evaluated by Grafana against Loki (datasource uid
+# `loki`) and sent to #tdr-alerts (contact-points.yml). Every query is also
+# runnable in Grafana Explore; docs/monitoring.md (Alerting) explains each
+# threshold and docs/logging.md has the underlying queries.
+#
+# Rules labelled kind=event go to the tdr-alerts-events contact point, which
+# skips the RESOLVED message.
+#
+# Grafana does not expand environment variables inside alert rules (checked
+# on 13.2.4), so LogQL's ${1} and a template's $labels are written as-is.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: security-1m
+    folder: Security
+    interval: 1m
+    rules:
+      # A successful SSH login whose source /24 (IPv4) or address (IPv6) has
+      # not logged in during the previous 30 days. CI's deploy logins (user
+      # deploy from Tailscale 100.64.0.0/10) are left out. The line filter
+      # needs "for ... from" because sshd also logs
+      # "... not in PubkeyAcceptedAlgorithms".
+      - uid: lilnas-ssh-new-source
+        title: SSH login from a new address
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              editorMode: code
+              queryType: instant
+              expr: >-
+                sum by (user, ip, method, net) (count_over_time({service="host", identifier="sshd-session"}
+                |~ "Accepted \\S+ for \\S+ from"
+                | regexp "Accepted (?P<method>\\S+) for (?P<user>\\S+) from (?P<ip>\\S+) port"
+                | user != "deploy" or ip != ip("100.64.0.0/10")
+                | label_format net=`{{ regexReplaceAll "^(\\d+\\.\\d+\\.\\d+)\\.\\d+$" .ip "${1}.0/24" }}` [10m]))
+                unless on (net)
+                sum by (net) (count_over_time({service="host", identifier="sshd-session"}
+                |~ "Accepted \\S+ for \\S+ from"
+                | regexp "Accepted (?P<method>\\S+) for (?P<user>\\S+) from (?P<ip>\\S+) port"
+                | user != "deploy" or ip != ip("100.64.0.0/10")
+                | label_format net=`{{ regexReplaceAll "^(\\d+\\.\\d+\\.\\d+)\\.\\d+$" .ip "${1}.0/24" }}` [30d] offset 10m))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: critical
+          kind: event
+        annotations:
+          summary: 'SSH login as {{ $labels.user }} from {{ $labels.ip }}, a source not seen in 30 days'
+          description: >-
+            Method {{ $labels.method }}. If this was not you, check the Security dashboard
+            (https://grafana.lilnas.io/d/lilnas-security?var-ip={{ $labels.ip }}) and `last -i` on the host.
+
+      # Failed sign-ins on the public apps whose access log shows the result:
+      # Emby's AuthenticateByName and Immich's password login answering 4xx,
+      # and lilnas-auth bouncing a sign-in to /login?error=. Five or more for
+      # one hostname in 15 minutes.
+      - uid: lilnas-web-signin-failures
+        title: Failed web sign-ins
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              editorMode: code
+              queryType: instant
+              expr: >-
+                sum by (RequestHost) (count_over_time({service="traefik", log_type="access"}
+                |~ "(?i)AuthenticateByName|/api/auth/login|/login\\?error="
+                | json
+                | (RequestHost="emby.lilnas.io" and RequestPath=~"(?i)[^?]*/Users/AuthenticateByName.*" and DownstreamStatus>=400)
+                or (RequestHost="immich.lilnas.io" and RequestPath=~"/api/auth/login.*" and DownstreamStatus>=400)
+                or (RequestHost="auth.lilnas.io" and RequestPath=~"/login\\?error=.*") [15m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [4] }
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ printf "%.0f" (index $values "A").Value }} failed sign-ins on {{ $labels.RequestHost }} in 15 minutes'
+          description: >-
+            Source IPs are on the Security dashboard (https://grafana.lilnas.io/d/lilnas-security).
+            Explore: {service="traefik", log_type="access"} | json | RequestHost="{{ $labels.RequestHost }}" | DownstreamStatus>=400
+
+  - orgId: 1
+    name: security-5m
+    folder: Security
+    interval: 5m
+    rules:
+      # Failed SSH attempts (same patterns as the Security dashboard, plus a
+      # known user with the wrong key; local ::1 retries left out) above 100
+      # in an hour. From 2026-11-16 to 2026-12-02 there were 48 to 362 a day
+      # and the busiest hour had 31. sshguard blocks repeat sources, so this
+      # means many sources at once.
+      - uid: lilnas-ssh-failed-burst
+        title: SSH failed-login burst
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              editorMode: code
+              queryType: instant
+              expr: >-
+                sum(count_over_time({service="host", identifier=~"sshd|sshd-session"}
+                |~ "Invalid user|Failed password|not allowed because|Connection closed by authenticating user"
+                !~ " (::1|127\\.0\\.0\\.1) port " [1h]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [100] }
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ printf "%.0f" (index $values "A").Value }} failed SSH attempts in the last hour (normal is about 10)'
+          description: >-
+            Top source IPs and usernames are on the Security dashboard
+            (https://grafana.lilnas.io/d/lilnas-security). Key-only login is on and sshguard blocks repeat sources.
+
+      # Scanner probes (.env, .git, .aws, wp-login, phpmyadmin, /@fs/) above
+      # 1000 in an hour. The median hour from 2026-11-18 to 2026-12-02 had 77;
+      # 1000 was passed on 2026-11-18, -19 and -20 only.
+      - uid: lilnas-probe-spike
+        title: Scanner probe spike
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              editorMode: code
+              queryType: instant
+              expr: >-
+                sum(count_over_time({service="traefik", log_type="access"}
+                |~ "(?i)\\.env|\\.git|\\.aws|wp-login|phpmyadmin|@fs/"
+                | json
+                | RequestPath =~ "(?i)[^?]*(/\\.(env|git|aws)\\b|wp-login|phpmyadmin|/@fs/).*"
+                | RouterName !~ "nexus-code.*@docker" or RequestPath !~ "[^?]*/@fs/.*" [1h]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [1000] }
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ printf "%.0f" (index $values "A").Value }} scanner probes in the last hour (median hour is under 100)'
+          description: >-
+            Probes are on the Security dashboard (https://grafana.lilnas.io/d/lilnas-security).
+            A spike alone is background noise; the "Scanner probe answered" alert is the one to act on.
+
+      # A scanner probe that the app itself answered with 2xx. OriginStatus
+      # is 0 when Traefik answered (lilnas-auth's login redirect), so gated
+      # apps never match. dashcam and Immich answer every path with their
+      # single-page app and 200, Emby answers every /dashboard/ path with an
+      # "update your bookmark" page and 200, and nexus-code Vite dev servers
+      # serve /@fs/, so those are left out.
+      - uid: lilnas-probe-answered
+        title: Scanner probe answered
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              editorMode: code
+              queryType: instant
+              expr: >-
+                sum by (RequestHost, RouterName, OriginStatus, ClientHost, path) (count_over_time({service="traefik", log_type="access"}
+                |~ "(?i)\\.env|\\.git|\\.aws|wp-login|phpmyadmin|@fs/"
+                | json
+                | RequestPath =~ "(?i)[^?]*(/\\.(env|git|aws)\\b|wp-login|phpmyadmin|/@fs/).*"
+                | RouterName !~ "nexus-code.*@docker" or RequestPath !~ "[^?]*/@fs/.*"
+                | OriginStatus >= 200 | OriginStatus < 300
+                | RouterName !~ "(dashcam|immich)@docker"
+                | RouterName != "emby@docker" or RequestPath !~ "(?i)/dashboard/.*"
+                | label_format path=`{{ regexReplaceAll "\\?.*" .RequestPath "" }}` [10m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: critical
+          kind: event
+        annotations:
+          summary: '{{ $labels.RequestHost }}{{ $labels.path }} answered {{ $labels.OriginStatus }} to a scanner ({{ $labels.ClientHost }})'
+          description: >-
+            Check whether the response leaked a file: curl -s https://{{ $labels.RequestHost }}{{ $labels.path }} | head.
+            Everything this IP did: https://grafana.lilnas.io/d/lilnas-security?var-ip={{ $labels.ClientHost }}

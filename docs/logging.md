@@ -98,10 +98,10 @@ Paste into Grafana Explore. Set the time range in the picker; a `[24h]` inside a
 topk(20, sum by (ClientHost) (count_over_time({service="traefik", log_type="access"} | json | DownstreamStatus >= 400 [24h])))
 
 # Scanner probes, one readable line each (matches the request path only, not the query string; our own nexus-code Vite dev servers, which serve /@fs/ assets, are left out)
-{service="traefik", log_type="access"} |~ "(?i)\\.env|\\.git|\\.aws|wp-login|phpmyadmin|@fs/" | json | RequestPath =~ "(?i)[^?]*(/\\.(env|git|aws)\\b|wp-login|phpmyadmin|/@fs/).*" | RouterName !~ "nexus-code(-work)?@docker" or RequestPath !~ "[^?]*/@fs/.*" | line_format "{{.ClientHost}} {{.RequestHost}} {{.DownstreamStatus}} {{.RequestPath}}"
+{service="traefik", log_type="access"} |~ "(?i)\\.env|\\.git|\\.aws|wp-login|phpmyadmin|@fs/" | json | RequestPath =~ "(?i)[^?]*(/\\.(env|git|aws)\\b|wp-login|phpmyadmin|/@fs/).*" | RouterName !~ "nexus-code.*@docker" or RequestPath !~ "[^?]*/@fs/.*" | line_format "{{.ClientHost}} {{.RequestHost}} {{.DownstreamStatus}} {{.RequestPath}}"
 
-# Scanner probes that did NOT get an error back: the ones worth reading (dashcam answers every path with 200 and SABnzbd redirects to its login with 302, so both are left out)
-{service="traefik", log_type="access"} |~ "(?i)\\.env|\\.git|\\.aws|wp-login|phpmyadmin|@fs/" | json | RequestPath =~ "(?i)[^?]*(/\\.(env|git|aws)\\b|wp-login|phpmyadmin|/@fs/).*" | RouterName !~ "nexus-code(-work)?@docker" or RequestPath !~ "[^?]*/@fs/.*" | DownstreamStatus < 400 | RouterName != "dashcam@docker" | RouterName != "sabnzbd@docker" or DownstreamStatus != 302
+# Scanner probes the app itself answered with 2xx: the ones worth reading (see below for what is left out)
+{service="traefik", log_type="access"} |~ "(?i)\\.env|\\.git|\\.aws|wp-login|phpmyadmin|@fs/" | json | RequestPath =~ "(?i)[^?]*(/\\.(env|git|aws)\\b|wp-login|phpmyadmin|/@fs/).*" | RouterName !~ "nexus-code.*@docker" or RequestPath !~ "[^?]*/@fs/.*" | OriginStatus >= 200 | OriginStatus < 300 | RouterName !~ "(dashcam|immich)@docker" | RouterName != "emby@docker" or RequestPath !~ "(?i)/dashboard/.*"
 
 # Everything one IP did
 {service="traefik", log_type="access"} | json | ClientHost="203.0.113.7"
@@ -113,7 +113,14 @@ topk(20, sum by (ClientHost) (count_over_time({service="traefik", log_type="acce
 sum by (RequestHost) (count_over_time({service="traefik", log_type="access"} | json [1h]))
 ```
 
-`dashcam` is excluded from the third query because it is a single-page app: it answers every path with its home page and status 200, so probes against it always look successful.
+What the "answered" query leaves out, and why:
+
+- **`OriginStatus` instead of `DownstreamStatus`:** `OriginStatus` is `0` when Traefik answered itself, which is what `lilnas-auth`'s redirect to the sign-in page looks like. Those redirects were most of the "no error" probes (about 13,000 in 14 days) and say nothing about the app.
+- **Only 2xx:** a 3xx from the app is a redirect (Next.js trailing-slash 308s on `auth`), not content.
+- **dashcam and Immich:** single-page apps that answer every path with their home page and 200.
+- **Emby `/dashboard/*`:** answers every such path with an "update your bookmark" page and 200.
+
+The same query, counted, is the "Scanner probe answered" alert (see `docs/monitoring.md`, Alerting).
 
 ### Signs of a compromised container
 
@@ -158,7 +165,7 @@ The journal needs `sudo`, or membership in the `systemd-journal` group.
 - **Traffic that skips Traefik:** the game servers, RustDesk and SSH itself. SSH logins are covered by the journal; the others only by what each server prints.
 - **Commands run inside containers.** They show up only if the app happens to print them, which is how the July 2026 incident was found.
 - **Router and firewall events.** UniFi keeps those; port-forward logging is off.
-- **Alerts.** Nothing watches these logs yet, and the Security dashboard only shows them. They are for looking back.
+- **Alerts** cover only a few patterns: new SSH sources, SSH and web sign-in failures, and scanner probes. They are listed in `docs/monitoring.md` (Alerting); everything else here is for looking back.
 
 ## Changing the setup
 

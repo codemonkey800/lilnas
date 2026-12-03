@@ -1031,7 +1031,7 @@
       },
       "targets": [
         {
-          "expr": "sum(count_over_time({service=\"traefik\", log_type=\"access\"} |~ \"(?i)\\\\.env|\\\\.git|\\\\.aws|wp-login|phpmyadmin|@fs/\" | json | RequestPath =~ \"(?i)[^?]*(/\\\\.(env|git|aws)\\\\b|wp-login|phpmyadmin|/@fs/).*\" | RouterName !~ \"nexus-code(-work)?@docker\" or RequestPath !~ \"[^?]*/@fs/.*\" [$__range]))",
+          "expr": "sum(count_over_time({service=\"traefik\", log_type=\"access\"} |~ \"(?i)\\\\.env|\\\\.git|\\\\.aws|wp-login|phpmyadmin|@fs/\" | json | RequestPath =~ \"(?i)[^?]*(/\\\\.(env|git|aws)\\\\b|wp-login|phpmyadmin|/@fs/).*\" | RouterName !~ \"nexus-code.*@docker\" or RequestPath !~ \"[^?]*/@fs/.*\" [$__range]))",
           "refId": "A",
           "queryType": "instant"
         }
@@ -1062,7 +1062,7 @@
       "id": 23,
       "type": "stat",
       "title": "Probes with no error back",
-      "description": "Event-driven: probes that got a 2xx/3xx answer instead of an error, excluding dashcam (a single-page app that answers every path with 200) and SABnzbd 302 redirects to its login page. Empty is the good outcome: it means every probe was refused.",
+      "description": "Event-driven: probes the app itself answered with 2xx (OriginStatus; lilnas-auth login redirects have OriginStatus 0 and never count). Excludes dashcam and Immich (single-page apps that answer every path with 200) and Emby /dashboard/ bookmark pages. Same definition as the Scanner probe answered alert. Empty is the good outcome.",
       "gridPos": {
         "h": 9,
         "w": 8,
@@ -1075,7 +1075,7 @@
       },
       "targets": [
         {
-          "expr": "sum(count_over_time({service=\"traefik\", log_type=\"access\"} |~ \"(?i)\\\\.env|\\\\.git|\\\\.aws|wp-login|phpmyadmin|@fs/\" | json | RequestPath =~ \"(?i)[^?]*(/\\\\.(env|git|aws)\\\\b|wp-login|phpmyadmin|/@fs/).*\" | RouterName !~ \"nexus-code(-work)?@docker\" or RequestPath !~ \"[^?]*/@fs/.*\" | DownstreamStatus < 400 | RouterName != \"dashcam@docker\" | RouterName != \"sabnzbd@docker\" or DownstreamStatus != 302 [$__range]))",
+          "expr": "sum(count_over_time({service=\"traefik\", log_type=\"access\"} |~ \"(?i)\\\\.env|\\\\.git|\\\\.aws|wp-login|phpmyadmin|@fs/\" | json | RequestPath =~ \"(?i)[^?]*(/\\\\.(env|git|aws)\\\\b|wp-login|phpmyadmin|/@fs/).*\" | RouterName !~ \"nexus-code.*@docker\" or RequestPath !~ \"[^?]*/@fs/.*\" | OriginStatus >= 200 | OriginStatus < 300 | RouterName !~ \"(dashcam|immich)@docker\" | RouterName != \"emby@docker\" or RequestPath !~ \"(?i)/dashboard/.*\" [$__range]))",
           "refId": "A",
           "queryType": "instant"
         }
@@ -1123,7 +1123,7 @@
       },
       "targets": [
         {
-          "expr": "{service=\"traefik\", log_type=\"access\"} |~ \"(?i)\\\\.env|\\\\.git|\\\\.aws|wp-login|phpmyadmin|@fs/\" | json | RequestPath =~ \"(?i)[^?]*(/\\\\.(env|git|aws)\\\\b|wp-login|phpmyadmin|/@fs/).*\" | RouterName !~ \"nexus-code(-work)?@docker\" or RequestPath !~ \"[^?]*/@fs/.*\" | line_format \"{{.ClientHost}} {{.RequestHost}} {{.DownstreamStatus}} {{.RequestPath}}\"",
+          "expr": "{service=\"traefik\", log_type=\"access\"} |~ \"(?i)\\\\.env|\\\\.git|\\\\.aws|wp-login|phpmyadmin|@fs/\" | json | RequestPath =~ \"(?i)[^?]*(/\\\\.(env|git|aws)\\\\b|wp-login|phpmyadmin|/@fs/).*\" | RouterName !~ \"nexus-code.*@docker\" or RequestPath !~ \"[^?]*/@fs/.*\" | line_format \"{{.ClientHost}} {{.RequestHost}} {{.DownstreamStatus}} {{.RequestPath}}\"",
           "refId": "A"
         }
       ],
@@ -1142,7 +1142,7 @@
       "id": 25,
       "type": "logs",
       "title": "Probes that did not get an error back",
-      "description": "Event-driven: probes that were answered with 2xx/3xx, excluding dashcam and SABnzbd login redirects (302). Worth reading when present; empty means every probe was refused.",
+      "description": "Event-driven: probes the app itself answered with 2xx, excluding dashcam, Immich and Emby /dashboard/ pages (they answer any path with 200). Same definition as the Scanner probe answered alert. Worth reading when present; empty means every probe was refused or redirected to sign-in.",
       "gridPos": {
         "h": 10,
         "w": 12,
@@ -1155,7 +1155,7 @@
       },
       "targets": [
         {
-          "expr": "{service=\"traefik\", log_type=\"access\"} |~ \"(?i)\\\\.env|\\\\.git|\\\\.aws|wp-login|phpmyadmin|@fs/\" | json | RequestPath =~ \"(?i)[^?]*(/\\\\.(env|git|aws)\\\\b|wp-login|phpmyadmin|/@fs/).*\" | RouterName !~ \"nexus-code(-work)?@docker\" or RequestPath !~ \"[^?]*/@fs/.*\" | DownstreamStatus < 400 | RouterName != \"dashcam@docker\" | RouterName != \"sabnzbd@docker\" or DownstreamStatus != 302 | line_format \"{{.ClientHost}} {{.RequestHost}} {{.DownstreamStatus}} {{.RequestPath}}\"",
+          "expr": "{service=\"traefik\", log_type=\"access\"} |~ \"(?i)\\\\.env|\\\\.git|\\\\.aws|wp-login|phpmyadmin|@fs/\" | json | RequestPath =~ \"(?i)[^?]*(/\\\\.(env|git|aws)\\\\b|wp-login|phpmyadmin|/@fs/).*\" | RouterName !~ \"nexus-code.*@docker\" or RequestPath !~ \"[^?]*/@fs/.*\" | OriginStatus >= 200 | OriginStatus < 300 | RouterName !~ \"(dashcam|immich)@docker\" | RouterName != \"emby@docker\" or RequestPath !~ \"(?i)/dashboard/.*\" | line_format \"{{.ClientHost}} {{.RequestHost}} {{.DownstreamStatus}} {{.RequestPath}}\"",
           "refId": "A"
         }
       ],
