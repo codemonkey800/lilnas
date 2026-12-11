@@ -24,6 +24,7 @@ const APP_ICONS: Record<string, IconName> = {
   immich: 'monitor',
   'nexus-code': 'terminal',
   'nexus-code-work': 'terminal',
+  paseo: 'terminal',
   prometheus: 'activity',
   radarr: 'film',
   sabnzbd: 'inbox',

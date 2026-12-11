@@ -20,6 +20,7 @@ include:
   - ./infra/work-docs.yml
   - path: ./infra/nexus-code.yml
     env_file: ./infra/.env.nexus-code.decrypted
+  - ./infra/paseo.yml
   - ./infra/palworld.yml
   - ./infra/proxy.yml
   - ./infra/rustdesk.yml
