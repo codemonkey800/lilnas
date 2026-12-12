@@ -29,6 +29,7 @@ import {
 } from 'src/llm/observability/request-context'
 import { SkillInput } from 'src/llm/skills/skill.interface'
 import { SkillRegistry } from 'src/llm/skills/skill.registry'
+import { describeMedia } from 'src/messages/message-media'
 
 import { LlmGraphState, LlmGraphStateType, PendingFollowUp } from './state'
 
@@ -104,6 +105,8 @@ function toSkillInput(
     channelId: state.channelId,
     guildId: state.guildId,
     discord: state.discord,
+    media: state.media,
+    replyTo: state.replyTo,
   }
 }
 
@@ -119,6 +122,7 @@ export function buildGraph(deps: BuildGraphDeps) {
       .all()
       .map(s => `- ${s.id}: ${s.description}`)
       .join('\n')
+    const mediaLine = describeMedia(state.media)
     try {
       const { output } = await llm.call({
         operation: 'router.classify',
@@ -126,7 +130,7 @@ export function buildGraph(deps: BuildGraphDeps) {
         schema: z.object({ skill: z.enum(registry.ids() as [string]) }),
         messages: [
           new SystemMessage(
-            `Pick the skill that should handle the user's latest message.\n\nSkills:\n${skills}\n\nRespond with the skill id only.`,
+            `Pick the skill that should handle the user's latest message.\n\nSkills:\n${skills}\n\nRespond with the skill id only.${mediaLine ? `\n\n${mediaLine}` : ''}`,
           ),
           ...dropOrphanedToolMessages(history.slice(-4)),
           message,

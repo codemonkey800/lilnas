@@ -3,6 +3,7 @@ import { Logger } from '@nestjs/common'
 
 import { LlmClient } from 'src/llm/client/llm-client'
 import type { DiscordIdentity } from 'src/media-operations/request-handling/types/request-context.type'
+import type { MessageMedia, ReplyContext } from 'src/messages/message-media'
 import type { ImageResponse } from 'src/schemas/graph'
 
 export interface SkillInput {
@@ -13,6 +14,10 @@ export interface SkillInput {
   channelId: string
   guildId: string
   discord: DiscordIdentity
+  /** Image and video attachments of this message and of the one it replies to. */
+  media?: MessageMedia[]
+  /** The message this one replies to, when it is a reply. */
+  replyTo?: ReplyContext
   /** Set when the skill asked for the previous turn's follow-up. */
   followUp?: unknown
 }

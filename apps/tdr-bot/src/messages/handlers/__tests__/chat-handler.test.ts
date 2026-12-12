@@ -1,4 +1,4 @@
-import { ChannelType, Client } from 'discord.js'
+import { ChannelType, Client, Collection } from 'discord.js'
 
 import {
   createMockErrorClassificationService,
@@ -243,6 +243,130 @@ describe('ChatHandler', () => {
           },
         }),
       )
+    })
+
+    describe('attachments and replies', () => {
+      const png = {
+        id: 'a1',
+        url: 'https://cdn.discordapp.com/attachments/c/a1/cat.png',
+        name: 'cat.png',
+        contentType: 'image/png',
+        size: 10,
+      }
+
+      it('passes the attachments of a mention with no text', async () => {
+        const message = createMockMessage({
+          id: 'm1',
+          content: `<@${BOT_USER_ID}>`,
+          attachments: new Collection([['a1', png]]),
+        })
+
+        const result = await handler.handle(message, makeContext())
+
+        expect(llm.sendMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: '',
+            media: [
+              expect.objectContaining({
+                origin: 'attachment',
+                kind: 'image',
+                url: png.url,
+                messageId: 'm1',
+                attachmentId: 'a1',
+              }),
+            ],
+            replyTo: undefined,
+          }),
+        )
+        expect(result.handled).toBe(true)
+      })
+
+      it('passes the replied-to message and its attachments', async () => {
+        const reference = createMockMessage({
+          id: 'm0',
+          content: 'look at this',
+          author: { id: BOT_USER_ID },
+          attachments: new Collection([['a1', png]]),
+        })
+        const message = createMockMessage({
+          id: 'm1',
+          content: `<@${BOT_USER_ID}> make it darker`,
+          reference: { messageId: 'm0' },
+          fetchReference: jest.fn().mockResolvedValue(reference),
+        })
+
+        await handler.handle(message, makeContext())
+
+        expect(llm.sendMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: 'make it darker',
+            media: [
+              expect.objectContaining({ origin: 'reply', messageId: 'm0' }),
+            ],
+            replyTo: {
+              messageId: 'm0',
+              content: 'look at this',
+              fromBot: true,
+            },
+          }),
+        )
+      })
+
+      it('marks a reply to someone else as not from the bot', async () => {
+        const reference = createMockMessage({
+          id: 'm0',
+          content: 'hi',
+          author: { id: 'someone-else' },
+        })
+        const message = createMockMessage({
+          content: `<@${BOT_USER_ID}> hello`,
+          reference: { messageId: 'm0' },
+          fetchReference: jest.fn().mockResolvedValue(reference),
+        })
+
+        await handler.handle(message, makeContext())
+
+        expect(llm.sendMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            replyTo: expect.objectContaining({ fromBot: false }),
+          }),
+        )
+      })
+
+      it('does not fetch a reference for a message that is not a reply', async () => {
+        const fetchReference = jest.fn()
+        const message = createMockMessage({
+          content: `<@${BOT_USER_ID}> hello`,
+          fetchReference,
+        })
+
+        await handler.handle(message, makeContext())
+
+        expect(fetchReference).not.toHaveBeenCalled()
+      })
+
+      it('still answers when the replied-to message cannot be fetched', async () => {
+        const message = createMockMessage({
+          content: `<@${BOT_USER_ID}> hello`,
+          attachments: new Collection([['a1', png]]),
+          reference: { messageId: 'gone' },
+          fetchReference: jest
+            .fn()
+            .mockRejectedValue(new Error('Unknown Message')),
+        })
+
+        const result = await handler.handle(message, makeContext())
+
+        expect(llm.sendMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: 'hello',
+            media: [expect.objectContaining({ origin: 'attachment' })],
+            replyTo: undefined,
+          }),
+        )
+        expect(responseService.sendReply).toHaveBeenCalled()
+        expect(result.handled).toBe(true)
+      })
     })
 
     it('sends generic error reply when LLM throws a non-timeout error', async () => {

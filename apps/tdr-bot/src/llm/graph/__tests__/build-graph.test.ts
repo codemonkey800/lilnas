@@ -14,6 +14,7 @@ import { runWithRequestContext } from 'src/llm/observability/request-context'
 import { Skill, SkillOutput } from 'src/llm/skills/skill.interface'
 import { SkillRegistry } from 'src/llm/skills/skill.registry'
 import { FakeLlmClient } from 'src/llm/testing/fake-llm-client'
+import type { MessageMedia, ReplyContext } from 'src/messages/message-media'
 
 const discord = { userId: 'u1', username: 'user' }
 
@@ -24,6 +25,21 @@ function makeSkill(
 ): Skill & { run: jest.Mock } {
   return { id, description: `${id} skill`, match, run: jest.fn(run) }
 }
+
+const media = (
+  origin: MessageMedia['origin'],
+  kind: MessageMedia['kind'],
+): MessageMedia => ({
+  origin,
+  kind,
+  url: 'https://cdn.discordapp.com/attachments/c/a/file',
+  name: 'file',
+  contentType: null,
+  sizeBytes: 1,
+  channelId: 'c1',
+  messageId: 'm1',
+  attachmentId: 'a1',
+})
 
 const reply = (text: string, extra: Partial<SkillOutput> = {}) =>
   Promise.resolve({ messages: [new AIMessage(text)], ...extra })
@@ -39,7 +55,12 @@ function setup(skills: Skill[]) {
     systemPrompt: () => new SystemMessage('system'),
     checkpointer: new MemorySaver(),
   })
-  const send = (text: string, userId = 'u1', threadId = 't1') =>
+  const send = (
+    text: string,
+    userId = 'u1',
+    threadId = 't1',
+    extra: { media?: MessageMedia[]; replyTo?: ReplyContext } = {},
+  ) =>
     graph.invoke(
       {
         messages: [new HumanMessage(text)],
@@ -47,6 +68,7 @@ function setup(skills: Skill[]) {
         channelId: 'c1',
         guildId: 'g1',
         discord: { ...discord, userId },
+        ...extra,
       },
       { configurable: { thread_id: threadId } },
     )
@@ -149,6 +171,76 @@ describe('buildGraph', () => {
       'np',
       'something',
     ])
+  })
+
+  it('passes media and the replied-to message to the skill', async () => {
+    const { send } = setup([echo, other, chat])
+    const attached = [media('attachment', 'image'), media('reply', 'video')]
+    const replyTo = { messageId: 'm0', content: 'look', fromBot: true }
+
+    await send('echo this', 'u1', 't1', { media: attached, replyTo })
+
+    const input = echo.run.mock.calls[0][0]
+    expect(input.media).toEqual(attached)
+    expect(input.replyTo).toEqual(replyTo)
+  })
+
+  it('leaves media and replyTo unset when the turn has none', async () => {
+    const { send } = setup([echo, other, chat])
+
+    await send('echo this')
+
+    const input = echo.run.mock.calls[0][0]
+    expect(input.media).toBeUndefined()
+    expect(input.replyTo).toBeUndefined()
+  })
+
+  it('does not carry media into the next turn on the thread', async () => {
+    const { send } = setup([echo, other, chat])
+
+    await send('echo one', 'u1', 't1', {
+      media: [media('attachment', 'image')],
+    })
+    await send('echo two')
+
+    expect(echo.run.mock.calls[1][0].media).toBeUndefined()
+  })
+
+  it('tells the router what media the message carries', async () => {
+    const { send, llm } = setup([echo, other, chat])
+    llm.script('router.classify', { skill: 'other' })
+
+    await send('make this darker', 'u1', 't1', {
+      media: [media('attachment', 'image'), media('attachment', 'video')],
+    })
+
+    expect(llm.calls[0].messages[0].content as string).toContain(
+      'The message has 1 image and 1 video attached.',
+    )
+  })
+
+  it('tells the router about media on the replied-to message', async () => {
+    const { send, llm } = setup([echo, other, chat])
+    llm.script('router.classify', { skill: 'other' })
+
+    await send('make this darker', 'u1', 't1', {
+      media: [media('reply', 'image')],
+    })
+
+    expect(llm.calls[0].messages[0].content as string).toContain(
+      'The message replies to one with 1 image attached.',
+    )
+  })
+
+  it('adds no media line to the router prompt without media', async () => {
+    const { send, llm } = setup([echo, other, chat])
+    llm.script('router.classify', { skill: 'other' })
+
+    await send('something')
+
+    const system = llm.calls[0].messages[0].content as string
+    expect(system).not.toContain('attached')
+    expect(system).not.toContain('replies to')
   })
 
   it('falls back to chat when the router LLM returns an unknown skill', async () => {

@@ -6,6 +6,7 @@ import {
 import { z } from 'zod'
 
 import type { DiscordIdentity } from 'src/media-operations/request-handling/types/request-context.type'
+import type { MessageMedia, ReplyContext } from 'src/messages/message-media'
 import type { ImageResponse } from 'src/schemas/graph'
 
 export interface PendingFollowUp {
@@ -29,6 +30,8 @@ export const LlmGraphState = new StateSchema({
   channelId: new UntrackedValue(z.string()),
   guildId: new UntrackedValue(z.string()),
   discord: new UntrackedValue(z.custom<DiscordIdentity>()),
+  media: new UntrackedValue(z.custom<MessageMedia[] | undefined>()),
+  replyTo: new UntrackedValue(z.custom<ReplyContext | undefined>()),
   skill: new UntrackedValue(z.custom<string | undefined>()),
   reroute: new UntrackedValue(z.custom<boolean | undefined>()),
   /** Reroutes so far this turn; caps rerouting so a turn can't loop. */

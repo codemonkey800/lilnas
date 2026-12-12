@@ -3,6 +3,10 @@ import { ChannelType, Client } from 'discord.js'
 
 import { TDR_CHAT_CHANNEL } from 'src/constants/chat'
 import { LLMOrchestrationService } from 'src/messages/llm/llm-orchestration.service'
+import {
+  collectMessageMedia,
+  type ReplyContext,
+} from 'src/messages/message-media'
 import { ResponseService } from 'src/messages/response/response.service'
 import { TypingIndicatorService } from 'src/messages/response/typing-indicator.service'
 import { HandlerResult, Message, MessageContext } from 'src/messages/types'
@@ -52,6 +56,29 @@ export class ChatHandler implements IMessageHandler {
   }
 
   /**
+   * The message this one replies to, or null when it is not a reply or the
+   * fetch fails (deleted message, missing permission).
+   */
+  private async fetchReference(
+    message: Message,
+    context: MessageContext,
+  ): Promise<Message | null> {
+    if (!message.reference?.messageId) return null
+    try {
+      return await message.fetchReference()
+    } catch (error) {
+      this.logger.warn(
+        {
+          id: context.requestId,
+          error: error instanceof Error ? error.message : 'Unknown error',
+        },
+        'Could not fetch the replied-to message',
+      )
+      return null
+    }
+  }
+
+  /**
    * Processes a chat message through the LLM pipeline and sends the
    * response back to Discord. Shows a typing indicator while waiting
    * for the AI response.
@@ -76,6 +103,16 @@ export class ChatHandler implements IMessageHandler {
     this.typingIndicator.start(message.channel)
 
     try {
+      const reference = await this.fetchReference(message, context)
+      const media = collectMessageMedia(message, reference)
+      const replyTo: ReplyContext | undefined = reference
+        ? {
+            messageId: reference.id,
+            content: reference.content,
+            fromBot: reference.author.id === this.client.user?.id,
+          }
+        : undefined
+
       const response = await this.llm.sendMessage({
         message: content,
         user: message.author.displayName,
@@ -90,6 +127,8 @@ export class ChatHandler implements IMessageHandler {
         },
         guildId: message.guildId ?? '',
         channelId: message.channelId,
+        media,
+        replyTo,
       })
 
       this.logger.log(

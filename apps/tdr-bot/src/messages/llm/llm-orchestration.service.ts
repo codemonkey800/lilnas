@@ -13,6 +13,11 @@ import { threadIdFor } from 'src/llm/graph/thread-id'
 import { LlmMetricsService } from 'src/llm/observability/llm-metrics.service'
 import { SkillRegistry } from 'src/llm/skills/skill.registry'
 import type { DiscordIdentity } from 'src/media-operations/request-handling/types/request-context.type'
+import {
+  type MessageMedia,
+  type ReplyContext,
+  toStoredMedia,
+} from 'src/messages/message-media'
 import { PromptService } from 'src/messages/prompts/prompt.service'
 import { LLMStringContentSchema } from 'src/schemas/llm.schemas'
 import { MessageResponse } from 'src/schemas/messages'
@@ -115,6 +120,10 @@ export class LLMOrchestrationService implements OnModuleInit {
    *   graph-test stdin loop) omit it and get one built from `userId`/`user`.
    * @param params.guildId - Discord guild ID for reminder delivery.
    * @param params.channelId - Conversation thread: history is kept per channel.
+   * @param params.media - Image and video attachments of the message and of the
+   *   message it replies to. Skills get them with their URLs; the stored human
+   *   message keeps them without URLs, which expire.
+   * @param params.replyTo - The message this one replies to, if any.
    * @returns The AI-generated response text and any generated images.
    */
   async sendMessage({
@@ -124,6 +133,8 @@ export class LLMOrchestrationService implements OnModuleInit {
     discord,
     guildId,
     channelId,
+    media,
+    replyTo,
   }: {
     message: string
     user: string
@@ -131,6 +142,8 @@ export class LLMOrchestrationService implements OnModuleInit {
     discord?: DiscordIdentity
     guildId?: string
     channelId: string
+    media?: MessageMedia[]
+    replyTo?: ReplyContext
   }): Promise<MessageResponse> {
     const finalUserId = userId || user
     const finalDiscord = discord ?? {
@@ -147,7 +160,10 @@ export class LLMOrchestrationService implements OnModuleInit {
       id: nanoid(),
       content: message,
       name: toMessageName(user),
-      additional_kwargs: { displayName: user },
+      additional_kwargs: {
+        displayName: user,
+        ...(media?.length ? { media: toStoredMedia(media) } : {}),
+      },
     })
     const threadId = threadIdFor({ channelId })
     const startTime = Date.now()
@@ -162,6 +178,8 @@ export class LLMOrchestrationService implements OnModuleInit {
             discord: finalDiscord,
             channelId,
             guildId: guildId ?? '',
+            media,
+            replyTo,
           },
           // Checkpoint once, when the turn finishes: a failed turn leaves
           // nothing half-saved, and a turn stores one copy of the history.

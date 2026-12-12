@@ -334,6 +334,66 @@ describe('LLMOrchestrationService - Integration', () => {
     await module?.close()
   })
 
+  describe('media', () => {
+    const media = {
+      origin: 'attachment' as const,
+      kind: 'image' as const,
+      url: 'https://cdn.discordapp.com/attachments/c/a1/cat.png?sig=secret',
+      name: 'cat.png',
+      contentType: 'image/png',
+      sizeBytes: 10,
+      channelId: 'chan-1',
+      messageId: 'm1',
+      attachmentId: 'a1',
+    }
+
+    it(
+      'stores the media without urls and leaves the text alone',
+      async () => {
+        llm
+          .script('router.classify', { skill: 'chat' })
+          .script('chat.respond', 'Nice cat.')
+
+        await service.sendMessage({
+          message: 'look',
+          user: 'Alice',
+          userId: 'u-1',
+          channelId: 'chan-1',
+          media: [media],
+          replyTo: { messageId: 'm0', content: 'hi', fromBot: false },
+        })
+
+        const [human] = await history('chan-1')
+        const stored: Partial<typeof media> = { ...media }
+        delete stored.url
+        expect(human.content).toBe('look')
+        expect(human.additional_kwargs.media).toEqual([stored])
+        expect(JSON.stringify(human)).not.toContain('sig=secret')
+      },
+      TEST_TIMEOUT,
+    )
+
+    it(
+      'stores no media key for a message without attachments',
+      async () => {
+        llm
+          .script('router.classify', { skill: 'chat' })
+          .script('chat.respond', 'Hi.')
+
+        await service.sendMessage({
+          message: 'hello',
+          user: 'Alice',
+          userId: 'u-1',
+          channelId: 'chan-1',
+        })
+
+        const [human] = await history('chan-1')
+        expect(human.additional_kwargs).not.toHaveProperty('media')
+      },
+      TEST_TIMEOUT,
+    )
+  })
+
   describe('chat skill', () => {
     it(
       'routes through the classifier to chat and returns content',
