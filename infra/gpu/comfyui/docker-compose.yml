@@ -47,6 +47,14 @@ services:
     volumes:
       - ./run:/comfy/mnt
       - ./basedir:/basedir
+      # MuAPI key for the muapi-comfyui custom nodes, which fall back to
+      # ~/.muapi/config.json when their api_key field is empty. Keep the field
+      # empty: ComfyUI embeds the whole workflow in every output, and outputs are
+      # public at files.lilnas.io. The file must exist before `up`, or Docker
+      # creates a directory in its place (infra/gpu/README.md, MuAPI). Not :ro:
+      # the entrypoint chowns everything under /home/comfy at every start and
+      # exits if that fails. The file is already uid 1000, so it is a no-op.
+      - ./muapi.json:/home/comfy/.muapi/config.json
     environment:
       # The entrypoint starts as a sudo-capable user, then re-runs the whole
       # init as `comfy` with this uid/gid, so everything it writes belongs to
@@ -65,7 +73,9 @@ services:
       DISABLE_UPGRADES: ${DISABLE_UPGRADES:-false}
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
-      # --disable-api-nodes: no paid third-party cloud nodes and no sign-in.
+      # --disable-api-nodes: none of Comfy's own paid cloud nodes and no
+      # sign-in. It does not cover custom nodes: muapi-comfyui still calls
+      # api.muapi.ai.
       COMFY_CMDLINE_EXTRA: --disable-api-nodes
     mem_limit: 50g
     memswap_limit: 50g

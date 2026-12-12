@@ -202,6 +202,43 @@ A first-run `docker compose up -d` needs no Hugging Face token: every row of
 hands it to curl as a header file, so it never shows in argv or logs. It is never
 passed to the ComfyUI container.
 
+### MuAPI
+
+[`muapi-comfyui`](https://github.com/SamurAIGPT/muapi-comfyui) adds 12 nodes
+(category `MuAPI`) that run cloud models from muapi.ai (Seedance, Kling, Veo,
+Flux, Suno...) with one paid key. Generation happens on muapi's servers, not the 4090. Installed by hand and pinned to a reviewed commit (2026-12-11:
+`9fcbb1e`; no `subprocess`/`eval`/`exec`, talks only to `api.muapi.ai` and
+downloads only from `cdn.muapi.ai`):
+
+```bash
+ssh 192.168.1.97 'cd /opt/lilnas-gpu/comfyui/basedir/custom_nodes &&
+  git clone https://github.com/SamurAIGPT/muapi-comfyui &&
+  git -C muapi-comfyui checkout 9fcbb1ebf29313a280322343e9f17fe18f23fda7 &&
+  docker exec -u 1000 lilnas-gpu-comfyui /comfy/mnt/venv/bin/uv pip install \
+    --python /comfy/mnt/venv/bin/python opencv-python-headless'
+```
+
+Skip its `requirements.txt`: the venv already has everything but OpenCV, and
+the GUI `opencv-python` it lists conflicts with the headless build. Review the
+diff before moving the pin.
+
+**The key** lives in `/opt/lilnas-gpu/comfyui/muapi.json` (`{"api_key": "..."}`,
+mode 600, owner uid 1000), mounted at the container's `~/.muapi/config.json`
+(read-write: the entrypoint chowns all of `/home/comfy` at start and exits on a
+read-only mount). The nodes fall back to that file when their `api_key`
+field is empty. **Leave the field empty and do not use the "MuAPI API Key"
+node**: ComfyUI writes the whole workflow, inputs included, into every output,
+and `comfy-waker` publishes outputs at files.lilnas.io. Create the file before
+`docker compose up`, or Docker mounts a directory in its place. To set or
+rotate the key without it touching argv or shell history:
+
+```bash
+ssh -t 192.168.1.97 'read -rsp "MuAPI key: " k && echo &&
+  umask 077 && printf "{\"api_key\": \"%s\"}\n" "$k" > /opt/lilnas-gpu/comfyui/muapi.json'
+```
+
+The nodes read the file on every run, so a rotation needs no restart.
+
 ### Models
 
 `models.tsv` lists every file with its size and URL; `download-models.sh
@@ -248,8 +285,9 @@ snapshots of `@`.
   `SECURITY_LEVEL`, `ALLOW_GIT_URL_INSTALL`, `ALLOW_PIP_INSTALL` variables. Check
   `basedir/user/__manager/config.ini` after any upgrade. Custom nodes have carried
   malware: install none without reading them.
-- **API nodes are off** (`--disable-api-nodes`): no paid third-party cloud calls
-  and no account sign-in. The container has no secret in its environment.
+- **Comfy's own API nodes are off** (`--disable-api-nodes`): no Comfy account
+  sign-in. The one paid cloud path is the `muapi-comfyui` custom node pack (see
+  MuAPI below), with its key in a file mount, never in the environment.
 - The container gets `mem_limit: 50g` so a runaway workflow cannot take the
   whole 62 GB box. It runs ComfyUI as uid/gid 1000 (`WANTED_UID`/`WANTED_GID`),
   after the entrypoint's sudo-capable first step.
