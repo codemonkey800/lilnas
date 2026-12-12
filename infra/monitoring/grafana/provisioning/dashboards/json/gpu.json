@@ -251,7 +251,7 @@
       "id": 6,
       "type": "stat",
       "title": "Kept awake by",
-      "description": "Event-driven: has data only while lilnas-gpu is awake; empty if it slept through the whole range. The first busy condition that held on the last idle check (lilnas_gpu_busy): keep_awake (/run/lilnas-gpu-keep-awake), logged_in, gpu_process, gpu_util or load. Shows none when the box is idle or asleep.",
+      "description": "Event-driven: has data only while lilnas-gpu is awake; empty if it slept through the whole range. The first busy condition that held on the last idle check (lilnas_gpu_busy): keep_awake (/run/lilnas-gpu-keep-awake), logged_in, job_lock (a CLI job holds a lock in /run/lilnas-gpu-jobs), comfy_queue (ComfyUI has a prompt running or queued), gpu_process (a GPU process other than ComfyUI), gpu_util or load. An idle ComfyUI does not count. Shows none when the box is idle or asleep.",
       "gridPos": {
         "h": 4,
         "w": 4,

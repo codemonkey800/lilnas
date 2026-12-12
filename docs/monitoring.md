@@ -70,6 +70,8 @@ Jobs are in `infra/monitoring/prometheus.yml`; the containers are in `infra/moni
 
 - **Asleep is not down.** While it sleeps both `gpu-*` jobs are `up == 0` and every box series goes stale. The Overview's "Scrape targets" panels leave out `host="lilnas-gpu"` and show the box in its own Awake/Asleep tile instead. No alert covers it.
 - **Event-driven panels.** Every GPU Box panel except the state row is empty for stretches the box slept, and `check-dashboards.mjs live` reports them `EMPTY (event-driven)` when it slept through the whole range.
+- **Reasons it stays awake** (`lilnas_gpu_busy{reason}`, the first that holds): `keep_awake`, `logged_in`, `job_lock` (a CLI job holds a lock in `/run/lilnas-gpu-jobs/`), `comfy_queue` (ComfyUI has a prompt running or queued), `gpu_process` (a GPU process that is not ComfyUI), `gpu_util` and `load`. An idle ComfyUI holds a CUDA context but is recognised by its container's cgroup and ignored; the table is in `infra/gpu/README.md`.
+- **ComfyUI** runs on the box (`infra/gpu/comfyui/`) and shows in the GPU Box dashboard only through the above: VRAM, power and temperature panels fill while it works, and `comfy_queue` or `job_lock` appears in "Kept awake by" during a job.
 - **Monitoring does not keep it awake.** Neither exporter is a GPU compute process and GPU utilisation stays at 0, so the idle check ignores them; scrapes and log pushes do not wake it (magic-packet WoL only).
 - **Wakes** count the times `up{job="gpu-node"}` went from 0 to 1. `lilnas_gpu_last_suspend_timestamp_seconds` only records suspends by the idle timer.
 

@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Waking lilnas-gpu…</title>
+    <style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      body {
+        background: #0a0a0a;
+        color: #e5e5e5;
+        font-family:
+          'Inter',
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 100vh;
+        padding: 2rem;
+      }
+
+      .container {
+        text-align: center;
+        max-width: 480px;
+      }
+
+      .spinner {
+        width: 2.5rem;
+        height: 2.5rem;
+        margin: 0 auto 1.5rem;
+        border: 3px solid #262626;
+        border-top-color: #a3a3a3;
+        border-radius: 50%;
+        animation: spin 1s linear infinite;
+      }
+
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      h1 {
+        font-size: 1.25rem;
+        font-weight: 600;
+        color: #fafafa;
+        margin-bottom: 0.5rem;
+        letter-spacing: -0.01em;
+      }
+
+      p {
+        font-size: 0.9rem;
+        color: #737373;
+        line-height: 1.6;
+      }
+
+      .badge {
+        display: inline-block;
+        margin-top: 1.5rem;
+        padding: 0.25rem 0.75rem;
+        background: #1a1a1a;
+        border: 1px solid #262626;
+        border-radius: 9999px;
+        font-size: 0.75rem;
+        color: #525252;
+        font-family: 'JetBrains Mono', 'Fira Code', monospace;
+      }
+
+      .failed .spinner {
+        animation: none;
+        border-top-color: #262626;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="container" id="root">
+      <div class="spinner"></div>
+      <h1 id="title">Waking lilnas-gpu…</h1>
+      <p id="detail">Sending a wake-up packet. This page reloads by itself.</p>
+      <span class="badge" id="badge">asking the waker</span>
+    </div>
+    <script>
+      const title = document.getElementById('title')
+      const detail = document.getElementById('detail')
+      const badge = document.getElementById('badge')
+      const started = Date.now()
+      let failures = 0
+
+      const TEXT = {
+        asleep: ['Waking lilnas-gpu…', 'Sending a wake-up packet.'],
+        waking: [
+          'Waking lilnas-gpu…',
+          'The wake-up packet is sent; waiting for the machine to answer.',
+        ],
+        booting: [
+          'lilnas-gpu is awake',
+          'Waiting for ComfyUI to start answering.',
+        ],
+      }
+
+      function show(state) {
+        const [t, d] = TEXT[state] ?? TEXT.asleep
+        title.textContent = t
+        detail.textContent = `${d} This page reloads by itself.`
+        const secs = Math.round((Date.now() - started) / 1000)
+        badge.textContent = `${state} · ${secs}s`
+      }
+
+      async function call(path, method) {
+        const res = await fetch(`/_gpu/${path}`, { method, cache: 'no-store' })
+        if (!res.ok) throw new Error(String(res.status))
+        return res.json()
+      }
+
+      async function tick() {
+        try {
+          const status = await call('status', 'GET')
+          failures = 0
+          if (status.state === 'ready') {
+            location.reload()
+            return
+          }
+          if (status.state === 'asleep') await call('wake', 'POST')
+          show(status.state)
+        } catch {
+          failures += 1
+          if (failures >= 5) {
+            document.getElementById('root').classList.add('failed')
+            title.textContent = 'Cannot reach the wake service'
+            detail.textContent =
+              'The waker on lilnas is not answering. Check the comfy-waker container.'
+            badge.textContent = 'waker unreachable'
+          }
+        }
+        setTimeout(tick, 3000)
+      }
+
+      tick()
+    </script>
+  </body>
+</html>

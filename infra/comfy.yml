@@ -1,0 +1,103 @@
+# comfy.lilnas.io: ComfyUI on the GPU box (192.168.1.97, infra/gpu/), which
+# sleeps when idle. Two services:
+#   comfy        nginx gateway behind lilnas-auth. It proxies to ComfyUI on the
+#                box with websockets and the original Host. When the box is
+#                asleep it serves a "waking" page (or a 503 for API calls) and
+#                the page asks the waker to send Wake-on-LAN.
+#   comfy-waker  host-network Node service: sends the magic packet (a bridged
+#                container's broadcast cannot leave lilnas, see
+#                net.ipv4.conf.all.bc_forwarding) and copies new ComfyUI
+#                outputs into /storage/files/gpu/comfy/<date>/ over HTTP.
+# The waker listens on the docker0 gateway like the Paseo daemon, so only the
+# host and containers reach it, and the gateway exposes just two calls.
+services:
+  comfy:
+    image: nginx:1.31.7-alpine
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+    networks:
+      - lilnas-proxy
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    volumes:
+      - ./comfy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./comfy/waking.html:/usr/share/nginx/html/waking.html:ro
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'wget',
+          '-q',
+          '-O',
+          '/dev/null',
+          'http://127.0.0.1/nginx-health',
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=lilnas-proxy
+      - traefik.http.routers.comfy.rule=Host(`comfy.lilnas.io`)
+      - traefik.http.routers.comfy.entrypoints=websecure
+      - traefik.http.routers.comfy.tls=true
+      - traefik.http.routers.comfy.middlewares=lilnas-auth
+      - traefik.http.services.comfy.loadbalancer.server.port=80
+
+  comfy-waker:
+    image: node:26.12.0-alpine
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+    # Host networking: the Wake-on-LAN broadcast has to leave from the host.
+    network_mode: host
+    # jeremy's uid and primary gid (1001; gid 1000 is the `sudo` group), so
+    # synced outputs belong to the same owner as everything the CLI writes
+    # under /storage/files/gpu.
+    user: '1000:1001'
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    working_dir: /app
+    command: ['node', '/app/waker.mjs']
+    environment:
+      TZ: America/Los_Angeles
+      LISTEN_HOST: 172.17.0.1
+      LISTEN_PORT: '8189'
+      BOX_HOST: 192.168.1.97
+      BOX_MAC: c8:7f:54:09:90:40
+      BROADCAST: 192.168.1.255
+      OUT_DIR: /data/gpu
+      STATE_FILE: /state/state.json
+    volumes:
+      - ./comfy:/app:ro
+      - /storage/files/gpu:/data/gpu
+      - /storage/app-data/comfy-waker:/state
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'wget',
+          '-q',
+          '-O',
+          '/dev/null',
+          'http://172.17.0.1:8189/healthz',
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  lilnas-proxy:
+    external: true

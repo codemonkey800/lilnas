@@ -52,7 +52,7 @@ pnpm test:watch
 
 ### Monitoring & Observability
 
-The monitoring stack (Prometheus, Grafana, Loki, Alloy, Node Exporter, cAdvisor, and the smartctl, exportarr and postgres exporters) is defined in `infra/monitoring.yml` and deployed as part of the production `docker-compose.yml`. The GPU box (`lilnas-gpu`, 192.168.1.97) runs its own exporters and Alloy from `infra/gpu/monitoring/`, installed by hand on the box (`infra/gpu/README.md`).
+The monitoring stack (Prometheus, Grafana, Loki, Alloy, Node Exporter, cAdvisor, and the smartctl, exportarr and postgres exporters) is defined in `infra/monitoring.yml` and deployed as part of the production `docker-compose.yml`. The GPU box (`lilnas-gpu`, 192.168.1.97) runs its own exporters and Alloy from `infra/gpu/monitoring/`, installed by hand on the box (`infra/gpu/README.md`). The box also runs ComfyUI (https://comfy.lilnas.io, behind lilnas-auth, wakes the box on demand): drive it from lilnas with the `gpu-comfy` CLI (`scripts/gpu/`, skill `plugins/lilnas/skills/comfyui/`); outputs land in `/storage/files/gpu/` (served at files.lilnas.io). The wake gateway is `infra/comfy.yml`; what keeps the box awake is in `infra/gpu/README.md`.
 
 ```bash
 # Start the monitoring stack

@@ -1,0 +1,13 @@
+[Unit]
+Description=lilnas-gpu: limit the ComfyUI port to lilnas
+After=docker.service network-online.target
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/lilnas-gpu-firewall
+
+[Install]
+WantedBy=multi-user.target

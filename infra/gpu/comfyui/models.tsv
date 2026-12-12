@@ -1,0 +1,22 @@
+# Models for ComfyUI on lilnas-gpu. Read by download-models.sh.
+# Columns (tab-separated): group, path under basedir/models, size in bytes, URL.
+# Sizes are the Content-Length Hugging Face reported on 2026-12-11; the script
+# skips a file already that size and resumes a partial one. Every URL below is
+# public: no Hugging Face token is needed.
+sdxl	checkpoints/sd_xl_base_1.0.safetensors	6938078334	https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors
+flux	checkpoints/flux1-dev-fp8.safetensors	17246524772	https://huggingface.co/Comfy-Org/flux1-dev/resolve/main/flux1-dev-fp8.safetensors
+qwen	diffusion_models/qwen_image_fp8_e4m3fn.safetensors	20430635136	https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/diffusion_models/qwen_image_fp8_e4m3fn.safetensors
+qwen	text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors	9384670680	https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors
+qwen	vae/qwen_image_vae.safetensors	253806246	https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/vae/qwen_image_vae.safetensors
+wan	text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors	6735906897	https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors
+wan5b	diffusion_models/wan2.2_ti2v_5B_fp16.safetensors	9999658848	https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors
+wan5b	vae/wan2.2_vae.safetensors	1409400960	https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan2.2_vae.safetensors
+wan14b	vae/wan_2.1_vae.safetensors	253815318	https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors
+wan14b	diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors	14293923632	https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors
+wan14b	diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors	14293923632	https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors
+wan14b	diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors	14294742832	https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors
+wan14b	diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors	14294742832	https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors
+wan14b	loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors	1226977424	https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors
+wan14b	loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors	1226977424	https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors
+wan14b	loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors	1226977424	https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors
+wan14b	loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors	1226977424	https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors

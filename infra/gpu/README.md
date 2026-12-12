@@ -11,17 +11,39 @@ It is not on Tailscale; lilnas reaches it over the LAN.
   `WakeOnLan=magic` in `/etc/systemd/network/10-wired.link`.
 - **Sleep:** `lilnas-gpu-idle-suspend.timer` runs `idle-suspend.sh` every minute
   and suspends (S3) after `IDLE_MINUTES` (default 30, set in
-  `/etc/default/lilnas-gpu-idle-suspend`) with no login, no GPU process, GPU
-  utilisation under 5% and load under 1.0. `touch /run/lilnas-gpu-keep-awake`
-  keeps it up until the next reboot.
+  `/etc/default/lilnas-gpu-idle-suspend`) with none of these holding:
+
+  | Busy reason (`lilnas_gpu_busy{reason}`) | Holds while                                                                                               |
+  | --------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+  | `keep_awake`                            | `/run/lilnas-gpu-keep-awake` exists (`sudo touch` it to stay up until the next reboot)                    |
+  | `logged_in`                             | `who` lists someone (SSH with a terminal, console)                                                        |
+  | `job_lock`                              | A file in `/run/lilnas-gpu-jobs/` names a live pid (see Job locks)                                        |
+  | `comfy_queue`                           | ComfyUI's `/prompt` reports `queue_remaining` above 0: a prompt is running or queued                      |
+  | `gpu_process`                           | `nvidia-smi --query-compute-apps` lists a process that is not in the ComfyUI container (Ollama, NVENC...) |
+  | `gpu_util`                              | GPU utilisation is above `GPU_UTIL_MAX` (5%)                                                              |
+  | `load`                                  | The 1-minute load average is above `LOAD_MAX` (1.0)                                                       |
+
+  An idle ComfyUI holds a CUDA context from the moment it starts, so it always
+  shows in `--query-compute-apps`; the check tells its processes apart through
+  `/proc/<pid>/cgroup` and the container label `io.lilnas.gpu.role=comfyui`, and
+  counts only the others. If docker cannot be asked, nothing is excluded and the
+  context counts as busy (fails closed). If ComfyUI does not answer on
+  `127.0.0.1:8188` the queue check is skipped, and a generation that runs anyway
+  shows as `gpu_util`. ComfyUI sitting idle never keeps the box up.
+
 - Only wake from suspend is tested. Waking from a full power-off needs the BIOS
   wake-on-PCIe/LAN option on and ErP off.
 
 ## Install on the box
 
+From `infra/gpu/` on lilnas:
+
 ```bash
-scp idle-suspend.sh lilnas-gpu-idle-suspend.* 192.168.1.97:/tmp/
+scp idle-suspend.sh job-lock.sh lilnas-gpu-jobs.tmpfiles.conf lilnas-gpu-idle-suspend.* 192.168.1.97:/tmp/
 ssh 192.168.1.97 'sudo install -m755 /tmp/idle-suspend.sh /usr/local/bin/lilnas-gpu-idle-suspend &&
+  sudo install -m755 /tmp/job-lock.sh /usr/local/bin/lilnas-gpu-job &&
+  sudo install -m644 /tmp/lilnas-gpu-jobs.tmpfiles.conf /etc/tmpfiles.d/lilnas-gpu-jobs.conf &&
+  sudo systemd-tmpfiles --create /etc/tmpfiles.d/lilnas-gpu-jobs.conf &&
   sudo install -m644 /tmp/lilnas-gpu-idle-suspend.{service,timer} /etc/systemd/system/ &&
   sudo install -d -m755 /var/lib/node_exporter/textfile &&
   printf "IDLE_MINUTES=30\n" | sudo tee /etc/default/lilnas-gpu-idle-suspend &&
@@ -31,7 +53,28 @@ ssh 192.168.1.97 'sudo install -m755 /tmp/idle-suspend.sh /usr/local/bin/lilnas-
 The textfile directory receives the script's metrics (see Monitoring). Without
 it the script still works and just skips them. Test a run without suspending:
 `sudo DRY_RUN=1 /usr/local/bin/lilnas-gpu-idle-suspend` prints the decision and
-the metrics it would write.
+the metrics it would write. The keep-awake file hides every later check, so use
+`sudo DRY_RUN=1 KEEP_AWAKE_FILE=/nonexistent ...` to see the rest.
+
+## Job locks
+
+`ssh host cmd` leaves no login record, so `who` cannot see a CLI job and the box
+would suspend 30 minutes after the last GPU activity. A job says it is running
+with a lock, `lilnas-gpu-job` (`job-lock.sh`):
+
+```bash
+ssh 192.168.1.97 lilnas-gpu-job hold <name> [max_seconds]   # until stdin closes (default 4 h)
+ssh 192.168.1.97 lilnas-gpu-job run <name> -- <command...>  # around a command on the box
+ssh 192.168.1.97 lilnas-gpu-job list
+```
+
+A lock is a file `/run/lilnas-gpu-jobs/<name>.<pid>` whose first line is the
+owner's pid; `idle-suspend.sh` ignores files whose pid is gone, so a crash or a
+reboot never leaves the box awake. `hold` is meant to run over SSH for as long
+as its client lives: when the client exits or is killed the connection drops,
+`read` sees EOF and the lock is removed. `scripts/gpu/lib/gpu.mjs`
+(`takeJobLock`, `withJobLock`) wraps this for CLIs on lilnas, and `gpu-comfy`
+uses it.
 
 ## Monitoring
 
@@ -59,12 +102,11 @@ show on the GPU Box dashboard (`https://grafana.lilnas.io/d/lilnas-gpu`).
 - **Idle metrics:** each run of `idle-suspend.sh` writes
   `/var/lib/node_exporter/textfile/lilnas-gpu-idle.prom`
   (`lilnas_gpu_idle_seconds`, `lilnas_gpu_idle_limit_seconds`,
-  `lilnas_gpu_busy{reason}` for `keep_awake`, `logged_in`, `gpu_process`,
-  `gpu_util`, `load`, and `lilnas_gpu_idle_check_timestamp_seconds`). Just
+  `lilnas_gpu_busy{reason}` for the reasons in the table above, and `lilnas_gpu_idle_check_timestamp_seconds`). Just
   before a suspend it writes `lilnas-gpu-suspend.prom`
   (`lilnas_gpu_last_suspend_timestamp_seconds`), which survives reboots.
 - **Sleep is unaffected:** none of the three is a GPU compute process
-  (`nvidia-smi --query-compute-apps` stays empty) and GPU utilisation stays at
+  (`nvidia-smi --query-compute-apps` shows only ComfyUI, which is ignored) and GPU utilisation stays at
   0, so they never count as busy. Scrapes and pushes never wake the box, since
   the NIC wakes on magic packets only.
 - **While it sleeps:** both scrape jobs are `up == 0`, which is expected; the
@@ -90,4 +132,215 @@ Check it from lilnas:
 docker exec lilnas-prometheus-1 wget -qO- -T5 http://192.168.1.97:9100/metrics | grep '^lilnas_gpu'
 docker exec lilnas-prometheus-1 wget -qO- -T5 http://192.168.1.97:9835/metrics | grep '^nvidia_smi_power_draw_watts'
 ssh 192.168.1.97 'docker logs --since 5m lilnas-gpu-alloy-1 2>&1 | grep -c level=error'
+```
+
+## ComfyUI
+
+Image and video generation, in `comfyui/docker-compose.yml`: compose project
+`lilnas-gpu-comfyui` (a sibling of `monitoring/`'s `lilnas-gpu`, so neither sees
+the other's containers as orphans), container `lilnas-gpu-comfyui`, installed by
+hand in `/opt/lilnas-gpu/comfyui`. CI never deploys it. The whole path:
+
+```mermaid
+flowchart LR
+  browser["browser"] -->|"https"| traefik["Traefik + lilnas-auth"]
+  traefik --> gateway["comfy (nginx) on lilnas"]
+  gateway -->|"192.168.1.97:8188"| comfyui["ComfyUI on lilnas-gpu"]
+  gateway -.->|"asleep: /_gpu/wake"| waker["comfy-waker (host network)"]
+  waker -.->|"Wake-on-LAN"| comfyui
+  waker -->|"polls /history, copies /view"| files["/storage/files/gpu/comfy/date/"]
+  cli["gpu-comfy (Claude)"] -->|"192.168.1.97:8188"| comfyui
+  cli --> files
+```
+
+| Piece                                  | Where                        | Does                                                                                                                  |
+| -------------------------------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `comfyui` container                    | the box, `192.168.1.97:8188` | ComfyUI + the built-in Manager. Image `mmartial/comfyui-nvidia-docker:ubuntu24_cuda13.0-20261129`, runs as uid 1000   |
+| `lilnas-gpu-firewall.service`          | the box                      | `DOCKER-USER` rule: port 8188 answers only `192.168.1.117` (lilnas). Re-applied after every docker start              |
+| `comfy` + `comfy-waker`                | lilnas, `infra/comfy.yml`    | `comfy.lilnas.io` gateway behind lilnas-auth; waker sends Wake-on-LAN and syncs outputs. Deployed by a push to `main` |
+| `gpu-comfy`, `scripts/gpu/`            | lilnas                       | The CLI Claude uses, and the shared helper (`lib/gpu.mjs`)                                                            |
+| Skill `plugins/lilnas/skills/comfyui/` | lilnas                       | Teaches Claude the CLI, the templates and how to view results                                                         |
+
+### Install
+
+From the repo root on lilnas. Install the box side first, then push `main` to
+deploy the gateway (`docs/deploy.md`).
+
+```bash
+# 1. Firewall unit, job-lock helper and idle check v2 (see Install on the box above)
+scp infra/gpu/comfyui/lilnas-gpu-firewall.sh infra/gpu/comfyui/lilnas-gpu-firewall.service 192.168.1.97:/tmp/
+ssh 192.168.1.97 'sudo install -m755 /tmp/lilnas-gpu-firewall.sh /usr/local/bin/lilnas-gpu-firewall &&
+  sudo install -m644 /tmp/lilnas-gpu-firewall.service /etc/systemd/system/ &&
+  sudo systemctl daemon-reload && sudo systemctl enable --now lilnas-gpu-firewall.service'
+
+# 2. Directories. basedir is a btrfs subvolume marked No_COW (see Models below)
+ssh 192.168.1.97 'mkdir -p /opt/lilnas-gpu/comfyui/run &&
+  sudo btrfs subvolume create /opt/lilnas-gpu/comfyui/basedir &&
+  sudo chown jeremy:jeremy /opt/lilnas-gpu/comfyui/basedir &&
+  chattr +C /opt/lilnas-gpu/comfyui/basedir'
+
+# 3. Start it. The first start pulls the 4.7 GB image, then installs torch and
+#    ComfyUI into ./run (about 15 GB, a few minutes)
+scp infra/gpu/comfyui/{docker-compose.yml,download-models.sh,models.tsv} 192.168.1.97:/opt/lilnas-gpu/comfyui/
+ssh 192.168.1.97 'cd /opt/lilnas-gpu/comfyui && docker compose up -d'
+
+# 4. Once it answers, stop upgrades at every container start (the image clones
+#    and pip-upgrades the latest ComfyUI on every start otherwise)
+ssh 192.168.1.97 'cd /opt/lilnas-gpu/comfyui && echo DISABLE_UPGRADES=true > .env && docker compose up -d'
+
+# 5. Models (a few minutes per 10 GB; holds a job lock so the box stays awake)
+ssh 192.168.1.97 'cd /opt/lilnas-gpu/comfyui && nohup lilnas-gpu-job run models -- ./download-models.sh >download.log 2>&1 </dev/null &'
+
+# 6. On lilnas, once: the directories the gateway's waker mounts, and the CLI
+mkdir -p /storage/files/gpu /storage/app-data/comfy-waker
+ln -s "$PWD/scripts/gpu/gpu-comfy.mjs" ~/.local/bin/gpu-comfy
+```
+
+A first-run `docker compose up -d` needs no Hugging Face token: every row of
+`models.tsv` is public. For a gated model, put one line `Authorization: Bearer
+<token>` in `/opt/lilnas-gpu/comfyui/hf-token` (mode 600); `download-models.sh`
+hands it to curl as a header file, so it never shows in argv or logs. It is never
+passed to the ComfyUI container.
+
+### Models
+
+`models.tsv` lists every file with its size and URL; `download-models.sh
+[group...]` fetches what is missing, resumes partial files and renames a file
+into place only at its full size. About 135 GB, all in `basedir/models/`:
+
+| Group    | Files                                                                                                        | Size    | Used by                 |
+| -------- | ------------------------------------------------------------------------------------------------------------ | ------- | ----------------------- |
+| `sdxl`   | `sd_xl_base_1.0`                                                                                             | 6.9 GB  | `sdxl`                  |
+| `flux`   | `flux1-dev-fp8` (all-in-one checkpoint from the ungated Comfy-Org repack)                                    | 17.2 GB | `flux-dev`              |
+| `qwen`   | Qwen-Image fp8, its Qwen2.5-VL text encoder, VAE                                                             | 30.1 GB | `qwen-image`            |
+| `wan`    | `umt5_xxl_fp8` text encoder, shared by all Wan templates                                                     | 6.7 GB  | all `wan22-*`           |
+| `wan5b`  | Wan 2.2 TI2V 5B fp16, Wan 2.2 VAE                                                                            | 11.4 GB | `wan22-5b`              |
+| `wan14b` | Wan 2.2 14B fp8 text-to-video and image-to-video (high + low noise), Wan 2.1 VAE, four 4-step LightX2V LoRAs | 59.9 GB | `wan22-14b-t2v`, `-i2v` |
+
+`basedir` is a separate btrfs subvolume with `chattr +C` (No_COW). The box mounts
+its root with `compress-force=zstd:3`, and btrfs compression options are
+per-filesystem, not per-subvolume, so a subvolume alone cannot opt out; and
+`compress-force` also overrides the per-file "no compress" property. A No_COW
+file is never compressed. Checked with `filefrag -v`: a 256 MB file of zeros is
+one plain extent in `basedir` and many `encoded` (compressed) extents in `run`.
+The cost is no data checksums and no reflink-sharing for those files, which is
+acceptable for re-downloadable models. `run/` (venv, source, caches, about 15 GB)
+stays on the compressed filesystem. The subvolume also keeps the models out of
+snapshots of `@`.
+
+### Security
+
+- **Port 8188 has no login** and ComfyUI can be told to run code through custom
+  nodes, so only lilnas may reach it: `lilnas-gpu-firewall` adds one rule to
+  `DOCKER-USER` matching the _original_ destination port (a published port is
+  DNATed and forwarded, so Docker's own input rules never see it) and dropping
+  any source but `192.168.1.117`. Loopback traffic on the box is not forwarded, so
+  the idle check's `127.0.0.1:8188` still works, and the exporters use host
+  networking, which the rule does not touch. The port is published on
+  `192.168.1.97` and `127.0.0.1` only, never `0.0.0.0`, so docker-proxy cannot
+  also expose it on IPv6.
+- The unit runs `After=docker.service`, so for a few seconds after a boot
+  Docker's containers can be up before the rule is. Nothing else on the LAN is
+  expected to scan 8188 in that window.
+- **ComfyUI-Manager** is the integrated one (`comfyui-manager` 4.6, past the
+  CVE-2025-67303 fix in 3.38) with `security_level = normal`,
+  `allow_git_url_install = False` and `allow_pip_install = False`, set by the
+  `SECURITY_LEVEL`, `ALLOW_GIT_URL_INSTALL`, `ALLOW_PIP_INSTALL` variables. Check
+  `basedir/user/__manager/config.ini` after any upgrade. Custom nodes have carried
+  malware: install none without reading them.
+- **API nodes are off** (`--disable-api-nodes`): no paid third-party cloud calls
+  and no account sign-in. The container has no secret in its environment.
+- The container gets `mem_limit: 50g` so a runaway workflow cannot take the
+  whole 62 GB box. It runs ComfyUI as uid/gid 1000 (`WANTED_UID`/`WANTED_GID`),
+  after the entrypoint's sudo-capable first step.
+
+### Suspend and resume
+
+Tested 2026-12-11 with ComfyUI running and 16.9 GB of models resident in VRAM
+(SDXL and Flux.1 dev fp8 had just run): `sudo systemctl suspend`, Wake-on-LAN
+from lilnas, and the box and ComfyUI answered again about 16 s after the packet.
+
+- **The CUDA context and VRAM survive S3.** The container kept running (same
+  start time, `restarts=0`, healthy), `nvidia-smi` showed the same 16.9 GB in
+  use, and the two images generated afterwards with the same seed are
+  pixel-identical to the ones made before the suspend (`ffmpeg -lavfi psnr`
+  reports `inf`; only the PNG metadata differs, because it embeds the output
+  prefix). The journal has `nvidia-suspend.service`, `PM: suspend entry (deep)`,
+  `PM: suspend exit` and `nvidia-resume.service` in that order, and neither the
+  kernel log nor ComfyUI's log has an `NVRM`/`Xid` line or a CUDA error.
+- **Why it works without extra setup:** `nvidia-suspend.service` and
+  `nvidia-resume.service` are enabled (Arch's `nvidia-utils`) and the driver
+  reports `NVreg_PreserveVideoMemoryAllocations: 2` in `/proc/driver/nvidia/params`,
+  so video memory is saved and restored across the sleep (the box has 1.7 TB
+  free on the root filesystem that `/var/tmp` lives on). No `modprobe.d` file is
+  needed.
+- **So no systemd sleep hook is installed.** If a later driver update breaks it,
+  the symptom is ComfyUI answering but failing every prompt with a CUDA error
+  after a wake; the fix is a hook that restarts the container on resume, e.g.
+  an executable `/usr/lib/systemd/system-sleep/lilnas-gpu-comfyui` containing
+  `[ "$1" = post ] && docker restart lilnas-gpu-comfyui`. Rerun the test above
+  after any NVIDIA driver update.
+
+### Upgrade
+
+The image does not pin ComfyUI: on a first start it clones the latest ComfyUI
+into `run/ComfyUI` and pip-installs the rest. `DISABLE_UPGRADES=true` (set in
+`.env` at install) stops that on every later start, so the running version is the
+one installed: **ComfyUI v0.48.0 (+20 commits, `35415aed1`), frontend 1.61.17,
+comfyui-manager 4.6, torch 2.14.1+cu130**.
+
+```bash
+# New image tag: edit the tag in comfyui/docker-compose.yml, then
+scp infra/gpu/comfyui/docker-compose.yml 192.168.1.97:/opt/lilnas-gpu/comfyui/
+ssh 192.168.1.97 'cd /opt/lilnas-gpu/comfyui && docker compose pull && docker compose up -d'
+
+# New ComfyUI: run one start with upgrades on, test, then pin again
+ssh 192.168.1.97 'cd /opt/lilnas-gpu/comfyui && echo DISABLE_UPGRADES=false > .env && docker compose up -d'
+# ...check it answers and a template still runs, then:
+ssh 192.168.1.97 'cd /opt/lilnas-gpu/comfyui && echo DISABLE_UPGRADES=true > .env && docker compose up -d'
+```
+
+After either, run the idle check once to confirm the idle ComfyUI is still
+ignored (`sudo DRY_RUN=1 KEEP_AWAKE_FILE=/nonexistent lilnas-gpu-idle-suspend`
+should say `idle for ...`) and `gpu-comfy run sdxl --set prompt=test`. If the
+upgrade breaks, remove `run/` and `.env`; the next start reinstalls (`basedir/`
+and the models stay).
+
+### Wake gateway, output sync and the CLI
+
+On lilnas, `infra/comfy.yml` (included from the root `docker-compose.yml`):
+
+- **`comfy`** (nginx, behind `lilnas-auth`) proxies `comfy.lilnas.io` to
+  `192.168.1.97:8188` with websockets (`/ws`), the original `Host` (ComfyUI
+  rejects a request whose `Origin` and `Host` differ) and a 2 s connect timeout.
+  When the box or ComfyUI does not answer: a browser page load gets
+  `infra/comfy/waking.html` (it posts to `/_gpu/wake`, polls `/_gpu/status` and
+  reloads when ComfyUI answers) and everything else, including the websocket,
+  gets a `503` with a JSON body. lilnas-auth's cookies are not forwarded.
+- **`comfy-waker`** (`infra/comfy/waker.mjs`, a stock `node` image running the
+  mounted script) uses host networking, because a Wake-on-LAN broadcast cannot
+  leave a bridged container (`net.ipv4.conf.all.bc_forwarding=0` on lilnas). It
+  listens on the docker0 gateway `172.17.0.1:8189` only, answers `GET /status`
+  and `POST /wake` (no packet when the box is already up; at most one per 20 s
+  and 30 an hour), and while ComfyUI answers it polls `/history` every 20 s and
+  downloads each finished prompt's `output` files over `/view` into
+  `/storage/files/gpu/comfy/<date>/`. No SSH key is in a container. The ids it
+  has handled are in `/storage/app-data/comfy-waker/state.json`.
+- **`gpu-comfy`** (`scripts/gpu/gpu-comfy.mjs`) wakes the box itself (the CLI runs
+  on the host), takes a job lock, queues a template from
+  `scripts/gpu/comfy-templates/`, downloads the outputs into the same directory
+  and prints their paths. Both downloaders skip a file that is already there with
+  the same size, so a job done through the CLI is not fetched twice. The skill
+  `plugins/lilnas/skills/comfyui/` teaches it.
+
+`scripts/gpu/lib/gpu.mjs` is the part session 2 (Blender) reuses: `ensureAwake`,
+`takeJobLock`/`withJobLock`, `outputDir(app)` for
+`/storage/files/gpu/<app>/<date>/`, `copyFromBox` (scp) and `publicUrl`.
+
+Check it:
+
+```bash
+gpu-comfy status
+curl -s -o /dev/null -w '%{http_code}\n' http://192.168.1.97:8188/system_stats   # 200 from lilnas, a timeout from anywhere else
+docker logs --since 10m lilnas-comfy-waker-1                                      # sync: <prompt> -> <path>
 ```

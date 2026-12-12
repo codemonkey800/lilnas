@@ -1,0 +1,89 @@
+# ComfyUI on lilnas-gpu. Runs ON THE BOX as compose project lilnas-gpu-comfyui
+# (a sibling of monitoring/'s lilnas-gpu, so neither sees the other's
+# containers as orphans), installed by hand in /opt/lilnas-gpu/comfyui (see
+# infra/gpu/README.md, ComfyUI); CI never deploys it.
+#
+# Reachable two ways, both over the LAN and both limited to lilnas
+# (192.168.1.117) by lilnas-gpu-firewall.sh:
+#   - comfy.lilnas.io: the nginx gateway on lilnas (infra/comfy.yml), behind
+#     lilnas-auth, wakes the box on demand
+#   - http://192.168.1.97:8188 from lilnas: the gpu-comfy CLI and Claude
+# The port is published on the LAN address and loopback only, never 0.0.0.0, so
+# docker-proxy cannot also expose it on IPv6. Loopback is what idle-suspend.sh
+# asks for the queue length.
+#
+# Volumes:
+#   ./run      venv, ComfyUI source, Hugging Face cache (compressible, ~15 GB)
+#   ./basedir  models, input, output, user, custom_nodes: a btrfs subvolume
+#              marked No_COW so the filesystem's compress-force never touches
+#              the (incompressible) model files
+#
+# The image installs ComfyUI and the Manager into ./run on first start, so the
+# image tag does not pin them. After that first start succeeded, set
+# DISABLE_UPGRADES=true in ./.env to stop upgrades at every container start
+# and upgrade deliberately (infra/gpu/README.md).
+
+name: lilnas-gpu-comfyui
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
+services:
+  comfyui:
+    container_name: lilnas-gpu-comfyui
+    image: mmartial/comfyui-nvidia-docker:ubuntu24_cuda13.0-20261129
+    restart: unless-stopped
+    init: true
+    logging: *default-logging
+    labels:
+      # idle-suspend.sh finds ComfyUI's processes through this label.
+      io.lilnas.gpu.role: comfyui
+    ports:
+      - '192.168.1.97:8188:8188'
+      - '127.0.0.1:8188:8188'
+    volumes:
+      - ./run:/comfy/mnt
+      - ./basedir:/basedir
+    environment:
+      # The entrypoint starts as a sudo-capable user, then re-runs the whole
+      # init as `comfy` with this uid/gid, so everything it writes belongs to
+      # the box's jeremy.
+      WANTED_UID: '1000'
+      WANTED_GID: '1000'
+      BASE_DIRECTORY: /basedir
+      USE_UV: 'true'
+      # ComfyUI-Manager: `normal` blocks the surfaces that install arbitrary
+      # code from a non-loopback caller. Keep it there; custom nodes have
+      # carried malware before. Both flags stay off.
+      SECURITY_LEVEL: normal
+      ALLOW_GIT_URL_INSTALL: 'false'
+      ALLOW_PIP_INSTALL: 'false'
+      USE_NEW_MANAGER: 'true'
+      DISABLE_UPGRADES: ${DISABLE_UPGRADES:-false}
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      # --disable-api-nodes: no paid third-party cloud nodes and no sign-in.
+      COMFY_CMDLINE_EXTRA: --disable-api-nodes
+    mem_limit: 50g
+    memswap_limit: 50g
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'curl -fsS -m 5 http://127.0.0.1:8188/system_stats >/dev/null',
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # The first start downloads and installs torch and ComfyUI.
+      start_period: 15m
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

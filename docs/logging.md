@@ -21,7 +21,7 @@ flowchart LR
 | Traefik access log | `{service="traefik", log_type="access"}` | One JSON line per HTTP request through Traefik                 |
 | Traefik's own log  | `{service="traefik", log_type=""}`       | Traefik errors, such as a failed call to the auth service      |
 | Host journal       | `{service="host"}`                       | System services: `sshd`, `sudo`, `sshguard`, `dockerd`, kernel |
-| GPU box containers | `{host="lilnas-gpu", job!="journal"}`    | The box's exporters, Alloy, and whatever else runs there       |
+| GPU box containers | `{host="lilnas-gpu", job!="journal"}`    | The box's exporters, Alloy, ComfyUI (`service="comfyui"`)      |
 | GPU box journal    | `{service="gpu-host"}`                   | The box's system services, including `lilnas-gpu-idle-suspend` |
 
 The lilnas pipeline is `infra/monitoring/config.alloy`, with the Alloy container and its mounts in `infra/monitoring.yml`. The box's is `infra/gpu/monitoring/config.alloy` (see GPU box below).
@@ -89,6 +89,7 @@ Alloy reads `/var/log/journal` read-only. Docker containers log to files, not to
 - **Why the box connects to `192.168.1.117`:** through the public hostname, LAN clients reach Traefik via the router's hairpin NAT and arrive as `192.168.1.1`. Alloy's `extra_hosts` points `loki.lilnas.io` at lilnas's LAN address, so the allowlist sees `192.168.1.97`. Docker's published port 443 keeps the source address (checked: Traefik logs `ClientHost` `192.168.1.97`).
 - **Sleep:** the box suspends when idle. Its log lines stop while it sleeps and resume on wake. A push that fails is retried forever, at most a minute apart, and the sources wait behind it, so a short lilnas outage loses nothing unless the box's Alloy restarts meanwhile. A 4xx other than 429 is dropped.
 - **First start:** reads the previous 72 hours of journal, like lilnas. Its positions live in `/var/lib/alloy` on the box.
+- **ComfyUI:** `{host="lilnas-gpu", service="comfyui"}` holds the server log and each prompt's progress and errors. The lilnas side of the wake gateway is `{service="comfy-waker"}` (`wake: magic packet sent`, `sync: <prompt> -> <path>`) and `{service="comfy"}` for the nginx gateway.
 
 ## Queries
 
