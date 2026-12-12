@@ -10,7 +10,8 @@ phases:
           - apps/tdr-bot/src/generation/muapi/
           - apps/tdr-bot/src/env.ts
           - apps/tdr-bot/.env.example
-        status: todo
+        status: done
+        commit: 84099fe65546278d4f7236f6d65d54a31fc0d1cc
         body: |-
           Write the only code in tdr-bot that talks to MuAPI (`https://api.muapi.ai`), in
           `apps/tdr-bot/src/generation/muapi/`. Use global `fetch` with `AbortSignal.timeout`, as

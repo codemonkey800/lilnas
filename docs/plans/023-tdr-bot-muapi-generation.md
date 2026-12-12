@@ -340,3 +340,29 @@ Model role `generation` (default gpt-6.1-sol) is usable as llm.call({ role: 'gen
 - Extra helpers beyond the spec: `toStoredMedia` (used by `sendMessage`) and `describeMedia` (builds the router line). Both are in `message-media.ts`.
 - The router line is appended to the classify system prompt, e.g. "The message has 1 image and 1 video attached." and/or "The message replies to one with 1 image attached."
 - Callers without media (graph-test, playground) are unchanged. Only the scoped jest paths were run, with `--maxWorkers=2`.
+
+### 2026-12-12 · T1 · done
+Written, nothing run against the live keyed API:
+- EnvKeys gained GENERATION_ALLOWED_USER_IDS, GENERATION_BUCKET, MINIO_PUBLIC_URL, MUAPI_API_KEY, MUAPI_BASE_URL, MUAPI_SANDBOX_API_KEY and MUAPI_USE_LIVE_KEY, alphabetical. .env.example has a new "Image and video generation (MuAPI)" section; MINIO_PUBLIC_URL was already in it.
+- Fixtures module: apps/tdr-bot/src/generation/muapi/__tests__/fixtures/index.ts. It exports modelsResponse (37 models), modelDetailResponses (keyed by model name, 5 models), estimateResponse (flux-schnell, 0.003 USD), modelNotFoundBody, costCalcFailedBody and forbiddenBody. The JSON sits beside it.
+- The fixtures are loaded with readFileSync(__dirname), not `import x from './x.json'`. tsconfig `include` has no *.json, so a JSON import fails type-check with TS6307. Raw wire types (RawMuapiModel etc.) are exported from the same module. I did not touch tsconfig.
+- jest testMatch excludes __tests__/fixtures/*.ts, so the fixtures module is not run as a test.
+- muapiOptionsFromEnv(env = process.env) takes an optional env object so tests and callers need not mutate process.env. Calling it with no argument matches the spec.
+- MuapiError codes the client raises itself (status 0 unless noted): NOT_CONFIGURED, INVALID_ENDPOINT, TIMEOUT, NETWORK_ERROR, FILE_UNREADABLE, and INVALID_RESPONSE (status = the HTTP status, for a 2xx body that is not JSON or fails the schema). Server codes pass through (MODEL_NOT_FOUND, COST_CALC_FAILED, FORBIDDEN).
+- For the docs-only parts (submit, result, upload, balance), the follow-up task that runs them against a sandbox key should correct muapi.schemas.ts. The parsing is lenient:
+  - submit reads request_id or id.
+  - result reads id or request_id.
+  - upload reads url or file_url.
+  - balance reads balance or balance_usd.
+  - result status is lowercased and aliased: succeeded/success become completed, error becomes failed, canceled becomes cancelled, in_progress/running become processing.
+  - A status outside that set gives INVALID_RESPONSE, not a guess.
+  - getResult keeps the whole response in `raw`.
+- The key is redacted (split/join on the key value) from the response text before parsing, so it cannot reach MuapiError.message or .body. No logger is used in the client.
+- Retry-After is read only on 429: seconds are multiplied by 1000, an HTTP date becomes max(0, date - now), and junk or a missing header gives undefined.
+- uploadFile reads the file with fs.readFile and posts multipart field "file" with no explicit content-type, so fetch sets the boundary. Its timeout defaults to 120_000 and options.timeoutMs overrides every method.
+- Live checks on 2026-12-12 (no key):
+  - Catalog: 921 models.
+  - wan2.2-5b-fast-t2v estimate without `resolution` gives COST_CALC_FAILED (400).
+  - seedance-pro-i2v-fast without `duration` gives COST_CALC_FAILED (400).
+  - Estimates with just a prompt worked for flux-schnell, happywan-prime-video-edit, wan2.7-video-edit, happy-horse-1.1-video-edit and flux-2-klein-4b-turbo-edit.
+- Four of the 37 fixture models are enabled=true but not Image/Video: Image to 3D, Text to Audio, other and Text to Text. Eight are is_coming_soon in the full catalog; the fixture has at least one.
