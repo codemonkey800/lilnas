@@ -57,6 +57,13 @@
       "when": 1792120724075,
       "tag": "0007_cute_grey_gargoyle",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797094131035,
+      "tag": "0008_sweet_hercules",
+      "breakpoints": true
     }
   ]
 }

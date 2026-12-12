@@ -10,6 +10,13 @@ import {
   timestamp,
 } from 'drizzle-orm/pg-core'
 
+import type {
+  GenerationInput,
+  JobOutput,
+  JobStatus,
+  TaskType,
+} from 'src/generation/generation.types'
+
 export const REMINDER_STATUSES = [
   'active',
   'completed',
@@ -146,3 +153,77 @@ export type EmojiRow = typeof emojiDictionary.$inferSelect
 
 /** Insert payload accepted when recording an emoji. */
 export type NewEmojiRow = typeof emojiDictionary.$inferInsert
+
+/** One row per MuAPI generation request, from confirmation through delivery. */
+export const generationJobs = pgTable(
+  'generation_jobs',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull(),
+    userName: text('user_name').notNull(),
+    guildId: text('guild_id').notNull(),
+    channelId: text('channel_id').notNull(),
+    requestMessageId: text('request_message_id'),
+    status: text('status').$type<JobStatus>().notNull(),
+    taskType: text('task_type').$type<TaskType>().notNull(),
+    model: text('model').notNull(),
+    endpoint: text('endpoint').notNull(),
+    /** The request sent to MuAPI, or to send. */
+    body: jsonb('body'),
+    inputs: jsonb('inputs').$type<GenerationInput[]>().notNull().default([]),
+    promptSummary: text('prompt_summary').notNull().default(''),
+    estimatedCostUsd: numeric('estimated_cost_usd', {
+      precision: 10,
+      scale: 4,
+    }),
+    costNote: text('cost_note'),
+    muapiRequestId: text('muapi_request_id'),
+    outputs: jsonb('outputs').$type<JobOutput[]>().notNull().default([]),
+    error: text('error'),
+    deliveryMessageId: text('delivery_message_id'),
+    /** Jobs that are steps of one request share a chain. */
+    chainId: text('chain_id'),
+    stepIndex: integer('step_index').notNull().default(0),
+    nextPollAt: timestamp('next_poll_at', { mode: 'date' }),
+    pollCount: integer('poll_count').notNull().default(0),
+    deliveryAttempts: integer('delivery_attempts').notNull().default(0),
+    createdAt: timestamp('created_at', { mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { mode: 'date' }).notNull().defaultNow(),
+    submittedAt: timestamp('submitted_at', { mode: 'date' }),
+    completedAt: timestamp('completed_at', { mode: 'date' }),
+  },
+  table => [
+    index('generation_jobs_status_next_poll_at_idx').on(
+      table.status,
+      table.nextPollAt,
+    ),
+    index('generation_jobs_user_id_created_at_idx').on(
+      table.userId,
+      table.createdAt,
+    ),
+    index('generation_jobs_channel_id_created_at_idx').on(
+      table.channelId,
+      table.createdAt,
+    ),
+    index('generation_jobs_chain_id_idx').on(table.chainId),
+    index('generation_jobs_delivery_message_id_idx').on(
+      table.deliveryMessageId,
+    ),
+  ],
+)
+
+/** Row as stored; `estimatedCostUsd` is a string because pg returns numeric so. */
+export type GenerationJobRow = typeof generationJobs.$inferSelect
+
+/** Insert payload as drizzle sees it (cost as a numeric string). */
+export type NewGenerationJobRow = typeof generationJobs.$inferInsert
+
+/** Single-row table (id = 'default') holding generation settings. */
+export const generationSettings = pgTable('generation_settings', {
+  id: text('id').primaryKey().default('default'),
+  data: jsonb('data').$type<Record<string, unknown>>(),
+  updatedAt: timestamp('updated_at', { mode: 'date' }).notNull().defaultNow(),
+})
+
+/** Row type returned when selecting from the generation_settings table. */
+export type GenerationSettingsRow = typeof generationSettings.$inferSelect
