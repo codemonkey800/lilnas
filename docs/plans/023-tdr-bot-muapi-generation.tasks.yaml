@@ -1227,7 +1227,8 @@ phases:
         title: 'Finding: does the download service fetch an Instagram link end to end?'
         after: []
         files: []
-        status: todo
+        status: done
+        commit: 8b8a72e2d01f3e2c6b29293919b2c7c8ca54f3ab
         body: |-
           A later task sends links to video pages (Instagram and others) through the existing
           download service and passes the stored file to MuAPI. Its code mentions Instagram only
