@@ -896,7 +896,8 @@ phases:
           - T10
         files:
           - apps/tdr-bot/src/generation/guard/
-        status: todo
+        status: done
+        commit: 33f4dd63da78dff8871e306ce3fbc398ae313f1f
         body: |-
           Everything that decides whether a generation job may spend money, in one service:
           `apps/tdr-bot/src/generation/guard/generation-guard.service.ts`. It is the only gate

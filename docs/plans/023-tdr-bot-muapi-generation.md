@@ -471,3 +471,11 @@ Decisions I made:
   - The default limit is 5.
   - For video plus one reference image near happywan, it returns `wan2.7-video-edit` ($0.10), then `happy-horse-1.1-video-edit` ($0.70).
 - If a schema has no `properties`, `parseInputSpec` falls back to the list entry's `input_fields` as untyped fields.
+
+### 2026-12-12 · T11 · done
+- Constructor is `(MuapiClient, GenerationJobsRepository, GenerationSettingsService, @Optional() @Inject(GENERATION_GUARD_OPTIONS) { now? })`. The Nest module must provide the first three; the options token is optional and only tests use it, to fake the clock. `precheck` reads `client.configured` for `not_configured`.
+- `precheck` order: not_configured, disabled, not_allowed, user_concurrency, total_concurrency. `decide` re-runs disabled and not_allowed only (not concurrency), then the cap, then the threshold. `estimate_failed` is in `Refusal` but the guard never returns it. Callers catch the error from `price` and build that refusal themselves.
+- Rolling 24 hours is `now - 24h` passed to `spentSince`. The cap refuses only when spent + cost is strictly over `dailyCapUsd`, so landing exactly on the limit runs. `confirmed` skips only the threshold, not the cap. `lengthUnknown` always asks when not confirmed.
+- Decision beyond the spec: `price` leaves a positive `duration` already in the body alone in every case, including when the length is `'unknown'` (one estimate, `lengthUnknown: false`). That duration is what MuAPI bills, so probing 5 and 10 seconds would overwrite the user's value.
+- A known length is `max(1, ceil(sec))`, then clamped to `maxDuration`. In the unknown, per-second case the 60-second cost is clamped to `maxDuration` too. The note states the clamped seconds, and the estimate reuses the 5- or 10-second probe when the clamp lands on one.
+- Costs and `perSecondUsd` go through `roundUsd`. Message text is lower case, amounts go through `formatUsd`, and the cap message is "that would take you over today's $10.00 limit ($7.40 used). you have $2.60 left." (`formatUsd` gives `$10.00`, not `$10`.) The not_allowed message names nobody.
