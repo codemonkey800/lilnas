@@ -1,4 +1,10 @@
-import { BaseMessage, HumanMessage } from '@langchain/core/messages'
+import { randomUUID } from 'node:crypto'
+
+import {
+  BaseMessage,
+  HumanMessage,
+  RemoveMessage,
+} from '@langchain/core/messages'
 import { BaseCheckpointSaver } from '@langchain/langgraph'
 import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common'
 import { Mutex } from 'async-mutex'
@@ -6,9 +12,11 @@ import { nanoid } from 'nanoid'
 
 import { LlmClient } from 'src/llm/client/llm-client'
 import { toMessageName } from 'src/llm/conversation/message-name'
+import { pruneHistory } from 'src/llm/conversation/prune'
 import { trimConversation } from 'src/llm/conversation/trim'
 import { buildGraph } from 'src/llm/graph/build-graph'
 import { GRAPH_CHECKPOINTER } from 'src/llm/graph/checkpointer'
+import type { PendingFollowUp } from 'src/llm/graph/state'
 import { threadIdFor } from 'src/llm/graph/thread-id'
 import { LlmMetricsService } from 'src/llm/observability/llm-metrics.service'
 import { SkillRegistry } from 'src/llm/skills/skill.registry'
@@ -106,6 +114,72 @@ export class LLMOrchestrationService implements OnModuleInit {
     })
 
     return snapshot.values?.messages ?? []
+  }
+
+  /**
+   * Writes to a channel's thread without running a turn, for results that
+   * arrive after the turn that started them (a finished background job, a
+   * question about it). No router, skill or LLM call runs.
+   *
+   * Takes the same per-thread lock as {@link sendMessage}, so it waits for a
+   * turn in flight and never interleaves with one. The update is recorded as
+   * coming from `finalize`, the last node, so the thread is left finished and
+   * ready for the next turn rather than paused mid-graph. Works on a channel
+   * with no checkpoint yet. Failures throw; the caller decides what to do.
+   *
+   * @param params.messages - Messages to append, usually one AIMessage. Any
+   *   without an id get one, since pruning removes messages by id.
+   * @param params.followUp - Sets `pendingFollowUps[userId]`, so that user's
+   *   next message routes to `skill` with `data`. Other users' follow-ups
+   *   are left as they are; without it, follow-ups are untouched.
+   */
+  async appendToThread({
+    channelId,
+    messages,
+    followUp,
+  }: {
+    channelId: string
+    messages: BaseMessage[]
+    followUp?: { userId: string; skill: string; data: unknown }
+  }): Promise<void> {
+    for (const message of messages) {
+      if (!message.id) {
+        message.id = randomUUID()
+        message.lc_kwargs.id = message.id
+      }
+    }
+
+    const threadId = threadIdFor({ channelId })
+    const config = { configurable: { thread_id: threadId } }
+
+    await this.withThreadLock(threadId, async () => {
+      const { values } = await this.app.getState(config)
+      const existing: BaseMessage[] = values?.messages ?? []
+
+      const update: {
+        messages: (BaseMessage | RemoveMessage)[]
+        pendingFollowUps?: Record<string, PendingFollowUp>
+      } = {
+        messages: [...messages, ...pruneHistory([...existing, ...messages])],
+      }
+      if (followUp) {
+        update.pendingFollowUps = {
+          ...values?.pendingFollowUps,
+          [followUp.userId]: {
+            skill: followUp.skill,
+            data: followUp.data,
+            createdAt: Date.now(),
+          },
+        }
+      }
+
+      await this.app.updateState(config, update, 'finalize')
+    })
+
+    this.logger.debug(
+      { channelId, count: messages.length, followUp: followUp?.skill },
+      'Appended to thread',
+    )
   }
 
   /**
