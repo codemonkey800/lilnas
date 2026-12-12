@@ -1154,7 +1154,8 @@ phases:
         after: []
         files:
           - apps/tdr-bot/src/generation/media/
-        status: todo
+        status: done
+        commit: c504f96ae877219b344a0189459341a3d8faaa8d
         body: |-
           Some MuAPI models bill per second of the source video and MuAPI's price estimate does
           not read the length from a link, so the bot must know it. The tdr-bot image has no

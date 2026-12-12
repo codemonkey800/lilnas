@@ -366,3 +366,11 @@ Written, nothing run against the live keyed API:
   - seedance-pro-i2v-fast without `duration` gives COST_CALC_FAILED (400).
   - Estimates with just a prompt worked for flux-schnell, happywan-prime-video-edit, wan2.7-video-edit, happy-horse-1.1-video-edit and flux-2-klein-4b-turbo-edit.
 - Four of the 37 fixture models are enabled=true but not Image/Video: Image to 3D, Text to Audio, other and Text to Text. Eight are is_coming_soon in the full catalog; the fixture has at least one.
+
+### 2026-12-12 · T15 · done
+- `httpRangeReader` throws synchronously when it is called, not on the first read. That covers a non-https URL, a host off the list, a port, and credentials in the URL. It never fetches in those cases. Callers can wrap the call in try/catch.
+- `httpRangeReader` only accepts a 206 response to a range read. A 200 (the server ignored Range) is an error, so a whole file is never downloaded. A 416 returns an empty read.
+- `readMp4DurationSec` reads each box header as 8 bytes, plus 8 more only for a 64-bit size. The task says 16-byte headers, but a 16-byte read at `mdat` would read 8 bytes of its payload. The tests check that no `mdat` payload byte is read.
+- A reader error propagates out of `readMp4DurationSec`. Only a limit hit, or a file that isn't an MP4, gives null.
+- `extractLinks` returns the cleaned URL string as written, not the normalised `URL.href`. It strips trailing `.,;:!?'"*~|` and unmatched `)]}`, so a link ending in `Foo_(bar)` keeps its parenthesis.
+- `parseStorageUrl` expects path-style URLs, `<publicBase path>/<bucket>/<key>`. It returns null for a different origin, `.`/`..` segments, bad percent-encoding, or a missing bucket or key.
