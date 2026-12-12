@@ -239,6 +239,29 @@ ssh -t 192.168.1.97 'read -rsp "MuAPI key: " k && echo &&
 
 The nodes read the file on every run, so a rotation needs no restart.
 
+### YTDL nodes
+
+[`ComfyUI-ytdl_nodes`](https://github.com/Saganaki22/ComfyUI-ytdl_nodes) adds
+yt-dlp download and preview nodes (`YTDLLinksInput`, `YTDLDownloader`,
+`YTDLPreview`). Installed by hand and pinned to a reviewed commit (2026-12-11:
+`fe735ca`; no network code of its own, only `yt-dlp` and `ffmpeg` calls):
+
+```bash
+ssh 192.168.1.97 'cd /opt/lilnas-gpu/comfyui/basedir/custom_nodes &&
+  git clone https://github.com/Saganaki22/ComfyUI-ytdl_nodes &&
+  git -C ComfyUI-ytdl_nodes checkout fe735cab69bd640796d4de5bc867b8189574f3f0 &&
+  docker exec -u 1000 lilnas-gpu-comfyui /comfy/mnt/venv/bin/uv pip install \
+    --python /comfy/mnt/venv/bin/python yt-dlp ffmpeg-python &&
+  docker restart lilnas-gpu-comfyui'
+```
+
+The container already has `ffmpeg`. The node's `__init__.py` also runs `pip
+install` of its requirements on every start; that is a no-op once the two
+packages above are in the venv. Update yt-dlp with the same `uv pip install -U
+yt-dlp` when a site breaks. Downloads land in ComfyUI's output directory unless
+the node's path is changed, so they are published at files.lilnas.io like any
+other output.
+
 ### Models
 
 `models.tsv` lists every file with its size and URL; `download-models.sh
