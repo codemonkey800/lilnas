@@ -14,6 +14,18 @@ set -euo pipefail
 #   - /home/deploy/.ssh/ci-deploy-key (+ authorized_keys pinned to the entrypoint)
 #   - `deploy` appended to AllowUsers in the sshd hardening drop-in
 # It never prints key material; the next steps are printed at the end.
+#
+# Repo access: REPO below is the HTTPS URL, which only works while the repo is
+# public. Once it is private, set up a read-only deploy key for `deploy` BEFORE
+# running this (or the clone step fails):
+#   1. sudo -u deploy ssh-keygen -t ed25519 -N '' -f /home/deploy/.ssh/github_deploy
+#   2. add github_deploy.pub as a read-only deploy key in the repo settings
+#   3. pin GitHub's host keys in ~deploy/.ssh/known_hosts, from
+#      `gh api meta --jq '.ssh_keys[]'` (prefixed with `github.com `), and point
+#      ~deploy/.ssh/config at the key for github.com (IdentitiesOnly yes)
+#   4. clone git@github.com:codemonkey800/lilnas.git to /opt/lilnas yourself, or
+#      `git -C /opt/lilnas remote set-url origin` to it on an existing clone
+# See docs/deploy.md (Host setup reference → Repo access).
 
 DEPLOY_USER=deploy
 ADMIN_USER=jeremy
@@ -62,7 +74,9 @@ else
   log "added $ADMIN_USER to systemd-journal (takes effect at next login)"
 fi
 
-# 3. repo clone
+# 3. repo clone. The HTTPS REPO URL only works while the repo is public; for a
+# private repo, clone over SSH with the deploy key first (see header) and this
+# step leaves the existing clone alone.
 install -d -o "$DEPLOY_USER" -g "$DEPLOY_USER" -m 0755 "$DEPLOY_ROOT"
 if [[ -d "$DEPLOY_ROOT/.git" ]]; then
   log "$DEPLOY_ROOT already cloned; leaving it alone"

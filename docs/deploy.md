@@ -377,6 +377,18 @@ It ends by printing the follow-ups: store the private key with
 `sudo cat /home/deploy/.ssh/ci-deploy-key | gh secret set DEPLOY_SSH_KEY -R codemonkey800/lilnas`,
 then `sudo shred -u` the host copy.
 
+Repo access (deploy key): the repo is private, so the host fetches over SSH
+with a read-only deploy key, `/home/deploy/.ssh/github_deploy` (titled
+`lilnas host (read-only)` on the repo), and `origin` is
+`git@github.com:codemonkey800/lilnas.git`. `~deploy/.ssh/config` pins that key
+for `github.com` with `IdentitiesOnly yes`, and `~deploy/.ssh/known_hosts` holds
+GitHub's host keys from `gh api meta --jq '.ssh_keys[]'`. `install-host.sh`
+still clones over HTTPS, which only works for a public repo, so on a fresh host
+set the key up and clone over SSH before running it. To rotate: generate a new
+key as `deploy` (`ssh-keygen -t ed25519 -N '' -f ~/.ssh/github_deploy`), add the
+new `.pub` as a read-only deploy key, delete the old deploy key, then test with
+`sudo -u deploy git -C /opt/lilnas ls-remote origin HEAD`.
+
 The entrypoint accepts only `deploy <40-hex-sha> [--dry-run] [--full] [--decrypt] [--pull a,b] [--up c,d] [--force-recreate e,f]`
 or `deploy --help`; anything else exits 2. It fetches, checks the sha is on an
 `origin/*` ref, checks it out detached, and runs a temp copy of

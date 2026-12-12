@@ -437,7 +437,8 @@ jobs:
       }}
     strategy:
       fail-fast: false
-      # The repo is public, so the job concurrency limit is 20
+      # GitHub-hosted runners allow 20 concurrent jobs on the Free plan,
+      # whether the repo is public or private
       max-parallel: 12
       matrix:
         include: ${{ fromJson(needs.detect.outputs.images) }}
