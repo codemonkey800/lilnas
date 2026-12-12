@@ -147,7 +147,8 @@ phases:
           - apps/tdr-bot/src/generation/money.ts
           - apps/tdr-bot/src/generation/jobs/
           - apps/tdr-bot/src/generation/__tests__/money.test.ts
-        status: todo
+        status: done
+        commit: 9625043c23c3d008af86c5f89378c78708c46bd8
         body: |-
           Add the two tables the generation feature stores state in, the types every other task
           shares, and the repository for jobs. This task is the only one that edits
