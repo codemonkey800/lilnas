@@ -25,7 +25,7 @@ mixin bone()
 
 //- ── Frame ──────────────────────────────────────────────────────────────────
 //-
-  The admin app's window: app bar (doorplate, the five nav links, phone menu),
+  The admin app's window: app bar (doorplate, the six nav links, phone menu),
   then the padded column the block fills. `active` is the current nav label.
     opts  bare    drop the app bar, for a frame that shows one section
           height  clip to a fixed height (a dialog's backdrop)
@@ -46,7 +46,7 @@ mixin tdrFrame(view, active, opts)
     if opts.nav
       +navSheet(links)
 
-//- The phone's navigation: a bottom sheet of the five links, current one marked.
+//- The phone's navigation: a bottom sheet of the six links, current one marked.
 mixin navSheet(links)
   +sheet('bottom')
     nav(class='flex flex-col gap-1 pb-3' aria-label='Primary')

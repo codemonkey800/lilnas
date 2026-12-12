@@ -1,0 +1,29 @@
+extends ../../../../../designs/mockup-kit/page.pug
+
+include ../mixins/tdr-bot.pug
+include ../mixins/generation.pug
+
+block title
+  | tdr-bot — Generation · UI mockups
+
+//-
+  The generation admin page at tdr.lilnas.io/generation. Every state is its own
+  Nexus review frame (+mockFrame), each drawn at 1280 and 390 side by side, so a
+  reviewer can pin a comment to one state. Copy and sample data are in
+  src/data/generation.mjs; the sections are in src/mixins/generation.pug.
+
+block page
+  +mockPage('max-w-[1760px]')(class='page')
+    +mockHead({ eyebrow: 'tdr-bot · generation', title: 'Generation', back: true })
+      p The admin page for image and video generation, beside Settings and Reminders. It shows who may spend, what the limits are, what has been spent and what every job did. Status, access and the default models act at once; the limits have a Save row like Settings. Each state below is a frame showing 1280 and 390 side by side.
+    +jumpNav(jump)(class='-mt-4 mb-12 max-w-[1200px]')
+
+    each fr, i in frames
+      +mockFrame(fr.key, fr.label, { num: String(i + 1).padStart(2, '0'), caption: fr.caption })
+        div(class='flex flex-wrap items-start gap-x-8 gap-y-6')
+          div(class='flex min-w-0 flex-col gap-3')
+            +genScreen('desktop', fr)
+            +frameLabel Desktop · 1280
+          div(class='flex min-w-0 flex-col gap-3')
+            +genScreen('mobile', fr)
+            +frameLabel Mobile · 390

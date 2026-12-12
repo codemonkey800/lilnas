@@ -1,0 +1,563 @@
+//-
+  The generation admin page's own mixins: the Status, Access, Limits, Default
+  models, Spend and Jobs sections and the pieces they share. The page includes
+  tdr-bot.pug first (the frame, `bone`, `listShell`, `settingsStatus`) and then
+  this file. Copy and sample data are in src/data/generation.mjs.
+
+  Everything is drawn at an explicit viewport — `view` is 'desktop' (1280) or
+  'mobile' (390) — as in tdr-bot.pug.
+
+//- ── Status ─────────────────────────────────────────────────────────────────
+//- A labelled figure: the label above, the value below in mono.
+mixin genStat(label, value, tone)
+  div(class='flex min-w-0 flex-col gap-0.5')&attributes(attributes)
+    dt(class='text-label whitespace-nowrap text-ink-3 uppercase')= label
+    dd(class=['font-mono text-h2 tabular-nums', tone === 'mute' ? 'text-ink-4' : tone === 'warn' ? 'text-warn' : ''])= value
+
+//-
+  Status: the switch, the MuAPI balance and the jobs in flight. The sandbox
+  note only shows outside production.
+    o  state    'on' | 'off' | 'balance-unavailable'
+       sandbox  show the sandbox-key note        balance  the figure to show
+mixin genStatus(view, o)
+  - const phone = view === 'mobile'
+  - const on = o.state !== 'off'
+  - const down = o.state === 'balance-unavailable'
+  - const flight = o.state === 'off' ? 1 : 3
+  +panel(copy.status.title, copy.status.caption)
+    div(class='flex flex-col gap-4')
+      div(class=['flex gap-5', phone ? 'flex-col' : 'items-start justify-between'])
+        div(class='flex flex-col gap-1.5')
+          +switch({ label: on ? copy.status.on : copy.status.off, checked: on })(class='font-medium')
+          p(class='pl-[46px] text-cap text-ink-3')= on ? copy.status.onHint : copy.status.offHint
+        dl(class=['grid gap-x-10 gap-y-3', phone ? 'grid-cols-2' : 'grid-cols-[auto_auto]'])
+          +genStat('MuAPI balance', down ? '—' : o.balance || '$42.18', down ? 'mute' : '')
+          +genStat('Jobs in flight', flight + ' of 4')
+      if down
+        div(class='flex flex-col items-start gap-3')
+          +note('warn', copy.status.balanceDown.lead)
+            = copy.status.balanceDown.body
+            |  #{' '}
+            +code(copy.status.balanceDown.code)
+          +btn({ variant: 'outline', size: 'sm', icon: 'refresh', label: 'Try again', touch: phone })
+      if o.sandbox
+        +note('accent', copy.status.sandbox.lead)= copy.status.sandbox.body
+
+//- ── Access ─────────────────────────────────────────────────────────────────
+//- One person on the list. Owners are read-only; everyone else has Remove.
+mixin genPerson(view, p, owner)
+  - const phone = view === 'mobile'
+  li(class='flex items-center gap-3 border-b border-line-soft py-3 first:pt-0 last:border-b-0')&attributes(attributes)
+    +avatar(p.initials, { size: 32, you: owner })
+    div(class='flex min-w-0 flex-1 flex-col')
+      span(class='truncate text-[13.5px] font-medium')= p.name
+      span(class='truncate font-mono text-mono-sm text-ink-3') @#{p.user}
+      if owner && phone
+        span(class='mt-0.5 flex items-center gap-1 text-cap text-ink-3')
+          +icon('lock', 12)
+          = copy.access.ownerHint
+    if owner
+      div(class='flex shrink-0 items-center gap-3')
+        unless phone
+          span(class='flex items-center gap-1.5 text-cap text-ink-3')
+            +icon('lock', 12)
+            = copy.access.ownerHint
+        +badge({ tone: 'accent', label: 'Owner' })
+    else
+      +btn({ variant: 'outline', size: phone ? 'md' : 'sm', icon: 'x', label: 'Remove', touch: phone })(aria-label='Remove ' + p.name)
+
+//- A guild member in the picker; one already on the list is dimmed and can't be picked.
+mixin genMemberRow(m, highlighted)
+  div(
+    role='option'
+    aria-disabled=m.listed ? 'true' : undefined
+    class=['flex h-11 items-center gap-2.5 rounded-md px-2.5', m.listed ? 'opacity-60' : highlighted ? 'bg-surface-2' : 'hover:bg-surface-2']
+  )
+    +avatar(m.initials, { size: 24 })
+    span(class='flex min-w-0 flex-1 items-baseline gap-2')
+      span(class='truncate text-[13.5px]')= m.name
+      span(class='truncate font-mono text-mono-sm text-ink-3') @#{m.user}
+    if m.listed
+      +badge({ tone: 'mute', label: copy.access.listed })
+
+//- The open picker: a search row and the guild members that match it.
+mixin genMemberPicker(members, query, warning)
+  div(class='flex flex-col gap-1.5 pt-4')&attributes(attributes)
+    span(class='text-sm font-medium text-ink-2') Add a person
+    button(
+      type='button'
+      role='combobox'
+      aria-expanded='true'
+      data-control
+      class='flex h-9 w-full items-center justify-between gap-2 rounded-md border border-accent bg-bg-sunk px-3 text-sm ring-2 ring-accent-ghost'
+    )
+      span(class='truncate text-ink-3') Pick a member
+      +icon('chevron', 14)(class='text-ink-3')
+    +floatPanel
+      div(class='mb-1.5 flex h-8 items-center gap-2 border-b border-line-soft px-2.5 text-[13.5px]')
+        +icon('search', 14)(class='text-ink-3')
+        span(class='text-ink')= query
+      each m, i in members
+        +genMemberRow(m, i === 0)
+    if warning
+      p(class='flex items-center gap-1.5 text-xs text-warn')
+        +icon('alert', 12)
+        = warning
+    else
+      p(class='text-xs text-ink-3')= copy.access.pickerHint
+
+//-
+  Access: owners (read-only), then the people added here.
+    state  'owner-only' | 'three' | 'picker' | 'listed'
+mixin genAccess(view, state)
+  - const phone = view === 'mobile'
+  - const people = state === 'owner-only' ? [] : allowed
+  +panel(copy.access.title, copy.access.caption)
+    ul(class='flex flex-col')
+      each o in owners
+        +genPerson(view, o, true)
+      each p in people
+        +genPerson(view, p, false)
+    case state
+      when 'owner-only'
+        p(class='border-t border-line-soft pt-3 text-sm text-ink-3')= copy.access.emptyHint
+        +btn({ variant: 'outline', icon: 'plus', label: 'Add a person', touch: phone })(class=phone ? 'mt-3 w-full' : 'mt-3')
+      when 'picker'
+        +genMemberPicker(pickerMembers, 'sa')
+      when 'listed'
+        +genMemberPicker([pickerMembers[3]], 'sam', copy.access.listedNote)
+      default
+        +btn({ variant: 'outline', icon: 'plus', label: 'Add a person', touch: phone })(class=phone ? 'mt-3 w-full' : 'mt-3')
+
+//- ── Limits ─────────────────────────────────────────────────────────────────
+//-
+  The four limits and a save row that reads like Settings'. One entry per
+  state: the values, the status line and what's wrong.
+mixin genLimits(view, state)
+  - const phone = view === 'mobile'
+  -
+    const base = { threshold: '0.25', cap: '10.00', perPerson: '2', overall: '4' }
+    const changed = { threshold: '0.50', cap: '15.00', perPerson: '2', overall: '4' }
+    const s = {
+      saved: { v: base, status: 'clean', at: '12 Dec 2026, 09:12' },
+      unsaved: { v: changed, status: 'dirty', at: '12 Dec 2026, 09:12' },
+      saving: { v: changed, status: 'saving', at: '12 Dec 2026, 09:12' },
+      'just-saved': { v: changed, status: 'saved', at: '12 Dec 2026, 14:31' },
+      error: {
+        v: { threshold: '0.25', cap: 'ten', perPerson: '5', overall: '4' },
+        status: 'error',
+        at: '12 Dec 2026, 09:12',
+        capError: copy.limits.capError,
+        perPersonError: copy.limits.perPersonError,
+      },
+    }[state]
+  - const busy = s.status === 'saving'
+  - const off = s.status === 'clean' || s.status === 'saved' || busy
+  +panel(copy.limits.title, copy.limits.caption)
+    div(class='flex flex-col gap-5')
+      div(class=['grid gap-4', phone ? 'grid-cols-1' : 'grid-cols-2'])
+        +field(copy.limits.threshold.label, copy.limits.threshold.hint)
+          +input({ value: s.v.threshold, mono: true, disabled: busy })
+        +field(copy.limits.cap.label, copy.limits.cap.hint, s.capError)
+          +input({ value: s.v.cap, mono: true, disabled: busy, error: !!s.capError })
+        +field(copy.limits.perPerson.label, copy.limits.perPerson.hint, s.perPersonError)
+          +input({ value: s.v.perPerson, mono: true, disabled: busy, error: !!s.perPersonError })
+        +field(copy.limits.overall.label, copy.limits.overall.hint)
+          +input({ value: s.v.overall, mono: true, disabled: busy })
+      div(class=['flex gap-3', phone ? 'flex-col' : 'items-center'])
+        div(class='flex gap-3')
+          +btn({ variant: 'accent', label: busy ? 'Saving…' : 'Save', loading: busy, disabled: off, touch: phone })(class=phone ? 'flex-1' : '')
+          +btn({ variant: 'outline', label: 'Reset to defaults', disabled: busy, touch: phone })(class=phone ? 'flex-1' : '')
+        +settingsStatus(s.status, s.at)(class=phone ? '' : 'ml-auto')
+
+//- ── Default models ─────────────────────────────────────────────────────────
+//- A model's price, in mono: the base price and what it's per.
+mixin genPrice(m)
+  span(class='font-mono text-mono-sm whitespace-nowrap text-ink-3 tabular-nums') #{m.price} #{m.unit}
+
+//-
+  One task's picker: the model and its price. `o.open` draws the list under
+  it (`o.options`); `o.missing` is a saved model MuAPI no longer lists.
+mixin genModelPicker(view, t, o)
+  - o = o || {}
+  div(class='flex min-w-0 flex-col')&attributes(attributes)
+    span(class='mb-1.5 text-sm font-medium text-ink-2')= t.label
+    button(
+      type='button'
+      role='combobox'
+      data-control
+      aria-expanded=o.open ? 'true' : 'false'
+      aria-invalid=o.missing ? 'true' : undefined
+      class=[
+        'flex w-full items-start justify-between gap-3 rounded-md border bg-bg-sunk px-3 py-2.5 text-left',
+        o.open ? 'border-accent ring-2 ring-accent-ghost' : o.missing ? 'border-warn' : 'border-line-control',
+      ]
+    )
+      span(class='flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3 gap-y-1')
+        span(class=['truncate font-mono text-mono', o.missing ? 'text-ink-2' : ''])= t.id
+        if o.missing
+          +badge({ tone: 'warn', label: 'Not in the catalog' })
+        else
+          +genPrice(t)
+      +icon('chevron', 14)(class='mt-1 shrink-0 text-ink-3')
+    if o.open
+      +floatPanel()(class='mt-1.5')
+        each m in o.options
+          div(
+            role='option'
+            aria-selected=m.id === t.id ? 'true' : 'false'
+            class=['flex items-center justify-between gap-3 rounded-md px-2.5 py-2', m.id === t.id ? 'bg-surface-2' : 'hover:bg-surface-2']
+          )
+            span(class='flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3')
+              span(class='truncate font-mono text-mono')= m.id
+              +genPrice(m)
+            if m.id === t.id
+              +icon('check', 14)(class='shrink-0 text-accent-hi')
+            else
+              span(class='size-3.5 shrink-0')
+    if o.missing
+      div(class='mt-2 flex flex-col items-start gap-2')
+        +note('warn', copy.models.missing.lead)= copy.models.missing.body
+        +btn({ variant: 'outline', size: 'sm', label: copy.models.missing.pick, touch: view === 'mobile' })
+
+//-
+  Default models: five pickers, one per task.
+    state  'normal' | 'open' (text to video's list drawn open) | 'missing'
+mixin genModels(view, state)
+  - const phone = view === 'mobile'
+  +panel(copy.models.title, copy.models.caption)
+    div(class=['grid items-start gap-4', phone ? 'grid-cols-1' : 'grid-cols-2'])
+      each t in tasks
+        if t.key === 't2v' && state === 'open'
+          +genModelPicker(view, t, { open: true, options: t2vOptions })
+        else if t.key === 't2v' && state === 'missing'
+          +genModelPicker(view, t, { missing: true })
+        else
+          +genModelPicker(view, t)
+
+//- ── Spend ──────────────────────────────────────────────────────────────────
+//-
+  Spend: each person's last 24 hours against the cap. The meter warns past 80%
+  and fails past 95%, from the kit.
+    rows  the people, from data/generation.mjs        nobody  nobody has spent
+mixin genSpend(view, rows, nobody)
+  - const phone = view === 'mobile'
+  - const total = rows.reduce((a, r) => a + r.spent, 0)
+  +panel(copy.spend.title, copy.spend.caption)
+    div(class='flex flex-col gap-4')
+      if nobody
+        p(class='text-sm text-ink-3')= copy.spend.nobody
+      ul(class='flex flex-col gap-4')
+        each r in rows
+          li(class='flex items-start gap-3')
+            +avatar(r.initials, { size: 32 })
+            div(class='flex min-w-0 flex-1 flex-col gap-1.5')
+              +meter(r.name, '$' + r.spent.toFixed(2) + ' of $' + r.cap.toFixed(2), r.pct)
+              if r.atCap
+                p(class='flex flex-wrap items-center gap-x-2 gap-y-1 text-cap text-bad')
+                  +icon('alert', 12)
+                  | #{copy.spend.atCap}
+                  span(class='font-mono text-mono-sm') #{r.frees}
+      div(class='flex flex-col gap-1 border-t border-line-soft pt-3')
+        p(class='flex items-baseline justify-between text-sm')
+          span(class='font-medium text-ink-2') Everyone, last 24 hours
+          span(class='font-mono text-mono font-semibold tabular-nums') $#{total.toFixed(2)}
+        p(class='text-cap text-ink-3')= copy.spend.footnote
+
+//- ── Jobs ───────────────────────────────────────────────────────────────────
+//- Where a job ended up: the result link, the error, or the note on why it never ran.
+mixin genJobOutcome(r)
+  if r.result
+    a(href='#' class='inline-flex max-w-full items-center gap-1 font-mono text-mono-sm text-accent-hi hover:underline')&attributes(attributes)
+      span(class='truncate')= r.result
+      +icon('external', 12)(class='shrink-0')
+  else if r.error
+    span(class='block truncate text-cap text-bad')&attributes(attributes)= r.error
+  else if r.note
+    span(class='block truncate text-cap text-ink-3')&attributes(attributes)= r.note
+
+//- A job's steps in order: the number, the task, the model, the status, the cost.
+mixin genSteps(view, steps, current)
+  - const phone = view === 'mobile'
+  ol(class='flex flex-col gap-2')&attributes(attributes)
+    each s in steps
+      li(class=['flex gap-3 rounded-md border bg-surface px-3 py-2.5', s.n === current ? 'border-accent-dim' : 'border-line'])
+        span(class='grid size-6 shrink-0 place-items-center rounded-full bg-surface-2 font-mono text-mono-sm text-ink-2')= s.n
+        div(class='flex min-w-0 flex-1 flex-col gap-1')
+          div(class=['flex gap-x-3 gap-y-1', phone ? 'flex-col' : 'flex-wrap items-center'])
+            span(class='text-[13.5px] font-medium')= s.task
+            span(class='font-mono text-mono-sm text-ink-3')= s.model
+          span(class='text-cap text-ink-3')= s.note
+        div(class=['flex shrink-0 gap-2', phone ? 'flex-col items-end' : 'items-center'])
+          +badge(statuses[s.status])
+          span(class='font-mono text-mono-sm text-ink-2 tabular-nums')= s.cost
+
+//-
+  What a row opens to: the error (if any), the inputs, the request that was
+  sent and the job's details, then its steps when it is part of a chain.
+mixin genJobDetail(view, r)
+  - const phone = view === 'mobile'
+  div(class='flex flex-col gap-4')&attributes(attributes)
+    if r.error
+      +note('bad', r.error)
+        = r.errorFull
+        |  #{' '}
+        +code(r.errorCode)
+    div(class=['grid gap-5', phone ? 'grid-cols-1' : 'grid-cols-3'])
+      div(class='flex min-w-0 flex-col gap-2')
+        h4(class='text-label text-ink-3 uppercase') Inputs
+        if r.inputs.length
+          ul(class='flex flex-col gap-2')
+            each i in r.inputs
+              li(class='flex flex-col')
+                span(class='text-cap text-ink-3')= i.label
+                span(class='font-mono text-mono-sm break-all text-ink-2')= i.link
+        else
+          p(class='text-cap text-ink-3') None. This job only took a prompt.
+      div(class='flex min-w-0 flex-col gap-2')
+        h4(class='text-label text-ink-3 uppercase') Request sent
+        if r.request
+          pre(class='overflow-x-auto rounded-md border border-line bg-surface px-3 py-2 font-mono text-mono-sm break-all whitespace-pre-wrap text-ink-2')= JSON.stringify({ endpoint: r.request.endpoint, body: r.request.body }, null, 2)
+        else
+          p(class='text-cap text-ink-3') Nothing yet. It goes to MuAPI once the job starts.
+      dl(class='flex min-w-0 flex-col gap-2')
+        h4(class='text-label text-ink-3 uppercase') Details
+        each pair in [['Job', r.id], ['Estimate', r.estimate], ['Submitted', r.submitted], ['Finished', r.finished || '—']]
+          div(class='flex items-baseline justify-between gap-3')
+            dt(class='text-cap text-ink-3')= pair[0]
+            dd(class='font-mono text-mono-sm text-ink-2 tabular-nums')= pair[1]
+    if r.chain
+      div(class='flex flex-col gap-2')
+        h4(class='text-label text-ink-3 uppercase') Chain · #{r.chain}
+        +genSteps(view, chainSteps, r.step === 'Step 1 of 2' ? 1 : 2)
+
+//- The row's chevron: closed points right, open points down.
+mixin genChevron(open, id)
+  button(
+    type='button'
+    aria-expanded=open ? 'true' : 'false'
+    aria-label=(open ? 'Hide' : 'Show') + ' details for ' + id
+    class='grid size-7 place-items-center rounded-md text-ink-3 transition-colors duration-200 ease-standard hover:bg-surface-2 hover:text-ink'
+  )&attributes(attributes)
+    +icon('chevron', 14)(class=['transition-transform duration-200 ease-standard', open ? '' : '-rotate-90'])
+
+//- Cancel, on the rows that can still be stopped.
+mixin genCancel(r, phone)
+  if statuses[r.status].cancel
+    +btn({ variant: 'bad', size: phone ? 'md' : 'sm', label: 'Cancel', touch: phone })&attributes(attributes)
+
+//- The desktop table. `openId` is the row drawn open.
+mixin genJobTable(rows, openId)
+  div(class='overflow-hidden rounded-lg border border-line bg-surface')&attributes(attributes)
+    table(class='w-full table-fixed border-collapse')
+      colgroup
+        each w in ['w-11', 'w-24', 'w-[116px]', 'w-28', 'w-[184px]', 'w-[212px]', 'w-[76px]', '', 'w-[88px]']
+          col(class=w)
+      thead
+        tr
+          th(scope='col' class='border-b border-line-loud px-3 pt-3 pb-2.5')
+            span(class='sr-only') Details
+          each h in ['When', 'Who', 'Task', 'Model', 'Status']
+            th(scope='col' class='border-b border-line-loud px-3 pt-3 pb-2.5 text-left text-label text-ink-3 uppercase')= h
+          th(scope='col' class='border-b border-line-loud px-3 pt-3 pb-2.5 text-right text-label text-ink-3 uppercase') Cost
+          th(scope='col' class='border-b border-line-loud px-3 pt-3 pb-2.5 text-left text-label text-ink-3 uppercase') Prompt and result
+          th(scope='col' class='border-b border-line-loud px-3 pt-3 pb-2.5')
+            span(class='sr-only') Actions
+      tbody
+        each r in rows
+          - const open = r.id === openId
+          tr(class=['transition-colors duration-[120ms] ease-standard hover:bg-surface-2 [&:last-child>td]:border-b-0', open ? 'bg-surface-2' : ''])
+            td(class='border-b border-line-soft px-3 py-3 align-top')
+              +genChevron(open, r.id)(class='-my-1')
+            td(class='border-b border-line-soft px-3 py-3 align-top')
+              span(class='block font-mono text-mono-sm') #{r.when}
+              span(class='block font-mono text-mono-sm text-ink-3') #{r.at}
+            td(class='border-b border-line-soft px-3 py-3 align-top text-[13.5px]')
+              span(class='block truncate')= r.who
+            td(class='border-b border-line-soft px-3 py-3 align-top text-[13.5px]')
+              span(class='block')= r.task
+              if r.step
+                span(class='block font-mono text-mono-sm text-ink-3')= r.step
+            td(class='border-b border-line-soft px-3 py-3 align-top')
+              span(class='block truncate font-mono text-mono-sm' title=r.model)= r.model
+            td(class='border-b border-line-soft px-3 py-3 align-top')
+              +badge(statuses[r.status])
+            td(class='border-b border-line-soft px-3 py-3 text-right align-top font-mono text-mono-sm tabular-nums')= r.cost
+            td(class='border-b border-line-soft px-3 py-3 align-top')
+              p(class='truncate text-[13.5px]' title=r.prompt)= r.prompt
+              +genJobOutcome(r)(class='mt-1')
+            td(class='border-b border-line-soft px-3 py-3 align-top')
+              div(class='-my-1 flex justify-end')
+                +genCancel(r, false)
+          if open
+            tr(class='[&:last-child>td]:border-b-0')
+              td(colspan='9' class='border-b border-line-soft bg-bg-sunk p-5')
+                +genJobDetail('desktop', r)
+
+//- The phone's list: a card per job, the detail under the one that's open.
+mixin genJobCards(rows, openId)
+  ul(class='flex flex-col gap-2')&attributes(attributes)
+    each r in rows
+      - const open = r.id === openId
+      li(class='flex flex-col gap-3 rounded-lg border border-line bg-surface p-3')
+        div(class='flex items-start justify-between gap-3')
+          p(class='line-clamp-2 min-w-0 text-[13.5px] font-medium')= r.prompt
+          +badge(statuses[r.status])
+        dl(class='grid grid-cols-2 gap-x-4 gap-y-2.5')
+          div(class='min-w-0')
+            dt(class='text-label text-ink-3 uppercase') Who
+            dd(class='truncate text-[13.5px]')= r.who
+          div(class='min-w-0')
+            dt(class='text-label text-ink-3 uppercase') When
+            dd(class='font-mono text-mono-sm') #{r.when} · #{r.at}
+          div(class='min-w-0')
+            dt(class='text-label text-ink-3 uppercase') Task
+            dd(class='text-[13.5px]')
+              = r.task
+              if r.step
+                span(class='block font-mono text-mono-sm text-ink-3')= r.step
+          div(class='min-w-0')
+            dt(class='text-label text-ink-3 uppercase') Cost
+            dd(class='font-mono text-mono-sm tabular-nums')= r.cost
+          div(class='col-span-2 min-w-0')
+            dt(class='text-label text-ink-3 uppercase') Model
+            dd(class='truncate font-mono text-mono-sm')= r.model
+        +genJobOutcome(r)
+        div(class='flex gap-2')
+          +btn({ variant: 'outline', icon: 'chevron', label: open ? 'Hide details' : 'Details', touch: true })(class='flex-1')
+          +genCancel(r, true)(class='flex-1')
+        if open
+          +genJobDetail('mobile', r)(class='border-t border-line-soft pt-3')
+
+mixin genJobList(view, rows, openId)
+  if view === 'mobile'
+    +genJobCards(rows, openId)
+  else
+    +genJobTable(rows, openId)
+
+//-
+  The two filters and the count. `o`: { status, person, statusOpen, count }.
+  An open status filter lists every status with how many jobs have it.
+mixin genJobToolbar(view, o)
+  - o = o || {}
+  - const phone = view === 'mobile'
+  -
+    const statusItems = [{ label: 'All statuses', kbd: String(statusCounts.all), selected: !o.status }].concat(
+      Object.keys(statuses).map(k => ({ label: statuses[k].label, kbd: String(statusCounts[k]) }))
+    )
+  div(class=['flex gap-3', phone ? 'flex-col' : 'items-start'])&attributes(attributes)
+    div(class=phone ? '' : 'w-60')
+      +select({ value: o.status || 'All statuses', open: o.statusOpen, items: statusItems })
+    div(class=phone ? '' : 'w-60')
+      +select({ value: o.person || 'Everyone' })
+    if o.count
+      p(class=['font-mono text-mono-sm text-ink-3', phone ? '' : 'ml-auto pt-2.5'])= o.count
+
+//- Skeleton rows in the shape of the table (desktop) or the cards (phone).
+mixin genJobSkeleton(view)
+  +listShell()(class='flex flex-col gap-4 p-3')
+    each i in [1, 2, 3, 4, 5]
+      if view === 'mobile'
+        div(class='flex flex-col gap-2')
+          +bone()(class='h-4 w-3/4 rounded-xs')
+          +bone()(class='h-3 w-1/2 rounded-xs')
+      else
+        div(class='flex items-center gap-4')
+          +bone()(class='h-4 w-20 rounded-xs')
+          +bone()(class='h-4 w-24 rounded-xs')
+          +bone()(class='h-4 w-28 rounded-xs')
+          +bone()(class='h-6 w-36 rounded-full')
+          +bone()(class='h-4 flex-1 rounded-xs')
+
+//- Load more, with where you are in the list.
+mixin genLoadMore(view, shown)
+  div(class='flex flex-col items-center gap-2')&attributes(attributes)
+    +btn({ variant: 'outline', label: copy.jobs.more, touch: view === 'mobile' })
+    p(class='font-mono text-mono-sm text-ink-3') Showing #{shown} of #{statusCounts.all}
+
+//-
+  Jobs, newest first. Not a card: the table is the card.
+    state  'overview' | 'full' | 'chain' | 'failed' | 'filter' | 'filtered' |
+           'empty' | 'loading' | 'error' | 'cancel' | 'cancel-chain'
+mixin genJobs(view, state)
+  - const phone = view === 'mobile'
+  section(class='flex flex-col gap-4' aria-label=copy.jobs.title)
+    header(class='flex flex-col gap-0.5')
+      h2(class='text-h3')= copy.jobs.title
+      p(class='text-cap text-ink-3')= copy.jobs.caption
+    case state
+      when 'overview'
+        +genJobToolbar(view, { count: '4 of 47' })
+        +genJobList(view, jobsOverview)
+        +genLoadMore(view, 4)
+      when 'full'
+        +genJobToolbar(view, { count: '12 of 47' })
+        +genJobList(view, jobsFull)
+        +genLoadMore(view, 12)
+      when 'chain'
+        +genJobToolbar(view, { count: '2 of 47' })
+        +genJobList(view, jobsChain, jobs.waitingI2v.id)
+      when 'failed'
+        +genJobToolbar(view, { count: '3 of 47' })
+        +genJobList(view, [jobs.done, jobs.failed, jobs.cancelled], jobs.failed.id)
+      when 'filter'
+        +genJobToolbar(view, { statusOpen: true, count: '12 of 47' })
+        +genJobList(view, jobsFull.slice(0, 3))
+      when 'filtered'
+        +genJobToolbar(view, { status: 'Failed', person: 'Maya Ortiz', count: '0 of 47' })
+        +listShell
+          +emptyState(copy.jobs.filtered.title, copy.jobs.filtered.body, copy.jobs.filtered.action)
+      when 'empty'
+        +genJobToolbar(view, { count: '0 jobs' })
+        +listShell
+          +emptyState(copy.jobs.empty.title, copy.jobs.empty.body)
+      when 'loading'
+        +genJobToolbar(view)
+        p(class='flex items-center gap-2 text-sm text-ink-3')
+          span(class='size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent' aria-hidden='true')
+          = copy.jobs.loading
+        +genJobSkeleton(view)
+      when 'error'
+        +genJobToolbar(view)
+        div(class='flex flex-col items-start gap-3')
+          +note('bad', copy.jobs.error.lead)
+            = copy.jobs.error.body
+            |  #{' '}
+            +code(copy.jobs.error.code)
+          +btn({ variant: 'accent', icon: 'refresh', label: copy.jobs.error.action, touch: phone })
+      when 'cancel'
+        +genJobList(view, jobsCancel)
+        +dialog({ title: copy.jobs.cancel.title, confirm: copy.jobs.cancel.confirm, cancel: copy.jobs.cancel.dismiss, destructive: true })
+          = copy.jobs.cancel.body
+      when 'cancel-chain'
+        +genJobList(view, jobsChain)
+        +dialog({ title: copy.jobs.cancel.chainTitle, confirm: copy.jobs.cancel.confirm, cancel: copy.jobs.cancel.dismiss, destructive: true })
+          = copy.jobs.cancel.chainBody
+
+//- ── Frames ─────────────────────────────────────────────────────────────────
+mixin genPart(view, p)
+  case p.part
+    when 'status'
+      +genStatus(view, p)
+    when 'access'
+      +genAccess(view, p.state)
+    when 'limits'
+      +genLimits(view, p.state)
+    when 'models'
+      +genModels(view, p.state)
+    when 'spend'
+      +genSpend(view, spend[p.state === 'at-cap' ? 'atCap' : p.state], p.state === 'nobody')
+    when 'jobs'
+      +genJobs(view, p.state)
+    when 'toasts'
+      div(class='flex flex-col items-start gap-3')
+        each t in toasts
+          +toast(t.tone, t.title)
+
+//- One frame at one width: the admin window, with the panels the frame shows.
+mixin genScreen(view, fr)
+  +tdrFrame(view, 'Generation', { bare: !fr.nav, width: 'max-w-[1216px]', height: fr.height ? fr.height[view] : undefined })
+    if fr.nav
+      +pageHead(copy.title, copy.lede)
+    each p in fr.parts
+      +genPart(view, p)

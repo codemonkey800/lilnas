@@ -6,6 +6,7 @@ export const navLinks = [
   'Settings',
   'Transcript',
   'Reminders',
+  'Generation',
   'Emojis',
   'Playground',
 ]

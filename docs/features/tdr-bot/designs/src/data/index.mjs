@@ -20,6 +20,12 @@ export const pages = [
     desc: 'Every reminder the bot holds: filter, create, edit, test-send and cancel.',
   },
   {
+    href: 'generation.html',
+    icon: 'film',
+    title: 'Generation',
+    desc: 'Who may generate images and video, the limits, default models, spend and every job: each state as a frame at 1280 and 390.',
+  },
+  {
     href: 'emojis.html',
     icon: 'grid',
     title: 'Emojis',
