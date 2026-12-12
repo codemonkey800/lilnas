@@ -977,7 +977,8 @@ phases:
           - apps/tdr-bot/src/api/__tests__/api.controller.settings.test.ts
           - apps/tdr-bot/src/app/playground/__tests__/page.spec.tsx
           - apps/tdr-bot/src/llm/client/__tests__/default-llm-client.test.ts
-        status: todo
+        status: done
+        commit: 265099514610d2fed7b5c310cb0be5ab4a263501
         body: |-
           The generation skill plans a request and fills a model's inputs with an LLM. Give it
           its own model role so it can be tuned apart from the router, which uses `reasoning`.
@@ -1915,7 +1916,7 @@ phases:
           full-suite result.
           Proven by: the `Tests:` line and the health output.
       - id: H3
-        title: 'Try text generation on the dev bot, then go/no-go for push 1'
+        title: Try text generation on the dev bot, then go/no-go for push 1
         after:
           - T24
         files: []
@@ -2620,7 +2621,7 @@ phases:
           `/home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi`, and the full-suite result.
           Proven by: the `Tests:` line and the health output.
       - id: H4
-        title: 'Try inputs, video and chains on the dev bot, then go/no-go for push 2'
+        title: Try inputs, video and chains on the dev bot, then go/no-go for push 2
         after:
           - T33
         files: []

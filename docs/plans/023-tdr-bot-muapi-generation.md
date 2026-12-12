@@ -319,3 +319,6 @@ before Start. If he changes one, these are the tasks to edit:
 ## Log
 <!-- Written by Nexus: findings, review cycles, checkpoint verdicts, the final report,
      the rollout record. Humans may add notes here too. -->
+
+### 2026-12-12 · T12 · done
+Model role `generation` (default gpt-6.1-sol) is usable as llm.call({ role: 'generation', ... }); DefaultLlmClient resolves it from settings.models. Old stored settings rows load with the default via the existing merge in settings.service.ts. The settings-page hint is rendered in page.tsx below the select rather than adding a prop to ModelSelect (out of task files). All four plan checks pass (jest: 60 suites, 708 tests).
