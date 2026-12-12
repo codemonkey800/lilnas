@@ -1,0 +1,2724 @@
+nexus-tasks: 1
+phases:
+  - key: '1'
+    name: Foundations (nothing paid is reachable)
+    tasks:
+      - id: T1
+        title: MuAPI HTTP client, env keys and recorded fixtures
+        after: []
+        files:
+          - apps/tdr-bot/src/generation/muapi/
+          - apps/tdr-bot/src/env.ts
+          - apps/tdr-bot/.env.example
+        status: todo
+        body: |-
+          Write the only code in tdr-bot that talks to MuAPI (`https://api.muapi.ai`), in
+          `apps/tdr-bot/src/generation/muapi/`. Use global `fetch` with `AbortSignal.timeout`, as
+          `packages/utils/src/download/client.ts` does. No new dependency.
+
+          ```ts
+          // muapi.client.ts
+          export interface MuapiClientOptions {
+            baseUrl: string            // default https://api.muapi.ai
+            apiKey: string | null      // null: only the public methods work
+            sandbox: boolean           // true when apiKey is a sandbox key
+            timeoutMs?: number         // default 15_000; uploadFile 120_000
+          }
+          export class MuapiClient {
+            constructor(options: MuapiClientOptions)
+            readonly configured: boolean   // apiKey !== null
+            readonly sandbox: boolean
+            // public, no key sent
+            listModels(filter?: { category?: string; family?: string }): Promise<MuapiModel[]>
+            getModel(name: string): Promise<MuapiModelDetail>
+            estimateCost(name: string, body: Record<string, unknown>): Promise<MuapiEstimate>
+            // need the key
+            submit(endpoint: string, body: Record<string, unknown>): Promise<{ requestId: string; status: string }>
+            getResult(requestId: string): Promise<MuapiResult>
+            uploadFile(file: { path: string; filename: string; contentType: string }): Promise<{ url: string }>
+            getBalance(): Promise<{ balanceUsd: number }>
+          }
+          /** Options from the environment; see the key rule below. */
+          export function muapiOptionsFromEnv(): MuapiClientOptions
+
+          // muapi.schemas.ts: zod schemas and the types inferred from them
+          export interface MuapiModel {
+            name: string; description: string; category: string; family: string
+            costUsd: number; dynamicPricing: boolean; endpoint: string
+            inputFields: string[]; requiredFields: string[]
+            enabled: boolean; comingSoon: boolean
+          }
+          export interface MuapiModelDetail extends MuapiModel {
+            /** input_schema.schemas.input_data.properties, untouched. */
+            properties: Record<string, Record<string, unknown>>
+            required: string[]
+          }
+          export interface MuapiEstimate { costUsd: number; dynamicPricing: boolean }
+          export type MuapiStatus = 'queued' | 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled'
+          export interface MuapiResult { id: string; status: MuapiStatus; outputs: string[]; error: string | null; raw: unknown }
+
+          // muapi.errors.ts
+          export class MuapiError extends Error {
+            readonly status: number          // HTTP status; 0 for a network error or timeout
+            readonly code?: string           // e.g. MODEL_NOT_FOUND, COST_CALC_FAILED, FORBIDDEN
+            readonly retryAfterMs?: number   // from Retry-After on a 429
+            readonly body?: unknown
+          }
+          ```
+
+          Shapes checked against the live API on 2026-12-12 (no key needed):
+          - `GET /api/v1/models[?category=…&family=…]` returns `{ models: [...], total, currency }`.
+            A model: `name, description, category, family, cost, dynamic_pricing, endpoint
+            ("/api/v1/<slug>"), input_fields, required_fields, is_enabled (0|1), is_coming_soon`.
+          - `GET /api/v1/models/{name}` is the same object plus
+            `input_schema.schemas.input_data.{ properties, required }`. Unknown name: 404 with
+            `{"detail":{"error":{"code":"MODEL_NOT_FOUND","message":"…"}}}`.
+          - `POST /api/v1/models/{name}/estimate-cost` with the run body returns
+            `{ model, cost, original_cost, currency, dynamic_pricing, cost_strategy }`. A missing
+            field the price depends on gives a non-2xx with
+            `{"detail":{"error":{"code":"COST_CALC_FAILED","message":"…"}}}`.
+          - A missing or bad key gives 403 with
+            `{"detail":"…","error":{"code":"FORBIDDEN","message":"…"}}`.
+
+          From MuAPI's docs, not yet called (a later task runs them against a sandbox key and
+          corrects this file, so parse leniently and keep `raw`):
+          - submit: `POST {baseUrl}{endpoint}` with header `x-api-key`, returns
+            `{ request_id, status }`
+          - result: `GET /api/v1/predictions/{request_id}/result` returns
+            `{ id, status, outputs: string[], error, urls: { get }, created_at, has_nsfw_contents }`
+          - upload: `POST /api/v1/upload_file`, multipart field `file`; returns a URL that lasts
+            1 hour (images up to 10 MB, videos up to 50 MB)
+          - balance: `GET /api/v1/account/balance`
+
+          Rules:
+          - Key rule, in `muapiOptionsFromEnv()`: when `NODE_ENV === 'production'` or
+            `MUAPI_USE_LIVE_KEY === 'true'`, use `MUAPI_API_KEY` with `sandbox: false`; otherwise
+            use `MUAPI_SANDBOX_API_KEY` with `sandbox: true`. A missing variable gives
+            `apiKey: null`; it never throws. Base URL from `MUAPI_BASE_URL`, default
+            `https://api.muapi.ai`, trailing slash removed.
+          - `submit` refuses an endpoint that does not match `/^\/api\/v1\/[A-Za-z0-9._-]+$/`
+            (throw before any request).
+          - A keyed method on an unconfigured client throws `MuapiError` with code
+            `NOT_CONFIGURED` without a request.
+          - Every non-2xx, network error and timeout becomes a `MuapiError`. Read both error
+            shapes above; a non-JSON body leaves `code` undefined. `Retry-After` may be seconds
+            or an HTTP date.
+          - The key never appears in an error message, a log line or `body`.
+          - No retries here; callers decide.
+
+          Env: add `MUAPI_API_KEY`, `MUAPI_SANDBOX_API_KEY`, `MUAPI_USE_LIVE_KEY`,
+          `MUAPI_BASE_URL`, `GENERATION_BUCKET`, `GENERATION_ALLOWED_USER_IDS` and
+          `MINIO_PUBLIC_URL` to `EnvKeys` in `apps/tdr-bot/src/env.ts` (keep it alphabetical), and
+          document them in `apps/tdr-bot/.env.example`: the two key variables and which
+          environment reads which, `GENERATION_BUCKET` (default `generations`), and
+          `GENERATION_ALLOWED_USER_IDS` (comma-separated Discord user IDs that may always
+          generate).
+
+          Fixtures, recorded now with `curl` from the public endpoints and committed as JSON under
+          `apps/tdr-bot/src/generation/muapi/__tests__/fixtures/`, with an `index.ts` there that
+          exports them typed (later tasks import it):
+          - `models.json`: the list response cut down to about 40 models. Keep
+            `happywan-prime-video-edit`, `happy-horse-1.1-video-edit`, `wan2.7-video-edit`,
+            `flux-schnell`, `z-image-turbo`, `flux-2-klein-4b-turbo-edit`, `wan2.2-5b-fast-t2v`,
+            `seedance-pro-i2v-fast`, at least four more from each of Text to Image, Image to
+            Image, Text to Video, Image to Video and Video to Video (several sharing a family),
+            two models from other categories, and one with `is_coming_soon: true`.
+          - the detail response for `happywan-prime-video-edit`, `happy-horse-1.1-video-edit`,
+            `wan2.7-video-edit`, `flux-schnell` and `flux-2-klein-4b-turbo-edit`
+          - one estimate response, the 404 body and the `COST_CALC_FAILED` body
+
+          Tests (stub `global.fetch`): each method's URL, method, headers and parsed result; the
+          key is sent only by keyed methods; both error shapes; non-JSON error; 429 with
+          `Retry-After` in seconds and as a date; timeout; endpoint validation; unconfigured
+          client; the key rule for each combination of `NODE_ENV`, `MUAPI_USE_LIVE_KEY` and the
+          two variables; every fixture parses with the schemas.
+
+          Provides: `MuapiClient`, `muapiOptionsFromEnv`, `MuapiError`, the `Muapi*` types, the
+          new `EnvKeys`, and the fixtures module
+          `apps/tdr-bot/src/generation/muapi/__tests__/fixtures/index.ts`.
+          Proven by: `apps/tdr-bot/src/generation/muapi/__tests__/muapi.client.test.ts`.
+      - id: T2
+        title: Jobs and settings tables, shared types, jobs repository
+        after: []
+        files:
+          - apps/tdr-bot/src/db/schema.ts
+          - apps/tdr-bot/drizzle/
+          - apps/tdr-bot/src/generation/generation.types.ts
+          - apps/tdr-bot/src/generation/money.ts
+          - apps/tdr-bot/src/generation/jobs/
+          - apps/tdr-bot/src/generation/__tests__/money.test.ts
+        status: todo
+        body: |-
+          Add the two tables the generation feature stores state in, the types every other task
+          shares, and the repository for jobs. This task is the only one that edits
+          `apps/tdr-bot/src/db/schema.ts` and `apps/tdr-bot/drizzle/`.
+
+          Shared types, in `apps/tdr-bot/src/generation/generation.types.ts` (no Nest, no
+          discord.js, no Node imports: the admin page imports it too):
+
+          ```ts
+          export const TASK_TYPES = ['text-to-image', 'image-to-image', 'text-to-video', 'image-to-video', 'video-to-video'] as const
+          export type TaskType = (typeof TASK_TYPES)[number]
+          /** MuAPI's category name for each task type. */
+          export const MUAPI_CATEGORY: Record<TaskType, string>   // 'Text to Image', 'Image to Image', 'Text to Video', 'Image to Video', 'Video to Video'
+          /** What a task type produces. */
+          export const OUTPUT_KIND: Record<TaskType, MediaKind>
+
+          export const JOB_STATUSES = [
+            'awaiting_confirmation', // priced, waiting for the user's yes
+            'preparing',             // an input is still being fetched (a video page link)
+            'waiting',               // a later step of a chain, blocked on the step before
+            'submitted',             // sent to MuAPI, being polled
+            'delivering',            // MuAPI finished; copying to S3 and posting
+            'completed', 'failed', 'cancelled',
+            'expired',               // the confirmation was never given
+          ] as const
+          export type JobStatus = (typeof JOB_STATUSES)[number]
+          /** In flight: counts toward the concurrency caps. */
+          export const ACTIVE_STATUSES: readonly JobStatus[]    // preparing, waiting, submitted, delivering
+          /** Counts toward the 24-hour spend. Failed jobs are not charged by MuAPI. */
+          export const CHARGED_STATUSES: readonly JobStatus[]   // waiting, submitted, delivering, completed
+
+          export type MediaKind = 'image' | 'video'
+          export interface GenerationInput {
+            /** Label shown to the planning model: A1 (attachment), R1 (reply), H1 (history), L1 (link), P1 (earlier result), S1 (earlier step). */
+            ref: string
+            kind: MediaKind | 'page'
+            source: 'attachment' | 'reply' | 'history' | 'link' | 'page' | 'result' | 'step'
+            /** How the request uses it. */
+            use?: 'source' | 'reference'
+            /** Absent for 'step' until that step has finished, and for 'page' until downloaded. */
+            url?: string
+            name?: string
+            contentType?: string
+            sizeBytes?: number
+            /** Videos only, when it could be measured. */
+            durationSec?: number
+            /** Discord attachments: where to re-read the message for a fresh link. */
+            discord?: { channelId: string; messageId: string; attachmentId: string }
+            /** 'result' and 'step': the job and which of its outputs. */
+            jobId?: string
+            outputIndex?: number
+            /** 'page': the download-service job fetching it. */
+            downloadJobId?: string
+          }
+          export interface JobOutput {
+            sourceUrl: string     // MuAPI's link
+            bucket: string
+            key: string
+            publicUrl: string     // our copy
+            contentType: string
+            sizeBytes: number
+            kind: MediaKind
+          }
+          ```
+
+          `apps/tdr-bot/src/generation/money.ts`: `roundUsd(n)` (4 decimals) and `formatUsd(n)`
+          (`$4.50`, `$0.25`, `$0.003`, `$0.0052`: two decimals from $0.10 up, otherwise up to
+          four with trailing zeros dropped; `$0` for zero).
+
+          Tables, in `apps/tdr-bot/src/db/schema.ts`, in the style of the tables already there:
+          - `generation_jobs`: `id` text PK; `userId`, `userName`, `guildId`, `channelId` text not
+            null; `requestMessageId` text; `status` text typed `JobStatus`, not null; `taskType`
+            text typed `TaskType`, not null; `model`, `endpoint` text not null; `body` jsonb
+            (the request sent or to send); `inputs` jsonb typed `GenerationInput[]`, default
+            `[]`; `promptSummary` text not null default `''`; `estimatedCostUsd`
+            numeric(10,4); `costNote` text; `muapiRequestId` text; `outputs` jsonb typed
+            `JobOutput[]`, default `[]`; `error` text; `deliveryMessageId` text; `chainId` text;
+            `stepIndex` integer not null default 0; `nextPollAt` timestamp; `pollCount` integer
+            not null default 0; `deliveryAttempts` integer not null default 0; `createdAt`,
+            `updatedAt` not null default now; `submittedAt`, `completedAt`. Indexes on
+            (`status`, `nextPollAt`), (`userId`, `createdAt`), (`channelId`, `createdAt`),
+            `chainId` and `deliveryMessageId`.
+          - `generation_settings`: single row, `id` text PK default `'default'`, `data` jsonb,
+            `updatedAt` not null default now. Another task owns what is in `data`.
+
+          Generate the migration with `pnpm --filter @lilnas/tdr-bot db:generate` (it needs no
+          database) and commit what it writes under `apps/tdr-bot/drizzle/`; do not hand-write
+          SQL. Running it again must print "No schema changes".
+
+          Repository, `apps/tdr-bot/src/generation/jobs/generation-jobs.repository.ts`
+          (`@Injectable`, takes `DrizzleService`, in the style of
+          `apps/tdr-bot/src/reminders/reminder.repository.ts`):
+
+          ```ts
+          export type GenerationJob = /* the row, with estimatedCostUsd as number | null */
+          export class GenerationJobsRepository {
+            insert(row: NewGenerationJob): Promise<GenerationJob>
+            findById(id: string): Promise<GenerationJob | null>
+            update(id: string, patch: Partial<NewGenerationJob>): Promise<GenerationJob | null>
+            /** Compare-and-set: applies the patch only if the row's status is one of `from`. */
+            transition(id: string, from: JobStatus | JobStatus[], patch: Partial<NewGenerationJob>): Promise<GenerationJob | null>
+            /** status 'submitted' and nextPollAt <= now, oldest nextPollAt first. */
+            listDuePolls(now: Date, limit: number): Promise<GenerationJob[]>
+            listByStatus(statuses: JobStatus[], limit?: number): Promise<GenerationJob[]>
+            /** Jobs in ACTIVE_STATUSES; for one user when given. */
+            countActive(userId?: string): Promise<number>
+            /** Sum of estimatedCostUsd over the user's CHARGED_STATUSES jobs created since `since`. */
+            spentSince(userId: string, since: Date): Promise<number>
+            spentSinceByUser(since: Date): Promise<{ userId: string; userName: string; spentUsd: number }[]>
+            latestAwaitingConfirmation(userId: string, channelId: string): Promise<GenerationJob | null>
+            recentCompleted(channelId: string, limit: number): Promise<GenerationJob[]>
+            recentForUser(userId: string, channelId: string, limit: number): Promise<GenerationJob[]>
+            findByDeliveryMessageId(messageId: string): Promise<GenerationJob | null>
+            listChain(chainId: string): Promise<GenerationJob[]>     // by stepIndex
+            /** awaiting_confirmation rows created before `before` become 'expired'; returns the count. */
+            expireStaleConfirmations(before: Date): Promise<number>
+            /** Admin list, newest first; cursor is the createdAt of the last row seen. */
+            list(filter: { status?: JobStatus; userId?: string; limit: number; cursor?: Date }): Promise<GenerationJob[]>
+          }
+          export function newJobId(): string   // 'gen_' + nanoid(12)
+          ```
+
+          Edge cases: pg returns `numeric` as a string, so convert on the way out and never
+          return a string cost; every `update`/`transition` sets `updatedAt`; `transition`
+          returns null when the status had already moved on.
+
+          Tests: `roundUsd`/`formatUsd` for the values above; each repository method builds the
+          expected query (statuses, ordering, limit, the compare-and-set condition) with the
+          fake drizzle chain from
+          `apps/tdr-bot/src/reminders/__tests__/reminder.repository.test.ts`; cost conversion.
+
+          Provides: `generation.types.ts` (types and constants above), `money.ts`, the tables
+          `generation_jobs` and `generation_settings` with their migration,
+          `GenerationJobsRepository`, `GenerationJob`, `NewGenerationJob`, `newJobId`.
+          Proven by: `apps/tdr-bot/src/generation/jobs/__tests__/generation-jobs.repository.test.ts`,
+          `apps/tdr-bot/src/generation/__tests__/money.test.ts`, and `db:generate` reporting no
+          changes.
+      - id: T3
+        title: 'Mockup: the generation admin page'
+        after: []
+        files:
+          - docs/features/tdr-bot/designs/
+        status: todo
+        body: |-
+          Design the admin page for image and video generation as a static mockup, before any UI
+          code exists. It will live at `tdr.lilnas.io/generation` in tdr-bot's admin UI, beside
+          Settings, Transcript, Reminders, Emojis and Playground. The reader is the bot's owner:
+          he wants to see who may spend, what the limits are, what has been spent and what
+          every job did.
+
+          Read first: `DESIGN.md`, `docs/designs/voice.md`, `docs/designs/components.md`,
+          `docs/designs/mockup-kit/README.md`; open
+          `docs/features/design-system/designs/index.html` for the components. Work in
+          `docs/features/tdr-bot/designs/`: add `src/pages/generation.pug` and
+          `src/data/generation.mjs` (copy and sample data), reuse the kit mixins and the page
+          patterns of `docs/features/tdr-bot/designs/src/pages/settings.pug` and
+          `docs/features/tdr-bot/designs/src/pages/reminders.pug`, add "Generation" to the app
+          bar links on every page (after Reminders) and a link in `src/pages/index.pug`. Build with
+          `pnpm --filter @lilnas/cli build && pnpm mockups` and commit the generated `*.html`
+          (never edit them by hand). `git status` after the build must show only files under
+          `docs/features/tdr-bot/designs/`. No behavioural JS.
+
+          A person reviews the page in Nexus's review canvas, which lays it out as frames: make
+          every state its own frame with the kit's `+mockFrame(id, title, opts)` (a direct
+          `section.sec` child of the `.page` column, as
+          `docs/designs/mockup-kit/README.md` describes), each with desktop 1280 and phone 390
+          side by side, and keep frame ids stable.
+
+          What the page shows (real behaviour, so use these numbers and names):
+          1. Status: generation on or off (a switch; off refuses every request), MuAPI balance,
+             jobs in flight, and a "sandbox key: mock results, nothing is charged" note that
+             only appears outside production. States: on, off, balance unavailable.
+          2. Access: people who may generate. Owners come from the server's configuration and
+             cannot be removed here (show them read-only). Others are added by picking a guild
+             member by name and removed with one click. States: only the owner, three people,
+             the member picker open with a search, a member already on the list.
+          3. Limits: auto-run threshold (default $0.25: a job under it starts at once, anything
+             else asks first), cap per person per 24 hours (default $10), jobs in flight per
+             person (default 2) and overall (default 4). Save, unsaved, saving, saved and
+             validation-error states, as the Settings page shows them.
+          4. Default models: one picker per task (text to image, image edit, text to video,
+             image to video, video edit), each showing the model name and its price, used when
+             a request names no model. States: normal, a saved default that is no longer in
+             MuAPI's catalog (a warning with a way to pick another).
+          5. Spend: per person, spent in the last 24 hours against the cap. States: nobody has
+             spent, one person near the cap, one person at the cap.
+          6. Jobs: newest first. Each row: when, who, task, model, status, cost, the prompt cut
+             short, and the result link or the error. Statuses to draw, each with its own
+             badge: waiting for a yes, fetching input, waiting on an earlier step, running,
+             delivering, done, failed, cancelled, expired. Filters by status and by person. A
+             row opens to show the inputs, the request sent, the full error and, for a chain,
+             its steps in order. Running, waiting and fetching rows have a Cancel action with a
+             confirm dialog. States: empty, loading, load failed, a full page with "load more",
+             a chain of two steps, a failed row opened.
+
+          Put the copy in the voice of `docs/designs/voice.md`: plain words, no "AI" hype.
+
+          Provides: `docs/features/tdr-bot/designs/generation.html` and its sources; the list of
+          frame ids.
+          Proven by: `pnpm mockups` exits 0, `pnpm mockups:lint` passes, and the page shows every
+          state listed above at both widths.
+      - id: H1
+        title: 'Go-ahead: MuAPI key, sandbox key, production bucket and a paid probe'
+        after: []
+        files: []
+        status: todo
+        body: |-
+          Approving lets three task agents do the following. Nothing is deployed and nothing
+          reaches users yet.
+
+          1. **Key (T4).** Read the MuAPI key from the GPU box
+             (`/opt/lilnas-gpu/comfyui/muapi.json`, waking the box if it sleeps) and store it as
+             `MUAPI_API_KEY` in `apps/tdr-bot/.env.prod`, encrypted with dotenvx, on the run's
+             branch. With that key, create a free sandbox key at MuAPI named `tdr-bot-dev` and
+             write it as `MUAPI_SANDBOX_API_KEY` into your main checkout's
+             `apps/tdr-bot/.env.dev` (gitignored). No key is printed or logged.
+          2. **Bucket (T5).** On production storage: create the bucket `generations`, allow
+             anonymous read of single objects (no listing), expire objects after 30 days, and
+             widen tdr-bot's storage key (`lilnas-tdr-bot`, read-only on `videos` today) so it
+             can also read, write and delete in `generations`. Nothing else changes; the task
+             records the old key policy for rollback.
+          3. **Paid probe (T7).** Up to $0.25 of real MuAPI spend, in a handful of the cheapest
+             jobs, to learn whether MuAPI accepts a `storage.lilnas.io` link and a Discord
+             attachment link as input. The sandbox cannot answer that.
+
+          **Needed from you in the approval note: your Discord user ID** (Discord, Settings,
+          Advanced, turn on Developer Mode, then right-click yourself and Copy User ID). It
+          becomes `GENERATION_ALLOWED_USER_IDS`, the list of people who may always generate.
+          Without it the list stays empty and nobody can generate until it is set.
+
+          Request changes if you would rather do the key or the bucket by hand, or want a
+          different bucket name, expiry or probe budget.
+      - id: H2
+        title: Review the generation admin page mockup
+        after:
+          - T3
+        files:
+          - docs/features/tdr-bot/designs/generation.html
+        status: todo
+        body: |-
+          Look at the mockup of `tdr.lilnas.io/generation`: status, access list, limits, default
+          models, spend and the job history. Check that the page shows what you want to see
+          about spending, that adding and removing people reads clearly, and that the job rows
+          carry enough to tell what a job did and why one failed. The page is built from this
+          mockup in the last phase; comment on anything to change.
+      - id: T4
+        title: Put the MuAPI key in the encrypted env, create the sandbox key, seed the allowlist
+        after:
+          - H1
+          - T1
+        files:
+          - apps/tdr-bot/.env.prod
+          - apps/tdr-bot/README.md
+        status: todo
+        body: |-
+          A human approved these steps in H1; read its verdict note first. It should hold a
+          Discord user ID, and may say that a step was already done by hand. Never print, log or
+          commit a key: read it into a shell variable and pass the variable. Every step is safe
+          to repeat; check before acting.
+
+          1. **Real key into the encrypted env.** If
+             `pnpm exec dotenvx get MUAPI_API_KEY -fk /home/jeremy/lilnas/.env.keys -f apps/tdr-bot/.env.prod`
+             already returns a value, skip to step 2 with that value. Otherwise read the key from
+             the GPU box: `ssh -o BatchMode=yes -o ConnectTimeout=5 192.168.1.97 true` tells you
+             whether it is awake; if not, `node scripts/gpu/gpu-comfy.mjs wake` wakes it. The
+             key is the `api_key` field of `/opt/lilnas-gpu/comfyui/muapi.json` on the box
+             (parse the JSON; do not `cat` it to your output). Check it works:
+             `GET https://api.muapi.ai/api/v1/account/balance` with header `x-api-key` returns
+             200. Then, in your worktree,
+             `pnpm exec dotenvx set MUAPI_API_KEY "$KEY" -fk /home/jeremy/lilnas/.env.keys -f apps/tdr-bot/.env.prod`.
+          2. **Sandbox key.** If `/home/jeremy/lilnas/apps/tdr-bot/.env.dev` already has a
+             non-empty `MUAPI_SANDBOX_API_KEY`, keep it. Otherwise
+             `POST https://api.muapi.ai/api/v1/keys` with the real key in `x-api-key` and body
+             `{"name":"tdr-bot-dev","is_test":true}`. The response should carry the new key's
+             secret once; find it without printing the body, and write
+             `MUAPI_SANDBOX_API_KEY=<value>` into that `.env.dev` (replace the line if present,
+             else append; touch no other line). Check the sandbox key: a balance call with it
+             returns 200. If the response holds no usable secret or the call is refused, stop
+             and raise `plan-impact`: the owner must create a test key at
+             `https://muapi.ai/access-keys` and add the line himself.
+          3. **Allowlist.** Take the Discord user ID from H1's note (17 to 20 digits) and
+             `pnpm exec dotenvx set GENERATION_ALLOWED_USER_IDS "<id>" -fk /home/jeremy/lilnas/.env.keys -f apps/tdr-bot/.env.prod`.
+             If the note has no valid ID, do not guess one: leave the variable unset and say so
+             under `defects:` (nobody can generate until it is set).
+          4. `pnpm lilnas secrets verify` must pass. Commit only `apps/tdr-bot/.env.prod` and the
+             README change. Confirm with `git diff` that every added value starts with
+             `encrypted:`.
+          5. **README.** Add a section "Image and video generation (MuAPI)" to
+             `apps/tdr-bot/README.md`: what the feature is; the variables `MUAPI_API_KEY`
+             (production, in `.env.prod`), `MUAPI_SANDBOX_API_KEY` (dev and live tests, in
+             `.env.dev`; mock results, no charge), `MUAPI_USE_LIVE_KEY` (set to `true` to make a
+             non-production process use the real key; it then spends real money),
+             `GENERATION_ALLOWED_USER_IDS`, `GENERATION_BUCKET`; that results are copied to the
+             public bucket `generations` on `storage.lilnas.io`, kept 30 days; and how to rotate
+             the key (`dotenvx set`, commit, push).
+
+          Report which steps ran and which were skipped as already done, never a key value.
+
+          Provides: `MUAPI_API_KEY` and `GENERATION_ALLOWED_USER_IDS` in
+          `apps/tdr-bot/.env.prod`; `MUAPI_SANDBOX_API_KEY` in
+          `/home/jeremy/lilnas/apps/tdr-bot/.env.dev`; the README section.
+          Proven by: `pnpm lilnas secrets verify` passing and a 200 from the balance endpoint
+          with each key.
+      - id: T5
+        title: Create the generations bucket on production storage and let tdr-bot write to it
+        after:
+          - H1
+        files: []
+        status: todo
+        body: |-
+          A human approved this in H1; read its verdict note first (it may change the bucket
+          name or expiry, or say this was done by hand, in which case only verify). This changes
+          production storage: the MinIO-compatible server in container `lilnas-storage-1`,
+          public at `https://storage.lilnas.io`. Commit nothing.
+
+          Use `mc` inside the container with an alias from the environment, so nothing is
+          written to its config, and pipe output through tools on the host (the container has no
+          `grep` or `awk`):
+          `docker exec lilnas-storage-1 sh -c 'export MC_HOST_r="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@localhost:9000"; mc ls r'`.
+          Never print the root credentials or any secret key; mask access key IDs in your notes.
+
+          State today (checked 2026-12-12): buckets `build`, `equations`, `files`, `images`,
+          `videos`. `videos` allows anonymous `s3:GetObject` only and expires objects after 1
+          day. tdr-bot's key is a service account named `lilnas-tdr-bot` under user `jeremy`;
+          its access key ID is `MINIO_ACCESS_KEY` in
+          `/home/jeremy/lilnas/apps/tdr-bot/.env.prod.decrypted`. Its policy allows
+          `s3:GetBucketLocation`, `s3:ListBucket`, `s3:ListBucketMultipartUploads` on
+          `arn:aws:s3:::videos` and `s3:GetObject` on `arn:aws:s3:::videos/*`.
+
+          Do, checking each first so a repeat is harmless:
+          1. `mc mb --ignore-existing r/generations`.
+          2. Anonymous read of objects only, the way `infra/init-minio.sh` does it for `videos`:
+             a policy allowing `s3:GetObject` on `arn:aws:s3:::generations/*` for principal `*`,
+             applied with `mc anonymous set-json`. Not the canned `public` or `download`
+             policies (they allow writes or listing).
+          3. Expiry: one lifecycle rule expiring objects after 30 days (`mc ilm rule add`; read
+             its `--help` in the container for the flag). Skip if a rule already exists.
+          4. Read the service account's current policy
+             (`mc admin user svcacct info r <access key> --json`) and save it in your notes for
+             rollback. Set a new policy that is the old statements plus:
+             `s3:GetBucketLocation`, `s3:ListBucket`, `s3:ListBucketMultipartUploads` on
+             `arn:aws:s3:::generations`; and `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`,
+             `s3:AbortMultipartUpload`, `s3:ListMultipartUploadParts` on
+             `arn:aws:s3:::generations/*`. Check `mc admin user svcacct edit --help` for how to
+             pass it; put any policy file in the container's `/tmp` and delete it afterwards.
+
+          Verify, then clean up:
+          - with tdr-bot's own key (ID and secret from
+            `/home/jeremy/lilnas/apps/tdr-bot/.env.prod.decrypted`, passed with `docker exec -e`),
+            write a small object to `generations/probe/<random>.txt`, read it back, and confirm a
+            write to `videos` is still refused
+          - `curl -s -o /dev/null -w '%{http_code}' https://storage.lilnas.io/generations/probe/<random>.txt`
+            is 200 with no credentials, and `https://storage.lilnas.io/generations/` is 403 (no
+            listing)
+          - delete the probe object; `mc ilm rule ls r/generations` shows the 30-day rule
+
+          Report each step with what you observed, the old policy JSON, and the rollback for the
+          owner: restore the old policy with `mc admin user svcacct edit`, and
+          `mc rb --force r/generations` to remove the bucket. Put anything that failed under
+          `defects:`.
+
+          Provides: the public-read bucket `generations` on production storage (objects served
+          at `https://storage.lilnas.io/generations/<key>`, expiring after 30 days), writable by
+          tdr-bot's storage key.
+          Proven by: the write, anonymous read, refused listing and refused `videos` write above.
+      - id: T6
+        title: 'Live check: the MuAPI client against a sandbox key'
+        after:
+          - T1
+          - T4
+        files:
+          - apps/tdr-bot/src/generation/muapi/
+        status: todo
+        body: |-
+          The MuAPI client in `apps/tdr-bot/src/generation/muapi/muapi.client.ts` was written
+          from documentation for four calls (submit, result, upload, balance) and unit-tested
+          with a stubbed `fetch`. Cross the boundary for real, with the free sandbox key, and
+          fix what does not match. A sandbox key returns mock outputs and charges nothing.
+
+          Add `apps/tdr-bot/src/generation/muapi/__tests__/muapi.live.test.ts`, skipped unless
+          `MUAPI_LIVE=1` (follow `apps/tdr-bot/src/llm/testing/live/live-env.ts` and the tests
+          beside it). It builds `MuapiClient` with `MUAPI_SANDBOX_API_KEY` and `sandbox: true`
+          and covers:
+          - `listModels()` returns several hundred models and every one parses; a `category`
+            filter narrows it
+          - `getModel('flux-schnell')` and `getModel('happywan-prime-video-edit')` parse; an
+            unknown name throws `MuapiError` with status 404 and code `MODEL_NOT_FOUND`
+          - `estimateCost('flux-schnell', { prompt, width, height, num_images: 1 })` returns a
+            positive cost; `estimateCost('happywan-prime-video-edit', …)` with `duration: 30`
+            costs more than with `duration: 5`
+          - `submit` to `flux-schnell`'s `endpoint` returns a request id; `getResult` polled
+            every 2 s reaches `completed` within 2 minutes with at least one https output URL
+          - a submit to a video model (`wan2.2-5b-fast-t2v`) does the same
+          - `uploadFile` with a small PNG written to a temp dir returns an https URL
+          - `getBalance()` returns a number
+          - a client with a wrong key gets `MuapiError` on `getResult`, with the status and code
+            you observe
+
+          Run it from the repo root, reading the key from the main checkout without printing it:
+          `MUAPI_LIVE=1 MUAPI_SANDBOX_API_KEY="$(grep '^MUAPI_SANDBOX_API_KEY=' /home/jeremy/lilnas/apps/tdr-bot/.env.dev | cut -d= -f2-)" NODE_OPTIONS='--experimental-vm-modules --no-warnings=ExperimentalWarning' pnpm --filter @lilnas/tdr-bot exec jest --testMatch '**/muapi.live.test.ts' --runInBand`.
+          If the key is missing, stop and report it as blocked.
+
+          Other tasks are being built against this client at the same time, so keep the
+          exported class, method names, parameter lists and result types as they are; if one has
+          to change, raise `plan-impact` instead of changing it.
+
+          Where the real responses differ from what the client parses, fix the client, its
+          schemas and its unit tests, and add a recorded fixture for each keyed call (submit,
+          result while processing, result when completed, upload, balance, wrong key) to
+          `apps/tdr-bot/src/generation/muapi/__tests__/fixtures/` with URLs kept and nothing
+          secret in them.
+
+          Report as findings, because later tasks depend on them: the exact submit and result
+          shapes; whether the sandbox validates inputs (submit `flux-schnell` without `prompt`:
+          what happens); how long a sandbox job takes; what the mock output URLs look like
+          (host, extension); the upload and balance shapes; what a wrong key returns; whether
+          polling one job 30 times at 1 s intervals ever returns 429; and anything that tells a
+          sandbox key from a real one.
+
+          Provides: a client verified against the live API, fixtures for the keyed calls, and
+          the findings above.
+          Proven by: the live test passing with the sandbox key (paste its `Tests:` line).
+      - id: T7
+        title: 'Paid probe: does MuAPI accept our storage links and Discord links as inputs?'
+        after:
+          - H1
+          - T1
+          - T4
+          - T5
+        files: []
+        status: todo
+        body: |-
+          A human approved real spending for this task in H1: at most **$0.25 in total** (use a
+          different limit only if H1's verdict note gives one). Answer one question the sandbox
+          cannot: when a job's input is a link to our storage or to Discord's CDN, can MuAPI
+          fetch it? Commit nothing. Work in a temp directory outside the repo and delete it when
+          done.
+
+          Use the real key without printing it:
+          `KEY="$(pnpm exec dotenvx get MUAPI_API_KEY -fk /home/jeremy/lilnas/.env.keys -f apps/tdr-bot/.env.prod)"`.
+          Before every submit, call `POST https://api.muapi.ai/api/v1/models/{name}/estimate-cost`
+          with the same body and add the cost to a running total; never submit a job that would
+          take the total over the limit. Read each model's schema
+          (`GET /api/v1/models/{name}`) first and post to its `endpoint`.
+
+          Test media:
+          - a small PNG (make one with `sharp`, which tdr-bot already depends on) and a 4 s
+            640x360 H.264 MP4 (`ffmpeg -f lavfi -i testsrc=duration=4:size=640x360:rate=24 -pix_fmt yuv420p`;
+            if the host has no `ffmpeg`, use any short video already in the `videos` bucket)
+          - **storage links:** upload both to the `generations` bucket under
+            `probe/<random>/` with tdr-bot's storage key (from
+            `/home/jeremy/lilnas/apps/tdr-bot/.env.prod.decrypted`, through `mc` inside
+            `lilnas-storage-1` with `docker exec -e`); the links are
+            `https://storage.lilnas.io/generations/probe/<random>/<file>`
+          - **Discord links:** post both files as attachments to a text channel of the dev guild
+            with the dev bot's token (`DISCORD_API_TOKEN` and `DISCORD_GUILD_ID` in
+            `/home/jeremy/lilnas/apps/tdr-bot/.env.dev`; Discord REST
+            `POST /channels/{id}/messages`, multipart) and read the attachment URLs from the
+            response
+
+          Jobs to run, cheapest models that take the field (prices on 2026-12-12; re-check with
+          the estimate):
+          1. image input: `flux-2-klein-4b-turbo-edit` (about $0.008, `images_list`), once with
+             the storage link and once with the Discord link
+          2. video input: the cheapest enabled model in category `Video to Video` whose
+             `input_fields` include `video_url` and which costs under $0.05 (for example
+             `video-background-remover` or `remix-video`), once with each link
+          3. a link MuAPI cannot fetch: the image model with
+             `https://storage.lilnas.io/generations/probe/does-not-exist.png`
+          Poll `GET /api/v1/predictions/{id}/result` every 3 s, for up to 10 minutes per job.
+
+          Record `GET /api/v1/account/balance` before the first job and after the last.
+
+          Report, as the finding later tasks branch on:
+          - for each of the four link cases: accepted or not, final status, the `error` text if
+            it failed, seconds to finish
+          - what the unfetchable link produced (status, `error`, whether the balance moved)
+          - balance before and after, against the sum of the estimates
+          - the hosts of the output URLs and the output file types
+          - whether the result payload says anything about cost
+          - a one-line verdict each for "storage.lilnas.io links work as inputs" and "Discord
+            CDN links work as inputs"
+
+          Clean up: delete the probe objects from the bucket, delete the Discord messages you
+          posted, remove the temp directory. If the two balance readings differ by more than the
+          limit, say so first, under `defects:`.
+
+          Provides: the finding above (whether `storage.lilnas.io` and Discord CDN links are
+          accepted by MuAPI as image and video inputs, and what an unfetchable link looks like).
+          Proven by: the request ids, statuses and balance readings in the notes.
+      - id: T8
+        title: Cached model catalog with loose name resolution and listings
+        after:
+          - T1
+          - T2
+        files:
+          - apps/tdr-bot/src/generation/catalog/
+        status: todo
+        body: |-
+          MuAPI's catalog has about 920 models and is about 710 KB, so it is fetched rarely,
+          kept in memory and never put in a prompt. Write
+          `apps/tdr-bot/src/generation/catalog/muapi-catalog.service.ts` on top of `MuapiClient`
+          (`apps/tdr-bot/src/generation/muapi/muapi.client.ts`: `listModels()`, `getModel(name)`;
+          types `MuapiModel`, `MuapiModelDetail`) and the task types in
+          `apps/tdr-bot/src/generation/generation.types.ts` (`TaskType`, `MUAPI_CATEGORY`).
+
+          ```ts
+          export interface CatalogModel extends MuapiModel { taskType: TaskType }
+          export type Resolution =
+            | { kind: 'exact'; model: CatalogModel }
+            | { kind: 'ambiguous'; candidates: CatalogModel[] }   // 2 to 5, best first
+            | { kind: 'none'; suggestions: CatalogModel[] }       // up to 3, may be empty
+
+          @Injectable()
+          export class MuapiCatalogService {
+            constructor(client: MuapiClient)
+            /** Models of the five task types that are enabled and not coming soon. */
+            list(filter?: { taskType?: TaskType; family?: string; query?: string }): Promise<CatalogModel[]>
+            get(name: string): Promise<CatalogModel | null>
+            /** The model's schema; cached per model. */
+            detail(name: string): Promise<MuapiModelDetail>
+            resolve(query: string, taskType?: TaskType): Promise<Resolution>
+            families(taskType?: TaskType): Promise<{ family: string; count: number; fromUsd: number }[]>
+            /** Number of models held; 0 before the first load. */
+            size(): number
+          }
+          ```
+
+          Caching: the list lives 6 hours; after that the next call returns the stale list and
+          refreshes in the background; concurrent callers share one fetch; a failed refresh
+          keeps the old list and retries no sooner than a minute later; with nothing cached a
+          failure propagates. Details live 1 hour, per model, with the same stale-on-error rule.
+          Take a clock in the constructor options (default `Date.now`) so tests can move time.
+
+          `resolve` turns what a person typed into a catalog name:
+          - normalise both sides: lower case, drop everything but letters and digits. An equal
+            normalised name is `exact` ("happy wan prime video edit" equals
+            `happywan-prime-video-edit`), whatever the task type.
+          - otherwise score by tokens: split the query and the name into words and version
+            numbers, count query tokens found in the name or family, prefer names with fewer
+            extra tokens, and prefer models of `taskType` when one is given. One clear best
+            match is `exact`; several within a small margin are `ambiguous`; no token in common
+            is `none`, with the cheapest models of the task type as suggestions.
+          - "wan video edit" must be `ambiguous` between `wan2.7-video-edit` and the other wan
+            edit models in the fixture; "flux schnell" is `exact`; "happy horse video edit" is
+            `exact` `happy-horse-1.1-video-edit`; "banana unicorn" is `none`.
+          - a query that is a model's exact `name` always wins.
+
+          `list` with `query` matches on name, family and description words; results sort by
+          family, then price.
+
+          Tests, using the recorded catalog in
+          `apps/tdr-bot/src/generation/muapi/__tests__/fixtures/index.ts` behind a fake client:
+          filtering to the five task types and dropping disabled and coming-soon models; the
+          cache rules above (hit, stale refresh, shared fetch, failed refresh, cold failure);
+          detail caching; each `resolve` case above plus a tie and a task-type preference;
+          `families` counts and lowest price.
+
+          Provides: `MuapiCatalogService`, `CatalogModel`, `Resolution`.
+          Proven by: `apps/tdr-bot/src/generation/catalog/__tests__/muapi-catalog.service.test.ts`.
+      - id: T9
+        title: 'Request builder: read a model schema, place media, validate, find alternatives'
+        after:
+          - T1
+          - T2
+        files:
+          - apps/tdr-bot/src/generation/request/
+        status: todo
+        body: |-
+          Pure functions, in `apps/tdr-bot/src/generation/request/`, that turn a MuAPI model
+          schema and what the user supplied into a request body, or say why they cannot. No
+          network, no Nest, no LLM. They use `MuapiModelDetail` and `MuapiModel` from
+          `apps/tdr-bot/src/generation/muapi/muapi.schemas.ts` and `MediaKind`, `TaskType` from
+          `apps/tdr-bot/src/generation/generation.types.ts`.
+
+          ```ts
+          export interface FieldSpec {
+            name: string
+            type: 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'unknown'
+            required: boolean
+            description?: string
+            examples?: unknown[]
+            enum?: unknown[]
+            default?: unknown
+            min?: number
+            max?: number
+            maxItems?: number
+            /** Set when the field takes a media URL. */
+            media?: { kind: MediaKind; list: boolean }
+          }
+          export interface ModelInputSpec { model: string; endpoint: string; fields: FieldSpec[] }
+          export function parseInputSpec(detail: MuapiModelDetail): ModelInputSpec
+
+          /** How many of each kind the model accepts, and whether one is required. */
+          export function mediaCapacity(spec: ModelInputSpec): Record<MediaKind, { max: number; required: boolean }>
+          /** The same question answered from the list entry alone (input_fields, required_fields). */
+          export function mediaCapacityFromList(model: MuapiModel): Record<MediaKind, { max: number; required: boolean }>
+
+          export interface SuppliedMedia { kind: MediaKind; use: 'source' | 'reference'; url: string }
+          export type Placement =
+            | { ok: true; media: Record<string, string | string[]> }   // field name to URL(s)
+            | { ok: false; reasons: string[] }                         // plain sentences
+          export function placeMedia(spec: ModelInputSpec, supplied: SuppliedMedia[]): Placement
+
+          export type BuiltBody =
+            | { ok: true; body: Record<string, unknown> }
+            | { ok: false; issues: { field: string; message: string }[] }
+          /** `values` are the non-media fields; `media` comes from placeMedia. */
+          export function buildBody(spec: ModelInputSpec, values: Record<string, unknown>, media: Record<string, string | string[]>): BuiltBody
+
+          /** Models that can take `need`, nearest first: same family, then same task type, then cheapest. */
+          export function findAlternatives<T extends MuapiModel>(models: T[], near: T, need: Record<MediaKind, number>, limit?: number): T[]
+
+          /** The non-media fields as compact text for a prompt: name, type, allowed values, default, description, one example. */
+          export function describeFields(spec: ModelInputSpec): string
+          ```
+
+          What MuAPI schemas look like (from the live API): `properties` is keyed by field name;
+          a property has `type` (`string`, `boolean`, `array` with `items`, and the non-standard
+          `int`; treat `int` and `integer` alike, and accept `number`/`float`), `description`,
+          `examples`, `enum`, `default`, `maxItems`, and ranges as `minValue`/`maxValue` (also
+          accept `minimum`/`maximum`). Media fields carry a hint `field: 'video'` or
+          `field: 'images_list'`.
+
+          Media fields, by name first and the `field` hint second:
+          - one video: `video_url`
+          - one image: `image_url`; also `last_image` and `end_image_url` (an optional end
+            frame; never filled unless nothing else fits)
+          - several images: `images_list` (capacity `maxItems`, else 4)
+          - anything else that looks like media (`audio_url`, `audios_list`, `videos_list`,
+            `mask_url`, `*_image_url`, `reference_video_url`, …) is not supported: ignore it when
+            optional; when required, `mediaCapacity` reports the model as taking nothing and
+            `placeMedia` fails with a reason naming the field
+
+          Placement: the source video goes to `video_url`; the source image to `image_url` when
+          the model has it, else to the first slot of `images_list`; reference images fill
+          `images_list` in order after the source; a single reference image with no source
+          image may use a free `image_url` when there is no `images_list`. Anything left over,
+          or a required media field left empty, is a failure with one reason per problem, such
+          as "happywan-prime-video-edit takes no reference images" or "this model needs a source
+          video". Text-only models with media supplied fail the same way.
+
+          `buildBody`: start from schema defaults, lay `values` over them, then `media`; drop
+          keys the schema does not have; coerce numeric strings for number fields; check
+          required fields, enums (case-insensitive match returns the schema's spelling), ranges
+          and `maxItems`. Defaults matter: MuAPI's price estimate fails when a field the price
+          depends on is missing (`flux-schnell` without `num_images`).
+
+          `findAlternatives` works from list entries (`input_fields`), since fetching 900
+          schemas is not an option: it returns enabled models, not coming soon, of the same
+          category as `near`, whose capacity covers `need`, excluding `near` itself.
+
+          Tests, with the detail fixtures in
+          `apps/tdr-bot/src/generation/muapi/__tests__/fixtures/index.ts`: parsing each fixture
+          (`int`, `minValue`/`maxValue`, enum, default, `maxItems`, the media fields);
+          capacities (`happywan-prime-video-edit`: one video, no images;
+          `happy-horse-1.1-video-edit`: one video, five images; `wan2.7-video-edit`: one video,
+          three images; `flux-schnell`: none); every placement rule and each failure sentence;
+          `buildBody` defaults, unknown keys, coercion, each validation failure;
+          `findAlternatives` for "video plus one reference image near
+          happywan-prime-video-edit" returning `happy-horse-1.1-video-edit` and
+          `wan2.7-video-edit`; `describeFields` leaves media fields out.
+
+          Provides: `parseInputSpec`, `mediaCapacity`, `mediaCapacityFromList`, `placeMedia`,
+          `buildBody`, `findAlternatives`, `describeFields` and their types, from
+          `apps/tdr-bot/src/generation/request/request-builder.ts`.
+          Proven by: `apps/tdr-bot/src/generation/request/__tests__/request-builder.test.ts`.
+      - id: T10
+        title: Generation settings service (allowlist, limits, default models)
+        after:
+          - T2
+        files:
+          - apps/tdr-bot/src/generation/settings/
+        status: todo
+        body: |-
+          Runtime settings for generation, stored as JSON in the single row of the
+          `generation_settings` table (`generationSettings` in `apps/tdr-bot/src/db/schema.ts`:
+          `id` = `'default'`, `data` jsonb, `updatedAt`). Write
+          `apps/tdr-bot/src/generation/settings/generation-settings.service.ts` and its zod
+          schema beside it, modelled on `apps/tdr-bot/src/llm/settings/settings.service.ts`.
+
+          ```ts
+          export interface GenerationSettings {
+            enabled: boolean                          // false refuses every request
+            allowedUserIds: string[]                  // people added from the admin page
+            autoRunMaxUsd: number                     // a job under this starts without asking
+            dailyCapUsd: number                       // per person, rolling 24 hours
+            maxConcurrentPerUser: number
+            maxConcurrentTotal: number
+            defaultModels: Record<TaskType, string>   // MuAPI model names
+          }
+          export const DEFAULT_GENERATION_SETTINGS: GenerationSettings
+          // enabled true, allowedUserIds [], autoRunMaxUsd 0.25, dailyCapUsd 10,
+          // maxConcurrentPerUser 2, maxConcurrentTotal 4, defaultModels:
+          //   'text-to-image': 'z-image-turbo', 'image-to-image': 'flux-2-klein-4b-turbo-edit',
+          //   'text-to-video': 'wan2.2-5b-fast-t2v', 'image-to-video': 'seedance-pro-i2v-fast',
+          //   'video-to-video': 'wan2.7-video-edit'
+
+          @Injectable()
+          export class GenerationSettingsService {
+            get(): Promise<GenerationSettings>
+            update(patch: GenerationSettingsPatch): Promise<GenerationSettings>   // validated; throws GenerationSettingsError with issues
+            /** IDs from GENERATION_ALLOWED_USER_IDS: always allowed, not editable. */
+            ownerUserIds(): string[]
+            /** Owners plus allowedUserIds. */
+            isAllowed(userId: string): Promise<boolean>
+            updatedAt(): Promise<Date>
+          }
+          ```
+
+          Rules:
+          - `get()` reads the row at most once every 30 seconds (cache with a clock passed in the
+            constructor options), so a value changed straight in the database takes effect
+            within half a minute. `update()` writes and refreshes the cache.
+          - A missing row is created with the defaults on first read. A stored value that fails
+            validation, or lacks a key added later, falls back to the default for that key and
+            logs a warning; it never throws.
+          - Validation: amounts between 0 and 1000 (`autoRunMaxUsd` may be 0, meaning always
+            ask); concurrency between 1 and 20; user IDs are 17 to 20 digits, de-duplicated;
+            model names are non-empty strings (whether a name exists in MuAPI's catalog is
+            checked by the admin API, not here).
+          - `ownerUserIds()` parses `GENERATION_ALLOWED_USER_IDS` (`EnvKeys` in
+            `apps/tdr-bot/src/env.ts`; comma-separated; unset means none), ignoring blanks and
+            anything that is not a Discord ID.
+
+          Tests, with the fake drizzle chain from
+          `apps/tdr-bot/src/reminders/__tests__/reminder.repository.test.ts`: defaults seeded
+          when the row is missing; partial and invalid stored data; the 30-second cache; each
+          validation failure; `isAllowed` for an owner, an added person and a stranger;
+          `ownerUserIds` parsing.
+
+          Provides: `GenerationSettingsService`, `GenerationSettings`, `GenerationSettingsPatch`,
+          `GenerationSettingsError`, `DEFAULT_GENERATION_SETTINGS`.
+          Proven by: `apps/tdr-bot/src/generation/settings/__tests__/generation-settings.service.test.ts`.
+      - id: T11
+        title: 'Spending guard: allowlist, price, threshold, 24-hour cap, concurrency'
+        after:
+          - T1
+          - T2
+          - T10
+        files:
+          - apps/tdr-bot/src/generation/guard/
+        status: todo
+        body: |-
+          Everything that decides whether a generation job may spend money, in one service:
+          `apps/tdr-bot/src/generation/guard/generation-guard.service.ts`. It is the only gate
+          between a request and a paid MuAPI call, so every rule here has a test.
+
+          It uses `MuapiClient.estimateCost(name, body)` (returns `{ costUsd }`; public, free;
+          throws `MuapiError`), `GenerationJobsRepository` (`countActive(userId?)`,
+          `spentSince(userId, since)`) from
+          `apps/tdr-bot/src/generation/jobs/generation-jobs.repository.ts`,
+          `GenerationSettingsService` (`get()`, `isAllowed(userId)`) from
+          `apps/tdr-bot/src/generation/settings/generation-settings.service.ts`, and
+          `roundUsd`/`formatUsd` from `apps/tdr-bot/src/generation/money.ts`.
+
+          ```ts
+          export type Refusal = 'not_configured' | 'disabled' | 'not_allowed' | 'user_concurrency' | 'total_concurrency' | 'daily_cap' | 'estimate_failed'
+          export type GuardDecision =
+            | { action: 'run'; costUsd: number }
+            | { action: 'confirm'; costUsd: number; note?: string }      // note: why it asks, e.g. the length could not be read
+            | { action: 'refuse'; reason: Refusal; message: string }     // message is ready for Discord
+
+          export interface Price { costUsd: number; perSecondUsd?: number; lengthUnknown: boolean; note?: string }
+
+          @Injectable()
+          export class GenerationGuardService {
+            /** Before any work: configured, enabled, allowlist, concurrency. Null means go on. */
+            precheck(userId: string): Promise<Extract<GuardDecision, { action: 'refuse' }> | null>
+            /** Price of one request body. `sourceVideoSec`: seconds, 'unknown', or undefined when there is no source video. `maxDuration`: the maximum of the model's own `duration` field, when it has one. */
+            price(model: string, body: Record<string, unknown>, opts: { sourceVideoSec?: number | 'unknown'; maxDuration?: number }): Promise<Price>
+            /** After pricing. `confirmed` is true once the user has said yes. `costUsd` may be the sum of a chain. */
+            decide(args: { userId: string; costUsd: number; lengthUnknown: boolean; note?: string; confirmed: boolean }): Promise<GuardDecision>
+          }
+          export const UNKNOWN_VIDEO_SECONDS = 60
+          ```
+
+          Rules, in this order:
+          - `precheck`: the client has no key: `not_configured`. Settings `enabled` false:
+            `disabled`. The user is not allowed: `not_allowed`. The user's jobs in flight are at
+            `maxConcurrentPerUser`: `user_concurrency`. All jobs in flight are at
+            `maxConcurrentTotal`: `total_concurrency`.
+          - `price`: MuAPI's estimate does not read a video's length from its link (it prices 5
+            seconds), but it uses a `duration` in the body (checked 2026-12-12:
+            `happywan-prime-video-edit` at 720p is $0.75 without one and $4.50 with
+            `duration: 30`; fractions are rounded down, so round seconds up). So:
+            - no source video: one estimate of `body` as it is
+            - length known: estimate a copy of `body` with `duration` set to the length rounded
+              up, clamped to `maxDuration` when given; when `body` already holds a positive
+              `duration`, leave it
+            - length `'unknown'`: estimate copies with `duration` 5 and 10. Equal results mean
+              the price does not depend on length: use it, `lengthUnknown: false`. Different
+              results mean it bills per second: `perSecondUsd` is the difference divided by 5,
+              the cost is the estimate at `UNKNOWN_VIDEO_SECONDS` (clamped to `maxDuration`),
+              `lengthUnknown: true`, and `note` says the length could not be read and what 60
+              seconds would cost
+            - `price` never changes the caller's `body`: the `duration` it adds exists only in
+              the copy sent to the estimate
+            - an estimate that fails throws; callers turn that into `estimate_failed`
+          - `decide`: re-run `precheck`'s allowlist and enabled checks. Spent in the last 24
+            hours (rolling, from `spentSince`) plus `costUsd` over `dailyCapUsd`: `daily_cap`,
+            with a message giving what is left. Not `confirmed` and (`lengthUnknown` or
+            `costUsd >= autoRunMaxUsd`): `confirm`. Otherwise `run`.
+          - A cost of exactly `autoRunMaxUsd` asks; a cost of 0 runs.
+
+          Messages are short and plain, lower case like the bot's other strings (see
+          `apps/tdr-bot/src/llm/skills/reminder/format.ts`), with amounts through `formatUsd`:
+          for example "that would take you over today's $10 limit ($7.40 used). you have $2.60
+          left." Never say who else is on the allowlist.
+
+          Tests: every refusal, in order of precedence; the cap at, just under and just over the
+          limit; the threshold at, under and over; `confirmed` skipping only the threshold;
+          `lengthUnknown` always asking; each `price` branch with a fake client (bodies sent to
+          the estimate, `duration` never leaking into the caller's body, clamping, rounding up);
+          an estimate error.
+
+          Provides: `GenerationGuardService`, `GuardDecision`, `Refusal`, `Price`,
+          `UNKNOWN_VIDEO_SECONDS`.
+          Proven by: `apps/tdr-bot/src/generation/guard/__tests__/generation-guard.service.test.ts`.
+      - id: T12
+        title: New model role generation, selectable on the settings page
+        after: []
+        files:
+          - apps/tdr-bot/src/llm/models/
+          - apps/tdr-bot/src/llm/settings/
+          - apps/tdr-bot/src/app/settings/
+          - apps/tdr-bot/src/api/__tests__/api.controller.settings.test.ts
+          - apps/tdr-bot/src/app/playground/__tests__/page.spec.tsx
+          - apps/tdr-bot/src/llm/client/__tests__/default-llm-client.test.ts
+        status: todo
+        body: |-
+          The generation skill plans a request and fills a model's inputs with an LLM. Give it
+          its own model role so it can be tuned apart from the router, which uses `reasoning`.
+
+          - `apps/tdr-bot/src/llm/models/roles.ts`: add `'generation'` to `MODEL_ROLES`.
+          - `apps/tdr-bot/src/llm/models/catalog.ts`: every text model (those with the `chat`
+            and `reasoning` roles) also gets `generation`; `DEFAULT_MODELS.generation` is
+            `'gpt-6.1-sol'`.
+          - `apps/tdr-bot/src/llm/settings/settings.schema.ts`: `models.generation` is a string.
+            `apps/tdr-bot/src/llm/settings/settings.service.ts` already merges stored models
+            over the defaults, so a row saved before this change loads with the default; add a
+            test for exactly that.
+          - `apps/tdr-bot/src/app/settings/page.tsx`: the Models section lists the role as
+            "Generation", after Reasoning, with a one-line hint that it plans image and video
+            requests.
+          - `LlmCall.role` in `apps/tdr-bot/src/llm/client/llm-call.types.ts` is derived from
+            the roles, so `role: 'generation'` type-checks without a change; confirm it does
+            and that `apps/tdr-bot/src/llm/client/default-llm-client.ts` picks the model for
+            it from settings.
+
+          Two test files build a full settings object by hand and stop type-checking once the
+          key is required: `apps/tdr-bot/src/app/playground/__tests__/page.spec.tsx` and
+          `apps/tdr-bot/src/llm/client/__tests__/default-llm-client.test.ts`. Add the key there.
+          Grep for anything else that lists the roles by hand (`MODEL_ROLES`, `models: {`).
+
+          Tests: the registry lists text models for `generation` and refuses the image model;
+          settings load, update and validation for the new key, including an old stored row;
+          the settings API accepts and rejects `models.generation`; the page renders and saves
+          the fourth select.
+
+          Provides: the model role `generation` (default `gpt-6.1-sol`), usable as
+          `llm.call({ role: 'generation', … })`.
+          Proven by: the updated tests in `apps/tdr-bot/src/llm/models/__tests__/`,
+          `apps/tdr-bot/src/llm/settings/__tests__/`, `apps/tdr-bot/src/app/settings/__tests__/`
+          and `apps/tdr-bot/src/api/__tests__/api.controller.settings.test.ts`.
+      - id: T13
+        title: Carry attachments and the replied-to message from Discord to the skills
+        after: []
+        files:
+          - apps/tdr-bot/src/messages/message-media.ts
+          - apps/tdr-bot/src/messages/__tests__/message-media.test.ts
+          - apps/tdr-bot/src/messages/handlers/
+          - apps/tdr-bot/src/messages/llm/llm-orchestration.service.ts
+          - apps/tdr-bot/src/messages/llm/__tests__/llm-orchestration.integration.test.ts
+          - apps/tdr-bot/src/llm/graph/
+          - apps/tdr-bot/src/llm/skills/skill.interface.ts
+        status: todo
+        body: |-
+          Today `apps/tdr-bot/src/messages/handlers/chat.handler.ts` passes only
+          `message.content` to `LLMOrchestrationService.sendMessage`, so images and videos a
+          person attaches never reach a skill. Carry them through: handler, `sendMessage`, graph
+          state, `SkillInput`. Nothing uses them yet; a later task does.
+
+          ```ts
+          // apps/tdr-bot/src/messages/message-media.ts
+          export interface MessageMedia {
+            /** On the message itself, or on the message it replies to. */
+            origin: 'attachment' | 'reply'
+            kind: 'image' | 'video'
+            url: string
+            name: string
+            contentType: string | null
+            sizeBytes: number
+            channelId: string
+            messageId: string
+            attachmentId: string
+          }
+          export interface ReplyContext {
+            messageId: string
+            content: string
+            /** The replied-to message was written by this bot. */
+            fromBot: boolean
+          }
+          /** Image and video attachments of `message`, then of `reference`. */
+          export function collectMessageMedia(message: Message, reference?: Message | null): MessageMedia[]
+          /** What is stored with the message in history: MessageMedia without the url. */
+          export type StoredMedia = Omit<MessageMedia, 'url'>
+          ```
+
+          - Kind comes from the attachment's `contentType` (`image/*`, `video/*`), falling back
+            to the file extension; anything else is left out.
+          - The handler fetches the replied-to message with `message.fetchReference()` when
+            `message.reference?.messageId` is set. A failure (deleted message, no permission) is
+            logged and ignored.
+          - `sendMessage` gains optional `media?: MessageMedia[]` and `replyTo?: ReplyContext`.
+            The `HumanMessage` keeps its text as it is and stores `StoredMedia[]` in
+            `additional_kwargs.media` when there is any (Discord's signed links expire, so the
+            URL is not stored; the IDs are what a later turn needs to re-read the message).
+          - Graph state (`apps/tdr-bot/src/llm/graph/state.ts`) gains untracked `media` and
+            `replyTo`; `SkillInput` (`apps/tdr-bot/src/llm/skills/skill.interface.ts`) gains
+            optional `media?: MessageMedia[]` and `replyTo?: ReplyContext`, filled in
+            `toSkillInput` in `apps/tdr-bot/src/llm/graph/build-graph.ts`. Optional, so existing
+            skills and their tests compile unchanged.
+          - The router's classification prompt (`classify` in `build-graph.ts`) gets one extra
+            line when there is media, built in code, such as "The message has 1 image and 1
+            video attached." or "The message replies to one with 1 image attached." so a bare
+            "make this darker" can be routed.
+          - A message that is only a mention plus an attachment (empty text) still goes through.
+          - Callers that pass no media (`apps/tdr-bot/src/graph-test.module.ts`, the playground)
+            behave as before.
+
+          Tests: `collectMessageMedia` for images, videos, other files, missing content type,
+          and reply attachments; the handler passes media and reply context, and survives a
+          failed `fetchReference`; `sendMessage` stores `additional_kwargs.media` without URLs
+          and leaves the text alone; the skill receives `media` and `replyTo`; the router prompt
+          line appears only with media; existing tests in
+          `apps/tdr-bot/src/messages/handlers/__tests__/chat-handler.test.ts`,
+          `apps/tdr-bot/src/llm/graph/__tests__/build-graph.test.ts` and
+          `apps/tdr-bot/src/messages/llm/__tests__/llm-orchestration.integration.test.ts` still
+          pass.
+
+          Provides: `MessageMedia`, `ReplyContext`, `StoredMedia`, `collectMessageMedia`;
+          `SkillInput.media` and `SkillInput.replyTo`; `additional_kwargs.media` on stored human
+          messages.
+          Proven by: `apps/tdr-bot/src/messages/__tests__/message-media.test.ts` and the updated
+          handler, graph and orchestration tests.
+      - id: T14
+        title: Append messages and a follow-up to a channel thread from outside a turn
+        after: []
+        files:
+          - apps/tdr-bot/src/messages/llm/llm-orchestration.service.ts
+          - apps/tdr-bot/src/messages/llm/__tests__/append-to-thread.test.ts
+        status: todo
+        body: |-
+          A background job finishes minutes after the turn that started it. Its result has to
+          land in the channel's conversation history, so "now make it darker" has something to
+          refer to, and a background question ("that costs $4.50, run it?") has to route the
+          person's answer back to the skill. Both need a way to write to a thread without
+          running a turn. Add it to `LLMOrchestrationService`
+          (`apps/tdr-bot/src/messages/llm/llm-orchestration.service.ts`), which owns the compiled
+          graph and the per-channel lock.
+
+          ```ts
+          appendToThread(params: {
+            channelId: string
+            messages: BaseMessage[]                 // usually one AIMessage
+            followUp?: { userId: string; skill: string; data: unknown }
+          }): Promise<void>
+          ```
+
+          - Runs under the same per-thread lock as `sendMessage` (`withThreadLock`), so it waits
+            for a turn in flight on that channel and never interleaves with one.
+          - Writes through the graph's checkpointer with the graph's own state update (LangGraph
+            `updateState`; check the installed `@langchain/langgraph` 1.5 API for the argument
+            that says which node the update counts as coming from, and leave the thread ready
+            for the next turn, not paused mid-graph). No router, no skill and no LLM call runs.
+          - Messages get an id when they have none, as the skill node in
+            `apps/tdr-bot/src/llm/graph/build-graph.ts` does, and the thread is kept within its
+            limit with `pruneHistory` (`apps/tdr-bot/src/llm/conversation/prune.ts`), as the
+            graph's `finalize` node does.
+          - `followUp` sets `pendingFollowUps[userId]` to
+            `{ skill, data, createdAt: Date.now() }` and leaves other people's follow-ups as they
+            are. Without `followUp`, follow-ups are untouched.
+          - Works on a channel that has no checkpoint yet.
+          - A failure throws; callers decide what to do.
+
+          Tests, against the real compiled graph with an in-memory checkpointer and
+          `FakeLlmClient`, the way
+          `apps/tdr-bot/src/messages/llm/__tests__/llm-orchestration.integration.test.ts` sets
+          one up: an appended message is returned by `getThreadMessages`; the next `sendMessage`
+          sees it in the skill's `history`; a follow-up set here routes that user's next message
+          to the named skill with the data, and another user's pending follow-up survives; an
+          append waits for a turn in flight on the same channel; appending to a new channel
+          works; a thread over the limit is pruned.
+
+          Provides: `LLMOrchestrationService.appendToThread`.
+          Proven by: `apps/tdr-bot/src/messages/llm/__tests__/append-to-thread.test.ts`.
+      - id: T15
+        title: Read a video's length from its MP4 header; classify links in text
+        after: []
+        files:
+          - apps/tdr-bot/src/generation/media/
+        status: todo
+        body: |-
+          Some MuAPI models bill per second of the source video and MuAPI's price estimate does
+          not read the length from a link, so the bot must know it. The tdr-bot image has no
+          ffmpeg. Read it from the file's header with range requests instead, in
+          `apps/tdr-bot/src/generation/media/`. No new dependency. Also classify links found in
+          message text.
+
+          ```ts
+          // media-duration.ts
+          export interface RangeReader {
+            /** Total size in bytes, or null when unknown. */
+            size(): Promise<number | null>
+            read(offset: number, length: number): Promise<Uint8Array>
+          }
+          /** Seconds from the movie header of an MP4 or MOV; null when it is neither, or a limit was hit. */
+          export function readMp4DurationSec(reader: RangeReader, limits?: { maxReads?: number; maxBytes?: number }): Promise<number | null>
+
+          export const DISCORD_MEDIA_HOSTS = ['cdn.discordapp.com', 'media.discordapp.net'] as const
+          /** Range reader over https for a fixed set of hosts. */
+          export function httpRangeReader(url: string, opts: { allowedHosts: readonly string[]; timeoutMs?: number }): RangeReader
+          /** Range reader over an object in our own storage. */
+          export function objectRangeReader(client: Pick<Client, 'statObject' | 'getPartialObject'>, bucket: string, key: string): RangeReader
+
+          // links.ts
+          export type LinkKind = 'image' | 'video' | 'page'
+          export interface FoundLink { url: string; kind: LinkKind; host: string }
+          export function extractLinks(text: string): FoundLink[]
+          /** Bucket and key when the URL points into our public storage (`publicBase`, e.g. https://storage.lilnas.io). */
+          export function parseStorageUrl(url: string, publicBase: string): { bucket: string; key: string } | null
+          ```
+
+          `readMp4DurationSec`: an MP4/MOV file is a list of boxes, each with a 4-byte
+          big-endian size and a 4-byte type; size 1 means a 64-bit size follows; size 0 means
+          "to the end of the file". Walk the top-level boxes by reading each 16-byte header and
+          skipping to the next, until `moov` (it is often at the end of the file, after a large
+          `mdat`). Inside `moov`, find `mvhd`: version 0 has 32-bit timescale and duration,
+          version 1 has a 32-bit timescale and a 64-bit duration. Duration in seconds is
+          duration divided by timescale. Return null when the first box is not `ftyp` (or the
+          file is otherwise not MP4/MOV), when the timescale is 0, or when `maxReads` (default
+          32) or `maxBytes` (default 2 MB) is passed. Never read `mdat`.
+
+          `httpRangeReader`: https only; the host must be in `allowedHosts`, else throw before
+          any request; `redirect: 'error'`; a `Range` header per read; timeout default 10 s;
+          size from `Content-Range` or a `HEAD`. This is the only place the bot reads media over
+          HTTP, and it exists for Discord's CDN: never pass it a host list built from user text.
+
+          `objectRangeReader`: `statObject` for the size, `getPartialObject` for a range (the
+          `minio` package's client, `Client` from `minio`).
+
+          `extractLinks`: every `http://` or `https://` URL in the text, de-duplicated, in order,
+          with trailing punctuation and Discord's `<…>` wrapping removed. Kind by the path's
+          extension, ignoring the query: `png jpg jpeg webp gif` is `image`; `mp4 mov webm m4v`
+          is `video`; anything else is `page`. Not valid URLs are skipped.
+
+          Tests: build small MP4 byte arrays in the test (ftyp + moov/mvhd, version 0 and 1;
+          moov after a declared-huge `mdat`; a 64-bit box size; a non-MP4 file; a truncated
+          file; limits) behind an in-memory `RangeReader` that records its reads, and assert
+          both the seconds and that `mdat` is never read; `httpRangeReader` refusing http, a
+          host off the list and redirects, and sending the right `Range` (stub `global.fetch`);
+          `objectRangeReader` with a fake client; `extractLinks` for each kind, punctuation,
+          `<…>`, duplicates, uppercase extensions and query strings; `parseStorageUrl`.
+
+          Provides: `readMp4DurationSec`, `RangeReader`, `httpRangeReader`, `objectRangeReader`,
+          `DISCORD_MEDIA_HOSTS`, `extractLinks`, `parseStorageUrl`, `FoundLink`, `LinkKind`.
+          Proven by: the tests in `apps/tdr-bot/src/generation/media/__tests__/`.
+      - id: T16
+        title: 'Finding: does the download service fetch an Instagram link end to end?'
+        after: []
+        files: []
+        status: todo
+        body: |-
+          A later task sends links to video pages (Instagram and others) through the existing
+          download service and passes the stored file to MuAPI. Its code mentions Instagram only
+          in comments, and nobody has run an Instagram link through it lately. Find out, on the
+          running production service. Commit nothing.
+
+          The download backend is the container `lilnas-download-1`, reachable inside the Docker
+          network `lilnas_default` as `http://download:8081`. tdr-bot's `/download` command
+          uses it the same way (`apps/tdr-bot/src/commands/download-command.service.ts`,
+          client `packages/utils/src/download/client.ts`). Creating a job is the service's
+          normal use, but it is visible on the Activity page of `download.lilnas.io`, so make
+          few jobs and delete them afterwards.
+
+          1. Read `apps/download/src` for the video routes (`POST /download/videos`,
+             `GET /download/videos/:id`, `DELETE /download/videos/:id`) and what a request
+             without the `x-discord-*` headers is recorded as. Do not send made-up Discord
+             identity headers: they would register a fake person in the auth roster.
+          2. From a throwaway container on `lilnas_default` (`docker run --rm --network
+             lilnas_default …`, removed when done), create a job for a short public YouTube
+             video as a control, poll it until it is terminal (up to 3 minutes), and note the
+             result.
+          3. Do the same for a public Instagram reel. Pick one from a large official account;
+             if it fails, try two more before concluding.
+          4. For a finished job, note `media.downloadUrls`, confirm the URL answers 200 without
+             credentials, and note the file's container and codecs (`ffprobe` on the host if it
+             is installed) and its size.
+          5. Delete the jobs you created.
+
+          Report: for the control and for Instagram, the final status and the `error` text when
+          it failed (in full); how long each took; the shape of `downloadUrls`; whether the file
+          is an MP4 with H.264 video; and a one-line verdict: "Instagram links work", "Instagram
+          links fail: <reason>", or "the service itself is failing".
+
+          Provides: the finding above (whether Instagram links resolve through the download
+          service, with the failure text if not).
+          Proven by: the job ids, statuses and error texts in the notes.
+  - key: '2'
+    name: Text generation, model listing, delivery
+    tasks:
+      - id: T17
+        title: 'Generation service: from a request to a job, with the guard in the path'
+        after:
+          - T2
+          - T8
+          - T9
+          - T11
+        files:
+          - apps/tdr-bot/src/generation/service/
+        status: todo
+        body: |-
+          Write `apps/tdr-bot/src/generation/service/generation.service.ts`: the one place that
+          turns a planned request into a job row and, when allowed, a MuAPI submit. The skill
+          calls it during a chat turn; a background worker calls it later for jobs that had to
+          wait. It makes no LLM call and sends nothing to Discord.
+
+          It consumes:
+          - `MuapiClient` (`apps/tdr-bot/src/generation/muapi/muapi.client.ts`):
+            `submit(endpoint, body)` returning `{ requestId, status }`; throws `MuapiError`
+          - `MuapiCatalogService` (`apps/tdr-bot/src/generation/catalog/muapi-catalog.service.ts`):
+            `get(name)`, `detail(name)`, `list({ taskType })`
+          - `apps/tdr-bot/src/generation/request/request-builder.ts`: `parseInputSpec`,
+            `placeMedia`, `buildBody`, `findAlternatives`
+          - `GenerationGuardService` (`apps/tdr-bot/src/generation/guard/generation-guard.service.ts`):
+            `precheck(userId)`, `price(model, body, opts)`, `decide(args)`
+          - `GenerationJobsRepository`, `newJobId`
+            (`apps/tdr-bot/src/generation/jobs/generation-jobs.repository.ts`)
+          - types from `apps/tdr-bot/src/generation/generation.types.ts`
+
+          ```ts
+          export interface GenerationDraft {
+            user: DiscordIdentity          // apps/tdr-bot/src/media-operations/request-handling/types/request-context.type.ts
+            guildId: string
+            channelId: string
+            requestMessageId?: string
+            taskType: TaskType
+            model: string                  // a catalog name, already resolved
+            values: Record<string, unknown>   // non-media fields: prompt, aspect_ratio, …
+            inputs: GenerationInput[]         // each with `use` set
+            promptSummary: string
+          }
+          export type RequestResult =
+            | { kind: 'submitted'; job: GenerationJob }
+            | { kind: 'needs_confirmation'; job: GenerationJob; costUsd: number; note?: string }
+            | { kind: 'preparing'; job: GenerationJob }
+            | { kind: 'refused'; reason: string; message: string }
+            | { kind: 'invalid'; issues: { field: string; message: string }[] }
+            | { kind: 'incapable'; reasons: string[]; alternatives: CatalogModel[] }
+            | { kind: 'error'; message: string }
+
+          @Injectable()
+          export class GenerationService {
+            /** The guard's precheck, for callers that want to refuse before doing any work. Null means go on. */
+            precheck(userId: string): Promise<{ reason: string; message: string } | null>
+            request(draft: GenerationDraft): Promise<RequestResult>
+            /** The user said yes to an awaiting_confirmation job. */
+            confirm(jobId: string, userId: string): Promise<RequestResult>
+            /** awaiting_confirmation, preparing or waiting become cancelled; a submitted job is marked cancelled and no longer polled. */
+            cancel(jobId: string, userId: string): Promise<GenerationJob | null>
+            pendingConfirmation(userId: string, channelId: string): Promise<GenerationJob | null>
+            recent(userId: string, channelId: string, limit?: number): Promise<GenerationJob[]>
+          }
+          ```
+
+          `request`, in order:
+          1. `guard.precheck`: a refusal returns `refused` and writes no row.
+          2. Load the model's schema (`catalog.detail`), `parseInputSpec`.
+          3. An input with `kind: 'page'` returns `refused` with reason `unsupported` and the
+             message "links to video pages aren't supported yet" (a later task replaces this
+             with the `preparing` path; keep the seam obvious).
+          4. `placeMedia` with the inputs that have a URL. A failure returns `incapable` with
+             its reasons and `findAlternatives` over `catalog.list({ taskType })`.
+          5. `buildBody`. A failure returns `invalid`.
+          6. `guard.price`, passing the source video's `durationSec` (or `'unknown'` when there
+             is a source video without one) and the maximum of the model's own `duration` field
+             when it has one. A thrown estimate returns `refused` with reason `estimate_failed`.
+          7. `guard.decide` with `confirmed: false`:
+             - `refuse`: return it, no row
+             - `confirm`: insert the row as `awaiting_confirmation` with the body, inputs,
+               estimate and `costNote`; return `needs_confirmation`
+             - `run`: insert the row and submit (below); return `submitted`
+          Hold a per-user in-process lock (`async-mutex`, already a dependency) from step 6 to
+          the insert, so two requests from one person cannot both pass the cap.
+
+          Submit: `client.submit(endpoint, body)`, then set `status: 'submitted'`,
+          `muapiRequestId`, `submittedAt` and `nextPollAt` to now. If the submit throws, mark
+          the row `failed` with the error text and return `error` with a message for the user
+          (MuAPI's message when it has one). Never retry a submit: a retry could pay twice.
+
+          `confirm`: the row must be `awaiting_confirmation` and belong to `userId`, else return
+          `refused` with reason `not_found`. Run `guard.decide` again with `confirmed: true`
+          (allowlist, cap and concurrency may have changed), then submit through a
+          compare-and-set `transition` so two yeses cannot submit twice.
+
+          `cancel`: only the job's own user. Returns null when there is nothing to cancel.
+
+          Tests, with hand-made fakes for every collaborator: each result kind; no row and no
+          submit on any refusal; the row's fields in each state; `duration` passed to pricing
+          for a source video, `'unknown'` without a length; a failed submit marks the row failed
+          and is not retried; confirm for the wrong user, a job already submitted, a cap
+          reached since, and two concurrent confirms submitting once; two concurrent requests
+          from one user near the cap (only one runs); cancel rules; the submitted body never
+          contains a `duration` the model has no field for.
+
+          Provides: `GenerationService` (`precheck`, `request`, `confirm`, `cancel`,
+          `pendingConfirmation`, `recent`), `GenerationDraft`, `RequestResult`.
+          Proven by: `apps/tdr-bot/src/generation/service/__tests__/generation.service.test.ts`.
+      - id: T18
+        title: 'Delivery: copy the result to S3, post it in the channel, write it to the thread'
+        after:
+          - T2
+          - T14
+        files:
+          - apps/tdr-bot/src/generation/delivery/
+        status: todo
+        body: |-
+          When MuAPI finishes a job, deliver it: copy every output to our own bucket, post it in
+          the Discord channel that asked, and record it in the channel's conversation history.
+          Write `apps/tdr-bot/src/generation/delivery/generation-delivery.service.ts`. Model the
+          Discord side on `sendFiles` in
+          `apps/tdr-bot/src/commands/download-command.service.ts` and on
+          `apps/tdr-bot/src/reminders/reminder-delivery.service.ts`.
+
+          It consumes `GenerationJobsRepository` and `GenerationJob`
+          (`apps/tdr-bot/src/generation/jobs/generation-jobs.repository.ts`), `MuapiResult`
+          (`apps/tdr-bot/src/generation/muapi/muapi.schemas.ts`: `status`, `outputs: string[]`,
+          `error`), `JobOutput` (`apps/tdr-bot/src/generation/generation.types.ts`),
+          `LLMOrchestrationService.appendToThread({ channelId, messages, followUp? })`
+          (`apps/tdr-bot/src/messages/llm/llm-orchestration.service.ts`), the discord.js
+          `Client`, the MinIO client (`@Inject(MINIO_CONNECTION)` from `nestjs-minio`), and
+          `formatUsd` (`apps/tdr-bot/src/generation/money.ts`).
+
+          ```ts
+          @Injectable()
+          export class GenerationDeliveryService {
+            /** A job in status 'delivering' whose MuAPI result is terminal. Safe to call again after a crash. */
+            deliver(job: GenerationJob, result: MuapiResult): Promise<void>
+            /** A plain message in the job's channel, also written to the thread; optionally sets a follow-up for the job's user. */
+            notify(job: GenerationJob, text: string, followUp?: { skill: string; data: unknown }): Promise<void>
+          }
+          export const MAX_OUTPUT_BYTES = 500 * 1024 * 1024
+          export const MAX_DELIVERY_ATTEMPTS = 5
+          ```
+
+          Completed result:
+          1. For each output URL not yet copied: download it by streaming to
+             `/tmp/tdr-generations/<job id>/` (https only; stop and fail over
+             `MAX_OUTPUT_BYTES`; 5-minute timeout), then put it in the bucket named by
+             `GENERATION_BUCKET` (default `generations`) under the key
+             `<nanoid(21)>/<job id>-<n>.<ext>`, with the response's content type (fall back to
+             the extension). The public link is `${MINIO_PUBLIC_URL}/<bucket>/<key>`. Save the
+             `JobOutput` on the row after each copy, so a retry skips what is done. These output
+             URLs come from MuAPI's API response; they are the only URLs this service fetches.
+          2. If the row has no `deliveryMessageId`: send one channel message replying to
+             `requestMessageId` (`failIfNotExists: false`), mentioning the user, with the files
+             attached and a short line built in code: what it is, the model, the cost
+             (`formatUsd`), for example "<@id> here's your image (z-image-turbo, $0.007)". On
+             `DiscordAPIError` code 40005 (file too large) send the same line with the public
+             links instead of files. Save the message id on the row.
+          3. `appendToThread` one `AIMessage` so a later turn knows what was made: the kind, the
+             model, the prompt summary, the public link(s) and the job id, with
+             `additional_kwargs.generation = { jobId }`.
+          4. `transition` the row from `delivering` to `completed` with `completedAt`. Remove
+             the temp directory in every case.
+
+          Failed or cancelled result: no copy. Send "<@id> that one failed: <error>" with MuAPI's
+          `error` text as it is (cut at 1000 characters), add "you weren't charged", and when
+          the error reads like MuAPI could not fetch an input (mentions download, fetch, url,
+          unreachable or 403/404), add "try attaching the file instead of linking it". Append
+          the same to the thread and mark the row `failed` with the error.
+
+          Failure of delivery itself (S3 or Discord down): count `deliveryAttempts`, leave the
+          row in `delivering` and throw, so the caller tries again later; at
+          `MAX_DELIVERY_ATTEMPTS` mark it `failed` with the reason and try once to tell the
+          user. A channel that is gone or not sendable fails the job without retrying. A thread
+          append that fails is logged and does not fail the delivery.
+
+          `notify` sends the text to the job's channel (replying to the request message when
+          there is one) and appends it to the thread, passing the follow-up with the job's
+          `userId`.
+
+          Tests, with fakes for the repository, Discord channel, MinIO, `fetch` and the
+          orchestration service: the happy path for an image and for two outputs; the 40005
+          fallback; resume after a crash between copy and send, and between send and complete
+          (no second copy, no second message); the failed-result message, charge note and attach
+          hint; oversize output; non-https output; missing channel; retry counting up to the
+          limit; temp files removed; key shape and public URL; the thread message's content and
+          `additional_kwargs`; `notify` with and without a follow-up.
+
+          Provides: `GenerationDeliveryService` (`deliver`, `notify`), `MAX_OUTPUT_BYTES`,
+          `MAX_DELIVERY_ATTEMPTS`.
+          Proven by: `apps/tdr-bot/src/generation/delivery/__tests__/generation-delivery.service.test.ts`.
+      - id: T19
+        title: 'Poller: one loop for every job, backoff by age, recovery after a restart'
+        after:
+          - T1
+          - T2
+          - T18
+        files:
+          - apps/tdr-bot/src/generation/poller/
+        status: todo
+        body: |-
+          MuAPI jobs finish seconds to minutes after they are submitted, and every push to
+          `main` recreates the bot's container. Write
+          `apps/tdr-bot/src/generation/poller/generation-poller.service.ts`: a single loop that
+          polls every submitted job, hands finished ones to delivery, and picks up where it left
+          off after a restart because all its state is in the `generation_jobs` table. Model it
+          on `apps/tdr-bot/src/reminders/reminder-scheduler.service.ts` (`@Interval`, a
+          `ticking` flag, `client.isReady()`).
+
+          It consumes `MuapiClient.getResult(requestId)` (returns `MuapiResult`; throws
+          `MuapiError` with `status` and `retryAfterMs`), `GenerationJobsRepository`
+          (`listDuePolls(now, limit)`, `listByStatus`, `transition`, `update`,
+          `expireStaleConfirmations(before)`), and
+          `GenerationDeliveryService.deliver(job, result)` and `.notify(job, text)`
+          (`apps/tdr-bot/src/generation/delivery/generation-delivery.service.ts`).
+
+          ```ts
+          /** Delay until the next poll of a job submitted `ageMs` ago. */
+          export function nextPollDelayMs(ageMs: number): number   // under 30 s: 3 s; under 5 min: 10 s; otherwise 30 s
+          export const JOB_TIMEOUT_MS = 2 * 60 * 60 * 1000
+          export const CONFIRMATION_TTL_MS = 30 * 60 * 1000
+
+          @Injectable()
+          export class GenerationPollerService implements OnModuleInit {
+            tick(now?: Date): Promise<void>
+            /** True once the loop has run; for the health endpoint. */
+            readonly running: boolean
+          }
+          ```
+
+          Each tick (every second, skipped while one is running or Discord is not ready):
+          - if a pause is in force (below), do nothing until it ends
+          - take up to 10 jobs from `listDuePolls`, oldest first, and poll them one after
+            another, at least 250 ms apart: one poller, never one timer per job
+          - `queued`, `pending`, `processing`: set `nextPollAt` from `nextPollDelayMs`, count the
+            poll
+          - `completed`, `failed`, `cancelled`: `transition` the row from `submitted` to
+            `delivering` (skip it if that returns null: someone else has it), then call
+            `deliver`. A `deliver` that throws leaves the row in `delivering`.
+          - a 429: pause all polling for `retryAfterMs`, or, without one, twice the previous
+            pause starting at 5 s and capped at 5 minutes. Any other error or a 5xx: try that
+            job again after its normal delay. **A poll that is refused or fails never fails the
+            job.** A successful poll ends the pause sequence.
+          - a job older than `JOB_TIMEOUT_MS` is marked `failed` with "timed out waiting for
+            MuAPI" and the user is told through `notify` (say that MuAPI may still have charged)
+          - retry rows in `delivering` that are not being delivered right now (each at most once
+            every 30 s), with a fresh `getResult` for the result
+          - once a minute, `expireStaleConfirmations` older than `CONFIRMATION_TTL_MS`
+
+          Startup: nothing special is needed for `submitted` rows (their `nextPollAt` is in the
+          past, so the first tick polls them); log how many jobs are in flight. Do nothing when
+          the MuAPI client is not configured.
+
+          Tests, with fake repository, client and delivery and a controlled clock:
+          `nextPollDelayMs` at each boundary; a job polled at the right times as it ages; the
+          transition to `delivering` and the delivery call; a lost compare-and-set skipped; 429
+          with and without `Retry-After`, the doubling and cap, and that no job is failed by it;
+          a network error; the timeout; `delivering` rows retried; confirmations expired; ticks
+          do not overlap; polls are spaced; rows found `submitted` at startup are polled on the
+          first tick.
+
+          Provides: `GenerationPollerService`, `nextPollDelayMs`, `JOB_TIMEOUT_MS`,
+          `CONFIRMATION_TTL_MS`.
+          Proven by: `apps/tdr-bot/src/generation/poller/__tests__/generation-poller.service.test.ts`.
+      - id: T20
+        title: 'Generation skill: the plan step and model listings'
+        after:
+          - T8
+          - T12
+          - T13
+        files:
+          - apps/tdr-bot/src/llm/skills/generation/
+        status: todo
+        body: |-
+          Create the `generation` skill in `apps/tdr-bot/src/llm/skills/generation/` (`skill.ts`,
+          `prompts.ts`, `schemas.ts`, `format.ts`), following
+          `apps/tdr-bot/src/llm/skills/reminder/` for layout and
+          `apps/tdr-bot/src/llm/skills/skill.interface.ts` for the contract. This task builds the
+          step that reads the message and the answers to "what models are there?". Making
+          things comes in the next task. Do not register the skill in
+          `apps/tdr-bot/src/llm/skills/skills.module.ts`; a later task wires it.
+
+          **Plan step.** One structured LLM call, `operation: 'generation.plan'`,
+          `role: 'generation'`, 30 s timeout, with a system prompt (`dedent`), the last few
+          history messages (drop orphaned tool messages as the router in
+          `apps/tdr-bot/src/llm/graph/build-graph.ts` does) and the message. When
+          `SkillInput.media` or `replyTo` is set, add a line built in code saying what is
+          attached. Every property is required and nullable (OpenAI strict output):
+
+          ```ts
+          export const PlanSchema = z.object({
+            intent: z.enum(['generate', 'list_models', 'confirm', 'cancel', 'status', 'other']),
+            /** What to make; null unless intent is generate or list_models. */
+            taskType: z.enum(TASK_TYPES).nullable(),
+            /** The model as the user named it, word for word; null when none was named. */
+            modelQuery: z.string().nullable(),
+            /** What to generate or the edit to make, in the user's words; null for other intents. */
+            prompt: z.string().nullable(),
+            /** Free-text narrowing for a listing ("flux", "edit", "cheap"); null otherwise. */
+            listQuery: z.string().nullable(),
+            options: z.object({
+              aspectRatio: z.string().nullable(),
+              durationSeconds: z.number().nullable(),
+              resolution: z.string().nullable(),
+              count: z.number().nullable(),
+            }),
+          })
+          ```
+          `other` means the message is not about generating media or its jobs: the skill returns
+          `{ messages: [], followUp: null, reroute: true }`, as the media and reminder skills do.
+
+          **Skill.** `id = 'generation'`. Description for the router: generating or editing
+          images and videos (text to image or video, editing or animating an attached or linked
+          image or video), listing the available image and video models and their prices, and
+          confirming, cancelling or checking a generation job. `match()` is a fast path for
+          messages that name MuAPI or ask about image or video models ("what image models…",
+          "which video edit models…"); keep it narrow, and check that "the image you sent
+          earlier was pretty funny lol" and "what is the best image format for photos" do not
+          match. For `generate`, `confirm`, `cancel` and `status`, return a short "not built
+          yet" reply from one clearly named method per intent; the next task replaces them.
+
+          **Listings**, from `MuapiCatalogService`
+          (`apps/tdr-bot/src/generation/catalog/muapi-catalog.service.ts`:
+          `list({ taskType, family, query })`, `families(taskType)`; a `CatalogModel` has
+          `name`, `family`, `costUsd`, `dynamicPricing`, `taskType`, `description`). No LLM
+          writes the answer; `format.ts` builds it, in the bot's plain lower-case voice (see
+          `apps/tdr-bot/src/llm/skills/reminder/format.ts`), always under 1900 characters:
+          - no task type and no query: one line per task type with its model count and lowest
+            price, and how to ask for more
+          - a task type with more than 15 models: the families, each with its count and lowest
+            price ("flux (14, from $0.003)"), cheapest first, then "ask for a family to see its
+            models"
+          - 15 models or fewer after filtering (a family or a query such as "flux" or "happy
+            horse"): one line per model, name in backticks and price (`formatUsd` from
+            `apps/tdr-bot/src/generation/money.ts`; "from $X" when `dynamicPricing`), cheapest
+            first
+          - nothing matches: say so and name the closest families
+          - the catalog cannot be loaded: an apology, no stack trace
+          Listing costs nothing and needs no allowlist check.
+
+          Tests: `PlanSchema` accepts and rejects; the plan call's role, operation and messages,
+          including the attachment line; `other` reroutes; `match()` on the positive and
+          negative examples above; each listing shape against the fixture catalog
+          (`apps/tdr-bot/src/generation/muapi/__tests__/fixtures/index.ts` behind a fake
+          catalog), each under 1900 characters; the catalog failing. Use `FakeLlmClient`
+          (`apps/tdr-bot/src/llm/testing/fake-llm-client.ts`).
+
+          Provides: `GenerationSkill` (id `generation`) with the plan step, `match()`, listings,
+          and placeholder methods for `generate`, `confirm`, `cancel` and `status`; `PlanSchema`;
+          the listing formatters in `format.ts`.
+          Proven by: the tests in `apps/tdr-bot/src/llm/skills/generation/__tests__/`.
+      - id: T21
+        title: 'Generation skill: make things from text, ask before spending, report status'
+        after:
+          - T17
+          - T20
+        files:
+          - apps/tdr-bot/src/llm/skills/generation/
+        status: todo
+        body: |-
+          Finish the text path of the `generation` skill in
+          `apps/tdr-bot/src/llm/skills/generation/` (the plan step, `PlanSchema`, `match()` and
+          listings exist; the `generate`, `confirm`, `cancel` and `status` intents are
+          placeholders to replace). A person writes "generate an image of a fox in snow" or
+          "make a 5 second video of waves with seedance"; the skill picks the model, fills its
+          inputs, asks the service to run it and replies at once. The result arrives later from
+          a background poller, not from this turn.
+
+          It consumes:
+          - `MuapiCatalogService`
+            (`apps/tdr-bot/src/generation/catalog/muapi-catalog.service.ts`):
+            `resolve(query, taskType)` returning `exact`, `ambiguous` (candidates) or `none`
+            (suggestions); `get(name)`; `detail(name)`
+          - `GenerationSettingsService.get()`
+            (`apps/tdr-bot/src/generation/settings/generation-settings.service.ts`) for
+            `defaultModels[taskType]`
+          - `parseInputSpec`, `describeFields`
+            (`apps/tdr-bot/src/generation/request/request-builder.ts`)
+          - `GenerationService`
+            (`apps/tdr-bot/src/generation/service/generation.service.ts`):
+            `precheck(userId)` (null, or `{ reason, message }` to refuse with), `request(draft)`,
+            `confirm(jobId, userId)`, `cancel(jobId, userId)`,
+            `pendingConfirmation(userId, channelId)`, `recent(userId, channelId)`; results are
+            `submitted`, `needs_confirmation` (`costUsd`, `note`), `preparing`, `refused`
+            (`message`), `invalid` (`issues`), `incapable` (`reasons`, `alternatives`), `error`
+            (`message`)
+          - `formatUsd` (`apps/tdr-bot/src/generation/money.ts`) and `extractLinks`
+            (`apps/tdr-bot/src/generation/media/links.ts`)
+
+          **Generate**, for a plan with `intent: 'generate'`. First call `service.precheck`: a
+          refusal is the whole reply, so a person who may not generate costs one plan call and
+          nothing else. Then:
+          1. This phase is text only. If the message has media, replies to one that has, or
+             contains a link, or `taskType` is not `text-to-image` or `text-to-video`, reply
+             that editing and attachments are not available yet (one clearly named method; a
+             later task replaces it). A missing `taskType` defaults to `text-to-image`.
+          2. Model: with a `modelQuery`, `catalog.resolve`. `exact` goes on. `ambiguous` asks
+             "which one?" with a numbered list (name and price) and a follow-up. `none` says
+             the model was not found, offers the suggestions and stops. Without a `modelQuery`,
+             use `defaultModels[taskType]`; if that name is no longer in the catalog, use the
+             cheapest model of the task type and say which.
+          3. Fill step: a second structured call, `operation: 'generation.fill'`,
+             `role: 'generation'`, 30 s timeout. Give it the model's name and description, the
+             non-media fields from `describeFields`, the user's prompt and the plan's options,
+             and ask for the values of the fields as JSON. The prompt must follow the wording
+             conventions in the field descriptions and examples. The model never writes a URL.
+             Since field names differ per model, the output schema is
+             `{ values: { name: string; value: string | number | boolean | null }[] }`.
+          4. `service.request` with the draft. On `invalid`, run the fill step once more with
+             the issues appended, then give up with a plain message.
+          5. Reply, in code-built text:
+             - `submitted`: "on it: <model>, about <cost>. i'll post it here when it's done."
+             - `needs_confirmation`: "that'll cost about <cost> with <model>. <note> reply
+               **yes** to run it or **no** to cancel." with a follow-up
+             - `refused`, `error`: the message as given
+             - `incapable`: the reasons, and the alternatives as a numbered list with a
+               follow-up to pick one
+
+          **Follow-ups**, checked before the plan step when `SkillInput.followUp` is set:
+          ```ts
+          export type GenerationFollowUp =
+            | { stage: 'confirm'; jobId: string }
+            | { stage: 'pick_model'; candidates: string[]; pending: { taskType: TaskType; prompt: string; options: PlanOptions } }
+          // PlanOptions = z.infer<typeof PlanSchema>['options']
+          ```
+          - `confirm`: a yes (the `CONFIRM_YES` style in
+            `apps/tdr-bot/src/llm/skills/reminder/skill.ts`) calls `service.confirm`; a no calls
+            `service.cancel` and says so; anything else reroutes
+            (`{ messages: [], followUp: null, reroute: true }`), leaving the job waiting.
+          - `pick_model`: a number, an ordinal ("the second one") or a candidate's name
+            continues from step 3 with that model; anything else reroutes.
+
+          **Without a follow-up** (it lasts 5 minutes, the job waits 30): a plan with
+          `intent: 'confirm'` or `'cancel'` looks up `service.pendingConfirmation` for this user
+          and channel and acts on it, or says there is nothing waiting. `intent: 'status'` lists
+          the user's recent jobs in this channel from `service.recent`: model, state in plain
+          words, cost, and the link when done.
+
+          Tests, with `FakeLlmClient` and fakes for the services: each resolution outcome; the
+          default model and its fallback; the fill call's inputs and that no URL can come from
+          it; one retry on `invalid`, then the give-up message; each reply text; the confirm
+          follow-up for yes, no and something else; pick-model by number, ordinal and name; a
+          late "yes" without a follow-up; status with and without jobs; the text-only refusal
+          for media, replies, links and non-text task types; a user the precheck refuses gets
+          that message, and neither the catalog nor the fill call is used.
+
+          Provides: the `generation` skill handling `generate` (text to image, text to video),
+          `confirm`, `cancel`, `status` and the `confirm` and `pick_model` follow-ups;
+          `GenerationFollowUp`; the `generation.fill` step.
+          Proven by: the tests in `apps/tdr-bot/src/llm/skills/generation/__tests__/`.
+      - id: T22
+        title: Wire the generation modules, register the skill, add a health endpoint
+        after:
+          - T19
+          - T21
+        files:
+          - apps/tdr-bot/src/generation/generation.module.ts
+          - apps/tdr-bot/src/generation/generation-worker.module.ts
+          - apps/tdr-bot/src/generation/__tests__/generation.modules.test.ts
+          - apps/tdr-bot/src/llm/skills/skills.module.ts
+          - apps/tdr-bot/src/llm/skills/__tests__/
+          - apps/tdr-bot/src/app.module.ts
+          - apps/tdr-bot/src/api/generation.controller.ts
+          - apps/tdr-bot/src/api/api.module.ts
+          - apps/tdr-bot/src/api/api.types.ts
+          - apps/tdr-bot/src/api/__tests__/generation.controller.test.ts
+          - apps/tdr-bot/src/llm/testing/golden/
+        status: todo
+        body: |-
+          The generation feature's classes exist and are unit-tested, but nothing provides them
+          to Nest and the skill is not registered. Wire them.
+
+          Two modules, so there is no import cycle (the skills must not depend on the module
+          that owns the graph):
+          - `apps/tdr-bot/src/generation/generation.module.ts`, `GenerationModule`: imports
+            `DrizzleModule`; provides and exports `MuapiClient` (through a factory:
+            `new MuapiClient(muapiOptionsFromEnv())`), `MuapiCatalogService`,
+            `GenerationJobsRepository`, `GenerationSettingsService`, `GenerationGuardService`,
+            `GenerationService`. Nothing here needs Discord, MinIO or the graph.
+          - `apps/tdr-bot/src/generation/generation-worker.module.ts`,
+            `GenerationWorkerModule`: imports `GenerationModule` and `LLMModule`
+            (`apps/tdr-bot/src/messages/llm/llm.module.ts`, for `LLMOrchestrationService`);
+            provides `GenerationDeliveryService` and `GenerationPollerService`. Imported by
+            `AppModule` (`apps/tdr-bot/src/app.module.ts`), where the Discord client, the MinIO
+            connection and `ScheduleModule` already are.
+          - `apps/tdr-bot/src/llm/skills/skills.module.ts`: import `GenerationModule` and add
+            `GenerationSkill` to `SKILL_CLASSES`.
+
+          The classes live in `apps/tdr-bot/src/generation/` (`muapi/`, `catalog/`, `jobs/`,
+          `settings/`, `guard/`, `service/`, `delivery/`, `poller/`) and
+          `apps/tdr-bot/src/llm/skills/generation/skill.ts`. Fix a constructor only if DI cannot
+          resolve it as written (for instance options objects that need an injection token),
+          and keep its unit tests passing.
+
+          Health endpoint, `apps/tdr-bot/src/api/generation.controller.ts`, registered in
+          `apps/tdr-bot/src/api/api.module.ts` (a later task adds the admin routes to the same
+          controller):
+          ```ts
+          // GET /generation/health
+          export interface GenerationHealth {
+            configured: boolean      // the MuAPI client has a key
+            sandbox: boolean         // that key is a sandbox key
+            enabled: boolean         // settings.enabled
+            catalogModels: number    // models in the cached catalog, loading it if empty; 0 when MuAPI is unreachable
+            pollerRunning: boolean
+            activeJobs: number
+          }
+          ```
+          It never returns a key and never throws on a MuAPI failure.
+
+          Router golden data in `apps/tdr-bot/src/llm/testing/golden/`: add `generation` to
+          `RouterSkill` and `ROUTER_SKILLS`, and cases such as "generate an image of a red fox
+          in the snow", "make a 5 second video of waves crashing", "what image models are
+          available?", "what muapi video edit models are there?", plus adversarial ones that
+          stay with chat ("the image you sent earlier was pretty funny lol" is already there;
+          add "what's a good prompt for midjourney?") and one that stays with media ("download
+          the movie Her"). Keep the fixture test beside it passing.
+
+          Tests:
+          - a DI test, `apps/tdr-bot/src/generation/__tests__/generation.modules.test.ts`, that
+            compiles a testing module importing `GenerationModule` and `GenerationWorkerModule`
+            with `DrizzleService`, the discord.js `Client`, `MINIO_CONNECTION` and
+            `LLMOrchestrationService` replaced by fakes, and resolves every provider above
+          - a DI test, in `apps/tdr-bot/src/llm/skills/__tests__/`, that `SkillsModule`'s
+            registry lists `generation` (with the same fakes for what the module tree needs)
+          - the health endpoint: configured and not, sandbox flag, catalog failure, counts
+
+          Provides: `GenerationModule`, `GenerationWorkerModule`, the registered `generation`
+          skill, `GET /generation/health` and `GenerationHealth`.
+          Proven by: the DI tests and `apps/tdr-bot/src/api/__tests__/generation.controller.test.ts`.
+      - id: T23
+        title: 'Live check: the dev stack boots and a sandbox job runs end to end'
+        after:
+          - T4
+          - T5
+          - T6
+          - T22
+        files:
+          - apps/tdr-bot/src/generation/__tests__/generation.live.test.ts
+          - apps/tdr-bot/deploy.dev.yml
+        status: todo
+        body: |-
+          Everything so far was tested with fakes for MuAPI, Postgres, MinIO, Discord and Nest's
+          wiring. Cross those boundaries for real, in tdr-bot's dev container, with the sandbox
+          key (mock outputs, no charge). Fix nothing in other tasks' code: report defects.
+          `apps/tdr-bot/deploy.dev.yml` is in `files` only so two tasks never use the dev stack
+          at once; do not edit it.
+
+          **Start the dev stack from your worktree** (it runs the dev Discord bot, a throwaway
+          Postgres and the app with hot reload; see the header of `apps/tdr-bot/deploy.dev.yml`):
+          ```bash
+          cp /home/jeremy/lilnas/apps/tdr-bot/.env.dev apps/tdr-bot/.env.dev
+          pnpm lilnas secrets decrypt --keys /home/jeremy/lilnas/.env.keys
+          docker compose -p lilnas-dev -f apps/tdr-bot/deploy.dev.yml up -d
+          docker compose -p lilnas-dev -f apps/tdr-bot/deploy.dev.yml logs -f tdr-dev
+          ```
+          The first start installs dependencies and can take several minutes; wait for the
+          container to be healthy. The dev bot stores results in production storage (bucket
+          `generations`), which is intended.
+
+          **Check the boot**, from the logs and the loopback port:
+          - the new migration applied and the backend started with no error or unresolved
+            dependency
+          - `curl -s http://127.0.0.1:8091/api/generation/health` shows `configured: true`,
+            `sandbox: true`, `enabled: true`, `catalogModels` in the hundreds,
+            `pollerRunning: true`
+          - the skill list logged at startup includes `generation`
+
+          **End-to-end test.** Write
+          `apps/tdr-bot/src/generation/__tests__/generation.live.test.ts`, skipped unless
+          `MUAPI_LIVE=1`. It builds the real `MuapiClient` (sandbox), `MuapiCatalogService`,
+          `GenerationJobsRepository` and `GenerationSettingsService` on a real `DrizzleService`,
+          the real guard, service, delivery and poller, a real MinIO client from the
+          environment, and fakes only for the Discord channel (record what would be sent) and
+          the thread writer. Cases:
+          - a text-to-image request for the test's own user ID (add it to the allowed list
+            through the settings service first) is submitted, polled by calling `tick()` in a
+            loop, and delivered: the row ends `completed` with one output, the object exists in
+            the bucket, its public URL answers 200 over https, the fake channel received one
+            message with a file, and the thread writer received the result note
+          - a request priced at or over the threshold (pick a model and options whose estimate
+            is over $0.25, such as a 10 second video on a mid-priced model) stops at
+            `awaiting_confirmation`; `confirm` then submits it
+          - a user who is not allowed is refused and no row is written
+          - a job left in `submitted` with a fresh poller instance (as after a restart) is
+            still delivered
+          Delete the objects and rows the test made.
+
+          Run it inside the container, where the database, storage and keys are reachable:
+          `docker exec lilnas-tdr-dev sh -c "cd /source/apps/tdr-bot && MUAPI_LIVE=1 NODE_OPTIONS='--experimental-vm-modules --no-warnings=ExperimentalWarning' pnpm exec jest --testMatch '**/generation.live.test.ts' --runInBand"`.
+
+          **Clean up:** `docker compose -p lilnas-dev -f apps/tdr-bot/deploy.dev.yml stop tdr-dev`,
+          then remove `apps/tdr-bot/.env.dev` and every `*.decrypted` file from your worktree.
+          Leave `tdr-dev-db` as you found it.
+
+          Report each check with what you observed, the test's `Tests:` line, and every failure
+          under `defects:` with the log lines that show it.
+
+          Provides: `apps/tdr-bot/src/generation/__tests__/generation.live.test.ts` and a report
+          of whether the feature boots and runs end to end against real MuAPI (sandbox),
+          Postgres and storage.
+          Proven by: the health output, the log excerpts and the live test's `Tests:` line.
+  - key: '3'
+    name: 'Ship 1: text generation with the guard'
+    tasks:
+      - id: T24
+        title: Run the full suite once and start the dev bot on the reviewed branch
+        after:
+          - T23
+        files:
+          - apps/tdr-bot/deploy.dev.yml
+        status: todo
+        body: |-
+          The text-generation phase has been reviewed. Before a person tries it and decides on
+          the first push to `main`, run the whole tdr-bot test suite once and put the dev
+          Discord bot on this branch for them. Commit nothing; `apps/tdr-bot/deploy.dev.yml` is
+          in `files` only to keep two tasks from using the dev stack at once.
+
+          1. **Full suite, once, alone.** This host is the production server and nothing else in
+             the run is using it now:
+             `pnpm --filter @lilnas/utils build && pnpm --filter @lilnas/ui build && pnpm --filter @lilnas/media build && NODE_OPTIONS='--experimental-vm-modules --no-warnings=ExperimentalWarning' pnpm --filter @lilnas/tdr-bot exec jest --maxWorkers=2`.
+             Report the `Tests:` line. For each failing suite, say whether this branch changed
+             the test file or the code it covers
+             (`git diff --stat origin/main..HEAD -- <paths>`); report a failure in code the
+             branch did not touch as already present, and every other one under `defects:`.
+          2. **Trial checkout.** The dev stack bind-mounts the directory it starts from, and
+             your worktree goes away when this task ends, so use a fixed one:
+             ```bash
+             TRIAL=/home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi
+             mkdir -p "$(dirname "$TRIAL")"
+             # first time: git worktree add --detach "$TRIAL" HEAD
+             # later:      git -C "$TRIAL" checkout --detach "$(git rev-parse HEAD)"
+             pnpm lilnas secrets decrypt --keys /home/jeremy/lilnas/.env.keys
+             cp apps/tdr-bot/.env.prod.decrypted "$TRIAL/apps/tdr-bot/.env.prod.decrypted"
+             cp /home/jeremy/lilnas/apps/tdr-bot/.env.dev "$TRIAL/apps/tdr-bot/.env.dev"
+             docker compose -p lilnas-dev -f "$TRIAL/apps/tdr-bot/deploy.dev.yml" up -d
+             ```
+             In the trial copy of `.env.dev`, delete the `DOWNLOAD_API_URL` and `DOWNLOAD_URL`
+             lines if present (they point at a dev download container that is usually
+             stopped). Then remove the `*.decrypted` files from your own worktree.
+          3. **Wait and check.** Wait for `lilnas-tdr-dev` to be healthy (the first start can
+             take several minutes). `curl -s http://127.0.0.1:8091/api/generation/health` must
+             show `configured: true`, `sandbox: true`, `pollerRunning: true`; the logs show the
+             dev bot logged in to Discord and no error.
+
+          Leave the stack running for the person. Report the commit the trial checkout is on,
+          the health output, and the restart command (the `docker compose … up -d` line above),
+          since idle dev stacks are stopped automatically.
+
+          Provides: the dev Discord bot running this branch from
+          `/home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi` with the sandbox key, and the
+          full-suite result.
+          Proven by: the `Tests:` line and the health output.
+      - id: H3
+        title: 'Try text generation on the dev bot, then go/no-go for push 1'
+        after:
+          - T24
+        files: []
+        status: todo
+        body: |-
+          The dev bot is running this branch with a sandbox key: results are MuAPI's mock
+          outputs and nothing is charged, but prices, limits and delivery are real. If it has
+          been stopped for being idle, start it again with
+          `docker compose -p lilnas-dev -f /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi/apps/tdr-bot/deploy.dev.yml up -d`
+          (the Start button on dev.lilnas.io would start your main checkout instead, without
+          this feature).
+
+          Try, in the dev guild:
+          - "what image models are available?" and "what muapi video edit models are there?"
+          - "generate an image of a red fox in snow": it should say it is on it, then post the
+            image a little later, mentioning you
+          - name a model loosely ("with flux schnell"), and name one ambiguously ("with wan")
+          - ask for something over $0.25 (a 10 second video on a pricier model): it should show
+            the price and wait; answer yes once and no once
+          - "how are my generations doing?"
+          - restart the dev container while a job is running; the result should still arrive
+          - if you can, ask from an account that is not on the list: it should refuse
+
+          Approving lets the next task push this branch to `main`, which deploys tdr-bot:
+          - production gets the `generation` skill for text to image and text to video, model
+            listings, the spending guard, the poller and delivery, with the real MuAPI key
+          - only the Discord user in `GENERATION_ALLOWED_USER_IDS` can generate; under $0.25
+            runs at once, anything else asks; $10 per person per 24 hours
+          - a database migration adds two tables and changes none
+          - `tdr-bot` and `tdr-bot-db` are both recreated (they load the same env file); the
+            bot is away for about a minute
+          - attachments, links, video editing, chains and the admin page are not in this push
+
+          Before approving, read T23's and T24's results and the phase 2 review, and do not push
+          anything else to `main` until the push task has finished.
+
+          To switch generation off in production without a deploy (it takes effect within 30
+          seconds; the admin page with a switch comes in the second push):
+          ```bash
+          docker exec -i lilnas-tdr-bot-db-1 sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+          update generation_settings set data = jsonb_set(data, '{enabled}', 'false');
+          SQL
+          ```
+          Full rollback, by you: revert the pushed commits on `main` and push; the new tables
+          can stay.
+
+          Request changes to hold the push.
+      - id: T25
+        title: Push 1 to main, watch the deploy, verify production
+        after:
+          - H3
+        files:
+          - apps/tdr-bot/deploy.dev.yml
+        status: todo
+        body: |-
+          A human approved this push. Push the branch to `main`, watch CI deploy tdr-bot, and
+          verify production. Commit nothing; `apps/tdr-bot/deploy.dev.yml` is in `files` only as
+          a lock on the dev stack. Agents have no sudo and never roll back: if something is
+          wrong, report it.
+
+          Before pushing, all of these must hold. If one does not, stop and report it without
+          pushing:
+          - `git fetch origin main`, then `git merge-base --is-ancestor origin/main HEAD`
+            succeeds (never rebase, merge or force)
+          - `git diff --stat origin/main..HEAD` touches only `apps/tdr-bot/**` and `docs/**`
+          - `HEAD` has the work: a new migration under `apps/tdr-bot/drizzle/` creating
+            `generation_jobs` and `generation_settings`,
+            `apps/tdr-bot/src/generation/generation.module.ts`, and
+            `pnpm exec dotenvx get MUAPI_API_KEY -fk /home/jeremy/lilnas/.env.keys -f apps/tdr-bot/.env.prod`
+            returns a value (check that it is non-empty; do not print it)
+          - `pnpm lilnas ci detect --base origin/main --head HEAD --json` plans the `tdr-bot`
+            image and no other image
+          - the `generations` bucket exists:
+            `curl -s -o /dev/null -w '%{http_code}' https://storage.lilnas.io/generations/` is
+            403, not 404
+          - record `git rev-parse origin/main` as the rollback sha
+
+          Stop the dev bot first, so a person is not talking to two versions:
+          `docker compose -p lilnas-dev -f /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi/apps/tdr-bot/deploy.dev.yml stop tdr-dev`.
+
+          Push with `git push origin HEAD:main`. Find the run with
+          `gh run list --workflow ci.yml --branch main --event push --limit 5 --json databaseId,headSha,status,url`
+          (match `headSha`) and follow it with `gh run watch <id> --exit-status`. If the run is
+          red or the image was held back, report the failing job's log and stop: the old image
+          is still running.
+
+          After the deploy, check production, read-only:
+          - `docker compose -p lilnas ps tdr-bot tdr-bot-db` shows both up and the database
+            healthy; `docker logs lilnas-tdr-bot-1 --since 15m` shows the migration applied, the
+            bot logged in to Discord, the skill list including `generation`, and no error
+          - the tables exist:
+            `docker exec lilnas-tdr-bot-db-1 sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\dt generation*"'`
+          - the health endpoint, from inside the container:
+            `docker exec lilnas-tdr-bot-1 node -e "fetch('http://localhost:8081/generation/health').then(r=>r.text()).then(console.log)"`
+            shows `configured: true`, `sandbox: false`, `enabled: true`, `catalogModels` in the
+            hundreds, `pollerRunning: true`
+          - `https://tdr.lilnas.io/` still redirects to the login page
+
+          Report the pushed sha, the rollback sha, the CI run URL, each check with what you
+          observed, what the owner can now try in the production guild (a model listing, then
+          one cheap image, which is the first real charge), and the rollback steps for him:
+          revert the pushed commits on `main` and push, or
+          `cd /opt/lilnas && sudo -u deploy env LILNAS_TAG=<rollback sha> docker compose up -d tdr-bot`.
+          Put any failed check under `defects:`.
+
+          Provides: production running text generation with the guard; the pushed and rollback
+          shas.
+          Proven by: the CI run and the production checks above.
+  - key: '4'
+    name: Inputs, video, chains and the admin page
+    tasks:
+      - id: T26
+        title: 'Input resolver: attachments, reply attachments, links and earlier results'
+        after:
+          - T7
+          - T13
+          - T15
+          - T17
+          - T22
+        files:
+          - apps/tdr-bot/src/generation/inputs/
+          - apps/tdr-bot/src/generation/service/
+          - apps/tdr-bot/src/generation/generation.module.ts
+          - apps/tdr-bot/src/generation/__tests__/generation.modules.test.ts
+        status: todo
+        body: |-
+          Requests can now carry media: files attached to the message, files on the message it
+          replies to, links pasted in the text, media from the person's earlier messages, and
+          results the bot made before. Write
+          `apps/tdr-bot/src/generation/inputs/generation-input-resolver.service.ts`, which lists
+          what is available for a message and, once a request has chosen some, makes them ready
+          to send. Inputs are passed to MuAPI as links; the bot does not re-host them and never
+          fetches a URL taken from user text.
+
+          It consumes:
+          - `MessageMedia`, `ReplyContext`, `StoredMedia`
+            (`apps/tdr-bot/src/messages/message-media.ts`); earlier human messages carry
+            `additional_kwargs.media: StoredMedia[]` (no URL, by design)
+          - `extractLinks`, `parseStorageUrl`, `readMp4DurationSec`, `httpRangeReader`,
+            `objectRangeReader`, `DISCORD_MEDIA_HOSTS` (`apps/tdr-bot/src/generation/media/`)
+          - `GenerationJobsRepository`: `findByDeliveryMessageId`, `recentCompleted(channelId, n)`
+          - `GenerationInput` (`apps/tdr-bot/src/generation/generation.types.ts`)
+          - the discord.js `Client`, the MinIO client (`MINIO_CONNECTION`), `MuapiClient.uploadFile`
+          - `MINIO_PUBLIC_URL`, `GENERATION_BUCKET` (`EnvKeys` in `apps/tdr-bot/src/env.ts`)
+
+          ```ts
+          @Injectable()
+          export class GenerationInputResolver {
+            /** Everything a request in this message could use, labelled for the planning model. */
+            available(ctx: { text: string; media: MessageMedia[]; replyTo?: ReplyContext; history: BaseMessage[]; channelId: string; userId: string }): Promise<GenerationInput[]>
+            /** Make chosen inputs ready: fresh links, video lengths. Throws InputError with a message for the user. */
+            ready(inputs: GenerationInput[]): Promise<GenerationInput[]>
+          }
+          export class InputError extends Error {}
+          ```
+
+          `available`, in this order, with refs numbered per group:
+          - `A1…`: attachments on the message (`origin: 'attachment'`)
+          - `R1…`: attachments on the replied-to message. When that message is one of the bot's
+            own deliveries (`findByDeliveryMessageId`), offer the job's outputs instead, as
+            `source: 'result'` with our public URL
+          - `L1…`: links in the message text and in the replied-to message's text
+            (`extractLinks`): `image` and `video` links as `source: 'link'`, everything else as
+            `kind: 'page'`, `source: 'page'`
+          - `H1…`: media on this user's earlier messages in `history`, newest first, at most 5
+            (`source: 'history'`, no URL yet)
+          - `P1…`: outputs of the channel's 3 most recent completed jobs (`source: 'result'`),
+            with the model and prompt summary in `name` so the planner can tell them apart
+
+          `ready`:
+          - Discord attachments from the current message keep their URL. Those from a reply or
+            from history are re-read: fetch the channel, then the message, then the attachment
+            by id, and use its current URL. A message or attachment that is gone throws
+            `InputError` ("that attachment is gone, attach it again").
+          - Videos get `durationSec` when they are on a known host: Discord's CDN hosts through
+            `httpRangeReader`, our own storage (`parseStorageUrl` against `MINIO_PUBLIC_URL`)
+            through `objectRangeReader`. Any other host, a non-MP4 file or a read failure leaves
+            it unset; pricing then treats the length as unknown and asks first. Never open a
+            pasted link.
+          - Results whose object is gone from storage (older than 30 days) throw `InputError`.
+          - **Branch on the paid probe's finding (T7's result, given to you above).** If it
+            reports that MuAPI could not fetch Discord CDN links, send Discord attachments
+            through `MuapiClient.uploadFile` instead: download from the Discord host with the
+            host allowlist to a temp file, upload, use the returned URL (it lasts an hour;
+            images up to 10 MB and videos up to 50 MB, else `InputError` naming the limit). If
+            it reports the same for `storage.lilnas.io`, do the same for our own objects,
+            reading them through the MinIO client. If both kinds of link were accepted, do not
+            add the upload path at all. If T7 was skipped or inconclusive, build the upload
+            path behind one constant that is off, and say so in your notes.
+
+          Service: in `apps/tdr-bot/src/generation/service/generation.service.ts`, `request`
+          calls `resolver.ready(draft.inputs)` after the guard's precheck and before placing
+          media, and turns an `InputError` into `{ kind: 'error', message }`. Register the
+          resolver in `apps/tdr-bot/src/generation/generation.module.ts`; if that would pull
+          Discord or MinIO into the core module in a way DI cannot resolve, say how you solved
+          it. Keep the DI test passing.
+
+          Tests, with fakes: each group and its numbering; a reply to a delivery message offers
+          the job's outputs; links by kind; history media capped and newest first; re-reading a
+          reply attachment and a history attachment; the missing-message error; durations on a
+          Discord host and on our storage, and none for other hosts (assert no request was
+          made); an expired result; the branch you built for T7's finding; the service calling
+          `ready` and surfacing an `InputError`.
+
+          Provides: `GenerationInputResolver` (`available`, `ready`), `InputError`; a
+          `GenerationService.request` that readies inputs.
+          Proven by: the tests in `apps/tdr-bot/src/generation/inputs/__tests__/` and the updated
+          service and DI tests.
+      - id: T27
+        title: 'Generation skill: edit and animate from inputs, with the capability check'
+        after:
+          - T21
+          - T26
+        files:
+          - apps/tdr-bot/src/llm/skills/generation/
+        status: todo
+        body: |-
+          Extend the `generation` skill in `apps/tdr-bot/src/llm/skills/generation/` from text
+          only to every task type: image edit, image to video and video edit, from attached
+          files, reply attachments, pasted links, earlier messages and earlier results, with
+          reference images. Remove the "editing and attachments are not available yet" refusal.
+
+          What exists: the plan step (`PlanSchema`, `generation.plan`), model resolution, the
+          fill step (`generation.fill`), the replies, and the `confirm` and `pick_model`
+          follow-ups. New collaborators:
+          - `GenerationInputResolver.available({ text, media, replyTo, history, channelId, userId })`
+            (`apps/tdr-bot/src/generation/inputs/generation-input-resolver.service.ts`) returns
+            `GenerationInput[]` with refs `A1…` (attachments), `R1…` (on the replied-to
+            message), `L1…` (links; `kind` may be `page`), `H1…` (the user's earlier
+            attachments), `P1…` (earlier results)
+          - `mediaCapacity`, `mediaCapacityFromList`, `findAlternatives`
+            (`apps/tdr-bot/src/generation/request/request-builder.ts`)
+          - `GenerationService.request(draft)` readies and places the inputs and returns
+            `incapable` (`reasons`, `alternatives`) when the model cannot take them
+
+          **Plan.** Add to `PlanSchema` (required, nullable or empty):
+          `inputs: { ref: string; use: 'source' | 'reference' }[]`. The plan prompt lists the
+          available inputs, one per line, built in code ("A1 image cat.png (attached)", "L1
+          video link example.com/…", "P1 image made 3 minutes ago with z-image-turbo: 'a fox in
+          snow'"), and explains: `source` is the thing being edited or animated, `reference` is
+          a picture to borrow a person, object or style from; "this", "it" and "that one" with
+          nothing attached mean the most recent result or the replied-to message. Refs the
+          model returns that are not in the list are dropped.
+
+          **Task type** is settled in code from the chosen inputs, overriding the plan when they
+          disagree: a source video is `video-to-video`; a source image with a video asked for is
+          `image-to-video`; a source image otherwise is `image-to-image`; reference images with
+          no source follow what was asked for (image: `image-to-image`; video:
+          `image-to-video`); no inputs: `text-to-image` or `text-to-video`.
+
+          **Capability check, before any LLM fill call.** With a model named: compare what was
+          chosen with `mediaCapacityFromList(model)`. If it cannot take them, say exactly what
+          does not fit ("happywan-prime-video-edit takes a video but no reference images") and
+          offer up to three alternatives from `findAlternatives`, as a numbered list with
+          prices, with the `pick_model` follow-up carrying the chosen inputs; picking one
+          continues the request. With no model named: use the task type's default; if it cannot
+          take the inputs, use the cheapest model that can and say which. The service repeats
+          the check against the full schema and may still answer `incapable`: handle it the
+          same way.
+
+          **Fill.** The fill prompt now also says which media the request carries and in what
+          order, without URLs ("source video: 1; reference images: 2, in this order: @image1 is
+          A1 cat.png, @image2 is L2"), so the prompt can refer to them the way the model's field
+          descriptions and examples show (for example "Video1" for the source video on
+          HappyWan, `@image1` on Happy Horse). The model still never writes a URL: the service
+          places them.
+
+          **Pages.** An input of `kind: 'page'` chosen as the source is passed through as it is
+          (the service handles it); reply to a `preparing` result with "fetching the video from
+          that link first, i'll come back with the price" and to the service's "not supported
+          yet" refusal with its message.
+
+          **Extend the follow-up** so `pick_model` keeps the chosen inputs, and keep everything
+          that worked for text.
+
+          Tests, with `FakeLlmClient` and fakes: the input list in the plan prompt; unknown refs
+          dropped; each task-type rule; the capability refusal for
+          `happywan-prime-video-edit` with a reference image, offering
+          `happy-horse-1.1-video-edit` and `wan2.7-video-edit`, and the pick continuing with the
+          same inputs; the default model replaced when it cannot take the inputs; the fill
+          prompt's media lines and no URL in or out of the LLM; "make it darker" with nothing
+          attached choosing `P1`; a reply to a result choosing `R1`; a page link; the text path
+          unchanged.
+
+          Provides: the `generation` skill handling all five task types with inputs, the
+          capability check with alternatives, and `PlanSchema.inputs`.
+          Proven by: the tests in `apps/tdr-bot/src/llm/skills/generation/__tests__/`.
+      - id: T28
+        title: 'Video page links: fetch through the download service, then price and run'
+        after:
+          - T16
+          - T27
+        files:
+          - apps/tdr-bot/src/generation/prepare/
+          - apps/tdr-bot/src/generation/service/
+          - apps/tdr-bot/src/generation/poller/
+          - apps/tdr-bot/src/generation/generation-worker.module.ts
+          - apps/tdr-bot/src/generation/__tests__/generation.modules.test.ts
+        status: todo
+        body: |-
+          A link to a video page (Instagram, TikTok, YouTube and others) is not a file MuAPI can
+          read. Fetch it through the existing download service, which stores the video in the
+          public `videos` bucket, and pass that link to MuAPI. The download can take a minute or
+          two, far longer than a chat turn may hold the channel, so it happens in the
+          background: the job waits in status `preparing`, and the price is only known
+          afterwards.
+
+          Read T16's result above first. If it reports that Instagram links fail, keep the flow
+          as described (other sites work) and make the failure message for an Instagram link
+          say so in plain words and suggest attaching the video; if it reports that the service
+          itself was failing, build the flow anyway and note it under `defects:`.
+
+          It consumes:
+          - `DownloadClient` (`packages/utils/src/download/client.ts`): `createJob({ url })`,
+            `waitForJob(id, { signal })`, `getJob(id)`, `cancelJob(id)`; made per user by
+            `DownloadClientFactory.forDiscord(identity)`
+            (`apps/tdr-bot/src/media-operations/request-handling/download-client.factory.ts`).
+            A finished job has `media.downloadUrls` (`https://storage.lilnas.io/videos/<key>`);
+            the file is H.264 MP4 and is deleted after one day.
+          - `GenerationService`, `GenerationDraft`, `RequestResult`
+            (`apps/tdr-bot/src/generation/service/generation.service.ts`): today `request`
+            refuses an input of `kind: 'page'` with "not supported yet"
+          - `GenerationInputResolver.ready(inputs)` for the video's length once it is on our
+            storage
+          - `GenerationDeliveryService.notify(job, text, followUp?)`
+            (`apps/tdr-bot/src/generation/delivery/generation-delivery.service.ts`)
+          - `GenerationJobsRepository`, `GenerationPollerService`
+
+          **Service.** Split `request` so that everything after the guard's precheck (ready the
+          inputs, place media, build the body, price, decide, insert or submit) is one method
+          that both callers use: `request` during a turn, and a new
+          `continuePrepared(jobId): Promise<RequestResult>` after a download. When the draft has
+          a `page` input, `request` runs the precheck, inserts the row as `preparing`, and
+          returns `{ kind: 'preparing' }`. Until the job is priced, keep the draft's `values` in
+          the row's `body` column as `{ draft: { values } }`; `inputs`, `taskType`, `model` and
+          `promptSummary` already have columns. Do not change the schema.
+          `continuePrepared` fills in the downloaded URL, then runs the shared method and
+          updates the same row instead of inserting a new one.
+
+          **Prepare worker**, `apps/tdr-bot/src/generation/prepare/generation-prepare.service.ts`,
+          registered in `apps/tdr-bot/src/generation/generation-worker.module.ts`:
+          - picks up `preparing` rows (from the poller's tick, or its own interval), creates the
+            download job with the requesting user's Discord identity, stores `downloadJobId` on
+            the input, and waits for it with a 5-minute limit
+          - on success takes the first `downloadUrls` entry (a post with several videos uses the
+            first and says so), then calls `continuePrepared`:
+            - `submitted`: tell the user it has started, with the price
+            - `needs_confirmation`: post the price and the yes/no question with `notify`, and a
+              follow-up `{ skill: 'generation', data: { stage: 'confirm', jobId } }`, so the
+              person's "yes" comes back to the skill
+            - `refused`, `incapable`, `invalid`, `error`: mark the row `failed` with the reason
+              and tell the user
+          - on a failed, cancelled or timed-out download: mark the row `failed`, cancel the
+            download job quietly, and tell the user with the download error cut to 500
+            characters and "try attaching the video instead"
+          - after a restart, rows still `preparing` are resumed: with a `downloadJobId`, wait on
+            that job again; without one, start over
+          - a `preparing` row counts toward the concurrency caps (it already does through
+            `ACTIVE_STATUSES`); `cancel` on it also cancels the download
+
+          Tests, with fakes: `request` with a page link returns `preparing` and writes the row;
+          a refused precheck starts no download; each outcome of `continuePrepared` and the
+          message it produces; the follow-up on a needed confirmation; download failure,
+          timeout and cancellation; resume with and without a `downloadJobId`; the length read
+          from our storage reaching the price; the same row updated, never a second one; the DI
+          test still passing.
+
+          Provides: jobs from video page links (`preparing`, then priced and run),
+          `GenerationService.continuePrepared`, `GenerationPrepareService`.
+          Proven by: the tests in `apps/tdr-bot/src/generation/prepare/__tests__/` and the updated
+          service tests.
+      - id: T29
+        title: 'Chained requests: several steps from one message'
+        after:
+          - T7
+          - T28
+        files:
+          - apps/tdr-bot/src/llm/skills/generation/
+          - apps/tdr-bot/src/generation/service/
+          - apps/tdr-bot/src/generation/poller/
+          - apps/tdr-bot/src/generation/delivery/
+        status: todo
+        body: |-
+          One message can ask for more than one step: "generate an image of a knight, then
+          animate it", or "make this photo a cartoon and then turn it into a 5 second video".
+          Run such a request as a chain: each step is its own MuAPI job, a later step takes an
+          earlier step's output as input, the person is asked once for the whole chain's price,
+          and the steps run one after another in the background. At most 3 steps.
+
+          What exists:
+          - the skill (`apps/tdr-bot/src/llm/skills/generation/`): `PlanSchema` with `intent`,
+            `taskType`, `modelQuery`, `prompt`, `options`, `inputs` (`{ ref, use }[]`); model
+            resolution; the capability check; the fill step; the `confirm` and `pick_model`
+            follow-ups
+          - `GenerationService` (`apps/tdr-bot/src/generation/service/generation.service.ts`):
+            `request(draft)`, `confirm`, `cancel`, `continuePrepared`; a job row per request
+          - `generation_jobs` has `chainId`, `stepIndex`, the status `waiting` and an input
+            source `step` (`GenerationInput` with `source: 'step'`, `jobId`, `outputIndex`, no
+            `url` until the earlier step is done)
+          - the poller hands finished jobs to `GenerationDeliveryService.deliver`
+            (`apps/tdr-bot/src/generation/delivery/generation-delivery.service.ts`), which copies
+            outputs to our bucket and posts them
+          - the guard's `decide({ userId, costUsd, … })` accepts a summed cost
+
+          **Plan.** Add `steps` to `PlanSchema`: an array, empty for a single-step request, of
+          `{ taskType, modelQuery, prompt, options, inputs }`, where a step's `inputs` may use
+          `S1`, `S2` (the output of that earlier step). Explain in the prompt that most requests
+          are one step, and that a chain is only for a request that names two results in order.
+          Fetching a video from a link is not a step: it is an input.
+
+          **Build.** Resolve the model and run the capability check and fill step for every step
+          before anything is submitted, using the kind each earlier step produces
+          (`OUTPUT_KIND[taskType]`) for `S` inputs. Any step that cannot be built stops the
+          whole request with that step's message.
+
+          **Service.** Add `requestChain(drafts: GenerationDraft[]): Promise<RequestResult>`:
+          price every step (a step whose source is an earlier step's video uses the earlier
+          step's requested duration, or the unknown-length rule), sum them, and decide once on
+          the sum. Insert all rows with one `chainId`: step 0 as `submitted` (or
+          `awaiting_confirmation` for the whole chain), later steps as `waiting`. `confirm` and
+          `cancel` on any row of a chain apply to the chain. When a step completes, submit the
+          next one with its `S` input filled from the finished step's public URL on our storage
+          (**if T7's result above says MuAPI cannot fetch `storage.lilnas.io` links, use the
+          finished step's MuAPI output URL instead, which MuAPI can always read**). A step that
+          fails marks the remaining steps `cancelled` and tells the user which step failed and
+          that later steps were not run or charged.
+
+          **Delivery.** Intermediate steps are posted as they finish, without a mention, marked
+          "step 1 of 2"; the last step is delivered as usual. The thread note is written for
+          every step, so each result can be referred to later.
+
+          **Replies.** The first reply names every step, its model and price, and the total. The
+          confirmation question gives the total.
+
+          Tests: a two-step plan built end to end with fakes; a third step; a fourth refused; a
+          step that cannot be built stops everything before any spend; one decision on the sum
+          (over the threshold as a sum while each step is under it); the cap counted on the sum;
+          rows and statuses; the next step submitted on completion with the right input URL for
+          both branches of T7's finding; failure cancelling the rest; cancel and confirm on a
+          chain; delivery wording for intermediate and last steps; single-step requests
+          unchanged (`steps: []`).
+
+          Provides: chained requests (`PlanSchema.steps`, `GenerationService.requestChain`, the
+          hand-off between steps, chain-aware delivery).
+          Proven by: the chain tests in `apps/tdr-bot/src/generation/service/__tests__/`,
+          `apps/tdr-bot/src/generation/poller/__tests__/`,
+          `apps/tdr-bot/src/generation/delivery/__tests__/` and
+          `apps/tdr-bot/src/llm/skills/generation/__tests__/`.
+      - id: T30
+        title: 'Admin API: settings, spend, job history, cancel'
+        after:
+          - T10
+          - T17
+          - T22
+        files:
+          - apps/tdr-bot/src/api/generation.controller.ts
+          - apps/tdr-bot/src/api/generation.schema.ts
+          - apps/tdr-bot/src/api/generation-views.ts
+          - apps/tdr-bot/src/api/api.types.ts
+          - apps/tdr-bot/src/api/__tests__/generation.controller.test.ts
+          - apps/tdr-bot/src/api/__tests__/generation-views.test.ts
+        status: todo
+        body: |-
+          Add the routes the generation admin page needs to
+          `apps/tdr-bot/src/api/generation.controller.ts` (it has `GET /generation/health`
+          today), following `apps/tdr-bot/src/api/reminders.controller.ts` for validation
+          (`ZodValidationPipe`, schemas in a `*.schema.ts`), error mapping and view functions.
+          The whole site is behind lilnas-auth; these routes add no auth of their own, like the
+          others.
+
+          It consumes `GenerationSettingsService` (`get`, `update`, `ownerUserIds`,
+          `updatedAt`; `GenerationSettingsError` with `issues`), `MuapiCatalogService` (`list`,
+          `get`), `MuapiClient.getBalance()`, `GenerationJobsRepository` (`list`,
+          `spentSinceByUser`, `countActive`, `listChain`, `findById`),
+          `GenerationService.cancel(jobId, userId)`, and the discord.js `Client` for names (see
+          `resolver()` in the reminders controller).
+
+          ```ts
+          // api.types.ts
+          export interface GenerationSettingsResponse extends GenerationSettings { ownerUserIds: string[]; updatedAt: string }
+          export interface GenerationModelOption { name: string; family: string; costUsd: number; dynamicPricing: boolean }
+          export interface GenerationSummary {
+            sandbox: boolean
+            balanceUsd: number | null          // null when MuAPI did not answer
+            activeJobs: number
+            spend: { userId: string; userName: string; spentUsd: number; capUsd: number }[]   // last 24 hours
+          }
+          export interface GenerationJobView {
+            id: string; status: JobStatus; taskType: TaskType; model: string
+            userId: string; userName: string; channelId: string; channelName: string | null
+            promptSummary: string; estimatedCostUsd: number | null; costNote: string | null
+            inputs: { ref: string; kind: string; source: string; use: string | null; name: string | null }[]
+            body: Record<string, unknown> | null
+            outputs: { publicUrl: string; kind: string; sizeBytes: number }[]
+            error: string | null
+            chainId: string | null; stepIndex: number
+            createdAt: string; submittedAt: string | null; completedAt: string | null
+            cancellable: boolean
+          }
+          ```
+          Routes:
+          - `GET /generation/settings`, `PUT /generation/settings` (a patch; a default model
+            must exist in the catalog and belong to that task type, else 400 with `issues` in
+            the shape the settings page already reads from `PUT /settings`)
+          - `GET /generation/models?taskType=…`: `GenerationModelOption[]`, cheapest first; 400
+            for an unknown task type
+          - `GET /generation/summary`
+          - `GET /generation/jobs?status=&userId=&limit=&cursor=`: `{ jobs, nextCursor }`,
+            newest first, `limit` 1 to 100 (default 30), `cursor` an ISO time
+          - `GET /generation/jobs/:id`: the job, plus `chain: GenerationJobView[]` when it has a
+            `chainId`; 404 when unknown
+          - `POST /generation/jobs/:id/cancel`: cancels on behalf of the job's own user; 409
+            when the job is not cancellable
+
+          A job is `cancellable` in `awaiting_confirmation`, `preparing`, `waiting` or
+          `submitted`. Views never include a key; request bodies contain links and prompts only.
+
+          Tests: each route's happy path and validation failures; settings issues mapped to 400;
+          an unknown default model; the summary with MuAPI down; paging and filters; chain
+          detail; cancel on each status; view mapping (names resolved, missing channel,
+          numbers not strings).
+
+          Provides: the routes above and the types `GenerationSettingsResponse`,
+          `GenerationModelOption`, `GenerationSummary`, `GenerationJobView` in
+          `apps/tdr-bot/src/api/api.types.ts`.
+          Proven by: `apps/tdr-bot/src/api/__tests__/generation.controller.test.ts` and
+          `apps/tdr-bot/src/api/__tests__/generation-views.test.ts`.
+      - id: T31
+        title: The generation admin page
+        after:
+          - H2
+          - T30
+        files:
+          - apps/tdr-bot/src/app/generation/
+          - apps/tdr-bot/src/queries/useGeneration.ts
+          - apps/tdr-bot/src/api/api.client.ts
+          - apps/tdr-bot/src/components/AppShell.tsx
+          - apps/tdr-bot/src/components/__tests__/AppShell.spec.tsx
+        status: todo
+        body: |-
+          Build the admin page at `/generation` in tdr-bot's Next.js UI from the approved mockup
+          `docs/features/tdr-bot/designs/generation.html` (sources in
+          `docs/features/tdr-bot/designs/src/pages/generation.pug` and
+          `docs/features/tdr-bot/designs/src/data/generation.mjs`). Read H2's verdict above
+          first: its comments override the mockup where they differ. Follow
+          `apps/tdr-bot/src/app/settings/page.tsx` and `apps/tdr-bot/src/app/reminders/` for
+          structure, `@lilnas/ui` components only (raw palette classes are lint errors; see
+          `DESIGN.md`), `cns()` for class names.
+
+          Data, through `apps/tdr-bot/src/api/api.client.ts` and hooks in
+          `apps/tdr-bot/src/queries/useGeneration.ts` (the style of
+          `apps/tdr-bot/src/queries/useSettings.ts`), from these routes (types in
+          `apps/tdr-bot/src/api/api.types.ts`):
+          - `GET /generation/settings`, `PUT /generation/settings`:
+            `GenerationSettingsResponse` (`enabled`, `allowedUserIds`, `ownerUserIds`,
+            `autoRunMaxUsd`, `dailyCapUsd`, `maxConcurrentPerUser`, `maxConcurrentTotal`,
+            `defaultModels`, `updatedAt`); a 400 carries `issues: { path, message }[]`
+          - `GET /generation/models?taskType=`: `GenerationModelOption[]`
+          - `GET /generation/summary`: `GenerationSummary` (`sandbox`, `balanceUsd`,
+            `activeJobs`, `spend[]`)
+          - `GET /generation/jobs?status=&userId=&limit=&cursor=`: `{ jobs, nextCursor }` of
+            `GenerationJobView`; `GET /generation/jobs/:id` adds `chain`
+          - `POST /generation/jobs/:id/cancel`
+          - guild members for the picker: the existing `useMembers` hook
+            (`apps/tdr-bot/src/queries/useMembers.ts`)
+
+          The page has the mockup's sections: status (on/off switch, balance, jobs in flight,
+          the sandbox note), access (owners read-only, added people, member picker), limits,
+          default models (one picker per task type; a saved default missing from the options is
+          shown with a warning), spend per person against the cap, and the job history with
+          filters, "load more", an expandable row and a Cancel action with a confirm dialog.
+          Save behaves like the Settings page: disabled until something changed, shows field
+          errors from `issues`, toasts on success. The job list refreshes every 5 seconds while
+          any job is in flight. Money is shown with `formatUsd`
+          (`apps/tdr-bot/src/generation/money.ts`).
+
+          Add "Generation" to `NAV_LINKS` in `apps/tdr-bot/src/components/AppShell.tsx`, after
+          Reminders, and update its spec.
+
+          Keep logic that can be tested without a DOM (status labels and tones, row
+          formatting, the dirty check, patch building) in a `.ts` module under
+          `apps/tdr-bot/src/app/generation/` with `*.test.ts` tests, and cover the page with a
+          `page.spec.tsx` in `apps/tdr-bot/src/app/generation/__tests__/` in the style of
+          `apps/tdr-bot/src/app/settings/__tests__/page.spec.tsx`: loading, loaded, save with a
+          field error, add and remove a person, a missing default model, each job status, the
+          empty and failed list states, expand a row, cancel a job.
+
+          Provides: the `/generation` admin page and its nav link.
+          Proven by: the tests in `apps/tdr-bot/src/app/generation/__tests__/` and the updated
+          `apps/tdr-bot/src/components/__tests__/AppShell.spec.tsx`.
+      - id: T32
+        title: 'Live check: inputs, video, a chain and the admin page on the dev stack'
+        after:
+          - T23
+          - T29
+          - T31
+        files:
+          - apps/tdr-bot/src/generation/__tests__/generation.live.test.ts
+          - apps/tdr-bot/deploy.dev.yml
+        status: todo
+        body: |-
+          Check the second half of the generation feature against real MuAPI (sandbox key: mock
+          outputs, no charge), Postgres, storage and the running admin UI, in tdr-bot's dev
+          container. Fix nothing in other tasks' code: report defects.
+          `apps/tdr-bot/deploy.dev.yml` is in `files` only as a lock on the dev stack; do not
+          edit it.
+
+          Start the dev stack from your worktree and wait for it to be healthy:
+          ```bash
+          cp /home/jeremy/lilnas/apps/tdr-bot/.env.dev apps/tdr-bot/.env.dev
+          pnpm lilnas secrets decrypt --keys /home/jeremy/lilnas/.env.keys
+          docker compose -p lilnas-dev -f apps/tdr-bot/deploy.dev.yml up -d
+          ```
+          In your copy of `.env.dev`, delete the `DOWNLOAD_API_URL` and `DOWNLOAD_URL` lines if
+          present, so page links use the production download service (the dev one is usually
+          stopped).
+
+          **Extend** `apps/tdr-bot/src/generation/__tests__/generation.live.test.ts` (skipped
+          unless `MUAPI_LIVE=1`; it already builds the real client, catalog, repository,
+          settings, guard, service, delivery and poller with a fake Discord channel and thread
+          writer) with:
+          - image edit: put a small PNG in the `generations` bucket, request an
+            `image-to-image` job with its public link as the source, and see it delivered
+          - video edit with a length: put a 4 second MP4 in the bucket (build one with `ffmpeg`
+            on the host and copy it into the worktree's temp area, or generate the bytes in the
+            test), request a `video-to-video` job on `happywan-prime-video-edit`, and assert the
+            estimate is about 4 seconds' worth (not the 5-second default) and that it stopped
+            for confirmation
+          - a model that cannot take the inputs returns `incapable` with alternatives
+          - a two-step chain (text to image, then image to video) runs to the end, with the
+            second step's input coming from the first
+          - a video page link, using a short public YouTube video: `preparing`, then priced
+          Delete the objects, rows and download jobs the test made. Run it inside the container:
+          `docker exec lilnas-tdr-dev sh -c "cd /source/apps/tdr-bot && MUAPI_LIVE=1 NODE_OPTIONS='--experimental-vm-modules --no-warnings=ExperimentalWarning' pnpm exec jest --testMatch '**/generation.live.test.ts' --runInBand"`.
+
+          **Admin page**, on the loopback port, which skips the login:
+          `http://127.0.0.1:8091/generation`. With `playwright-cli` (if no browser is available,
+          use `curl` against `http://127.0.0.1:8091/api/generation/…` and say so): the page
+          loads with real data; change a limit, save, reload and see it kept; add and remove a
+          guild member; the jobs from the live test are listed with the right statuses; open a
+          row; cancel a job waiting for confirmation. Take screenshots at 1280 and 390 wide and
+          compare them with `docs/features/tdr-bot/designs/generation.html`; list visible
+          differences. Put the settings back as you found them.
+
+          **Clean up:** stop `tdr-dev`
+          (`docker compose -p lilnas-dev -f apps/tdr-bot/deploy.dev.yml stop tdr-dev`), remove
+          `apps/tdr-bot/.env.dev`, every `*.decrypted` file and the screenshots from your
+          worktree.
+
+          Report each check with what you observed, the `Tests:` line, the screenshot findings,
+          and every failure under `defects:`.
+
+          Provides: the extended live test and a report of whether inputs, video pricing,
+          chains, page links and the admin page work against the real services.
+          Proven by: the live test's `Tests:` line and the page checks.
+  - key: '5'
+    name: 'Ship 2: inputs, video, chains and the admin page'
+    tasks:
+      - id: T33
+        title: Run the full suite once and start the dev bot on the reviewed branch
+        after:
+          - T32
+        files:
+          - apps/tdr-bot/deploy.dev.yml
+        status: todo
+        body: |-
+          The last build phase has been reviewed. Before a person tries it and decides on the
+          second push to `main`, run the whole tdr-bot test suite once and put the dev Discord
+          bot on this branch. Commit nothing; `apps/tdr-bot/deploy.dev.yml` is in `files` only as
+          a lock on the dev stack.
+
+          1. **Full suite, once, alone** (this host is the production server):
+             `pnpm --filter @lilnas/utils build && pnpm --filter @lilnas/ui build && pnpm --filter @lilnas/media build && NODE_OPTIONS='--experimental-vm-modules --no-warnings=ExperimentalWarning' pnpm --filter @lilnas/tdr-bot exec jest --maxWorkers=2`.
+             Report the `Tests:` line. For each failing suite, say whether this branch changed
+             the test file or the code it covers
+             (`git diff --stat origin/main..HEAD -- <paths>`); report a failure in code the
+             branch did not touch as already present, and every other one under `defects:`.
+          2. **Trial checkout** at `/home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi` (a
+             detached git worktree an earlier task may have created):
+             ```bash
+             TRIAL=/home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi
+             mkdir -p "$(dirname "$TRIAL")"
+             # if it does not exist: git worktree add --detach "$TRIAL" HEAD
+             # if it exists:         git -C "$TRIAL" checkout --detach "$(git rev-parse HEAD)"
+             pnpm lilnas secrets decrypt --keys /home/jeremy/lilnas/.env.keys
+             cp apps/tdr-bot/.env.prod.decrypted "$TRIAL/apps/tdr-bot/.env.prod.decrypted"
+             cp /home/jeremy/lilnas/apps/tdr-bot/.env.dev "$TRIAL/apps/tdr-bot/.env.dev"
+             docker compose -p lilnas-dev -f "$TRIAL/apps/tdr-bot/deploy.dev.yml" up -d
+             ```
+             In the trial copy of `.env.dev`, delete the `DOWNLOAD_API_URL` and `DOWNLOAD_URL`
+             lines if present, so page links use the production download service. Remove the
+             `*.decrypted` files from your own worktree.
+          3. **Wait and check.** `lilnas-tdr-dev` healthy;
+             `curl -s http://127.0.0.1:8091/api/generation/health` shows `configured: true`,
+             `sandbox: true`, `pollerRunning: true`; `http://127.0.0.1:8091/generation` answers
+             200; the dev bot logged in to Discord.
+
+          Leave the stack running. Report the commit the trial checkout is on, the health
+          output and the restart command.
+
+          Provides: the dev Discord bot and admin UI running this branch from
+          `/home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi`, and the full-suite result.
+          Proven by: the `Tests:` line and the health output.
+      - id: H4
+        title: 'Try inputs, video and chains on the dev bot, then go/no-go for push 2'
+        after:
+          - T33
+        files: []
+        status: todo
+        body: |-
+          The dev bot is running this branch with a sandbox key: results are MuAPI's mock
+          outputs and nothing is charged, but prices, limits, downloads and delivery are real.
+          If it was stopped for being idle, start it with
+          `docker compose -p lilnas-dev -f /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi/apps/tdr-bot/deploy.dev.yml up -d`.
+          The admin page is at https://tdr.dev.lilnas.io/generation.
+
+          Try, in the dev guild:
+          - attach an image: "make this look like a watercolour"; then "now make it darker"
+          - attach an image: "animate this"
+          - attach a short video: "make it snowy" (the price should match the clip's length and
+            it should ask first when it is $0.25 or more)
+          - paste an image link as a reference; reply to someone's image with "edit this to …"
+          - your example: "replace the person in <Instagram link> with the person I pasted using
+            happy wan prime video edit", with a photo attached. It should say that model takes
+            no reference image and offer ones that do; pick one
+          - a video page link on its own: "make <link> black and white"
+          - a chain: "generate an image of a knight, then animate it"
+          - on the admin page: change a limit, add and remove a person, find these jobs, cancel
+            one that is waiting for a yes
+
+          Approving lets the next task push this branch to `main`, which deploys tdr-bot again:
+          - production gets image edit, image to video, video edit, reference images, inputs
+            from attachments, links, replies and earlier results, video page links through the
+            download service, chains, and the admin page at `tdr.lilnas.io/generation`
+          - per-second video models can cost dollars per job; every such job asks first, and
+            the $10 per person per 24 hours cap applies
+          - no database change in this push; the bot is away for about a minute
+
+          Before approving, read T32's and T33's results and the phase 4 review, and do not push
+          anything else to `main` until the push task has finished.
+
+          To switch generation off without a deploy, use the switch on the admin page. Full
+          rollback, by you: revert the pushed commits on `main` and push.
+
+          Request changes to hold the push.
+      - id: T34
+        title: Push 2 to main, watch the deploy, verify production, remove the trial checkout
+        after:
+          - H4
+        files:
+          - apps/tdr-bot/deploy.dev.yml
+        status: todo
+        body: |-
+          A human approved this push. Push the branch to `main`, watch CI deploy tdr-bot, verify
+          production, and remove what the trials left behind. Commit nothing;
+          `apps/tdr-bot/deploy.dev.yml` is in `files` only as a lock on the dev stack. Agents
+          have no sudo and never roll back: if something is wrong, report it.
+
+          Before pushing, all of these must hold. If one does not, stop and report it without
+          pushing:
+          - `git fetch origin main`, then `git merge-base --is-ancestor origin/main HEAD`
+            succeeds (never rebase, merge or force)
+          - `git diff --stat origin/main..HEAD` touches only `apps/tdr-bot/**` and `docs/**`
+          - `HEAD` has the work: `apps/tdr-bot/src/generation/inputs/`,
+            `apps/tdr-bot/src/generation/prepare/` and `apps/tdr-bot/src/app/generation/page.tsx`
+            exist
+          - `git diff --stat origin/main..HEAD -- apps/tdr-bot/drizzle apps/tdr-bot/src/db` is
+            empty (this push carries no migration; if it does, report it and what it changes
+            before going on)
+          - `pnpm lilnas ci detect --base origin/main --head HEAD --json` plans the `tdr-bot`
+            image and no other image
+          - record `git rev-parse origin/main` as the rollback sha
+
+          Stop the dev bot and remove the trial checkout:
+          `docker compose -p lilnas-dev -f /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi/apps/tdr-bot/deploy.dev.yml stop tdr-dev`,
+          then `git worktree remove --force /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi`
+          and `git worktree prune`.
+
+          Push with `git push origin HEAD:main`. Find the run with
+          `gh run list --workflow ci.yml --branch main --event push --limit 5 --json databaseId,headSha,status,url`
+          (match `headSha`) and follow it with `gh run watch <id> --exit-status`. If the run is
+          red or the image was held back, report the failing job's log and stop.
+
+          After the deploy, check production, read-only:
+          - `docker compose -p lilnas ps tdr-bot` shows it up;
+            `docker logs lilnas-tdr-bot-1 --since 15m` shows the bot logged in, the skill list
+            including `generation`, jobs in flight picked up again if there were any, and no
+            error
+          - `docker exec lilnas-tdr-bot-1 node -e "fetch('http://localhost:8081/generation/health').then(r=>r.text()).then(console.log)"`
+            shows `configured: true`, `sandbox: false`, `pollerRunning: true`
+          - the admin routes answer from inside the container: `/generation/settings` returns
+            the settings with the owner ID list non-empty, `/generation/summary` returns a
+            balance, `/generation/jobs?limit=5` returns a list
+          - `https://tdr.lilnas.io/generation` redirects to the login page (the site is still
+            gated)
+
+          Report the pushed sha, the rollback sha, the CI run URL, each check with what you
+          observed, and the rollback steps for the owner: revert the pushed commits on `main`
+          and push, or
+          `cd /opt/lilnas && sudo -u deploy env LILNAS_TAG=<rollback sha> docker compose up -d tdr-bot`.
+          Also list, from this run's results, anything that was skipped, left partial or noted
+          as a follow-up. Put any failed check under `defects:`.
+
+          Provides: production running the whole feature; the pushed and rollback shas; the
+          trial checkout removed.
+          Proven by: the CI run and the production checks above.

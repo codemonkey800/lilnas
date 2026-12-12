@@ -1,0 +1,321 @@
+---
+nexus-plan: 2
+title: 'tdr-bot: image and video generation and editing through MuAPI'
+branch: feat/tdr-bot-muapi-generation
+base: main
+setup:
+  - pnpm install --frozen-lockfile
+checks:
+  - pnpm --filter @lilnas/utils build && pnpm --filter @lilnas/ui build && pnpm --filter @lilnas/media build && pnpm --filter @lilnas/tdr-bot lint && pnpm --filter @lilnas/tdr-bot type-check
+  - pnpm --filter @lilnas/utils build && pnpm --filter @lilnas/ui build && pnpm --filter @lilnas/media build && NODE_OPTIONS='--experimental-vm-modules --no-warnings=ExperimentalWarning' pnpm --filter @lilnas/tdr-bot exec jest --maxWorkers=2 src/generation src/llm src/messages src/api src/app src/components src/commands/__tests__
+  - pnpm lilnas secrets verify
+  - pnpm mockups:lint
+parallel: 3
+model: frontier
+review: per-phase
+review-model: strong
+commit-style: 'conventional, scope required, e.g. feat(tdr-bot): …, test(tdr-bot): …, docs(tdr-bot): …'
+---
+
+# tdr-bot: image and video generation and editing through MuAPI
+
+## Goal
+tdr-bot can chat, do math, manage the media library and set reminders, but it cannot make or
+edit an image or a video, and it drops every attachment before the LLM sees the message. This
+plan adds a `generation` skill that calls the MuAPI cloud API (muapi.ai) directly, so a person
+in Discord can write "generate an image of a fox in snow", "animate this" with a picture
+attached, or "replace the person in <Instagram link> with the person I pasted using happy wan
+prime video edit", and get the result posted back in the channel.
+
+MuAPI is paid and some models bill per second of video (a 30 s clip at 720p on
+`happywan-prime-video-edit` costs $4.50), so the spending guard ships in the same push as the
+first paid path: an allowlist of Discord users, a cost estimate before every job, a yes/no
+question above $0.25, a $10 per-user cap per 24 hours and limits on jobs in flight.
+
+How it works after the change:
+
+```mermaid
+flowchart TD
+  msg["Discord message<br/>text, attachments, links, reply"] --> skill["generation skill<br/>plan, resolve model, read its schema, fill inputs"]
+  skill --> guard{"spending guard<br/>allowlist, estimate, caps"}
+  guard -->|"refused"| refuse["reply with the reason"]
+  guard -->|"0.25 USD or more"| ask["reply with the estimate<br/>wait for a yes"]
+  ask -->|"yes"| send
+  guard -->|"under 0.25 USD"| send["submit to MuAPI<br/>save a job row, reply at once"]
+  send --> poller["one poller for every job<br/>backs off by job age, survives restarts"]
+  poller --> deliver["copy the result to S3<br/>post it in the channel<br/>write it into the thread history"]
+```
+
+A graph turn holds a per-channel lock and LLM calls time out after 30 to 45 s, so the skill
+never waits for a result. It saves a job, replies, and a background poller delivers later with
+its own channel message. The result is also written into the channel's thread history, which is
+what makes "now make it darker" work.
+
+Observable outcome when done:
+
+- "what image models are available?" and "what muapi video edit models are there?" are answered
+  from the live catalog, with prices, without spending anything.
+- A model named loosely ("happy wan prime video edit") resolves to the catalog model; an
+  ambiguous name gets a "which one?" question.
+- Text to image and text to video; image edit, image to video and video edit from attached
+  files, pasted image or video links, attachments on the replied-to message, links to video
+  pages (through the existing download service) and earlier results.
+- A model that cannot take what was supplied says so and offers the nearest ones that can
+  (`happywan-prime-video-edit` has no reference-image input; `happy-horse-1.1-video-edit` and
+  `wan2.7-video-edit` do).
+- Results arrive as a Discord attachment, or as a public `storage.lilnas.io/generations/…` link
+  when the file is too large. Every result is also kept on S3 for 30 days.
+- A request that needs two steps (generate an image, then animate it) runs as one chain.
+- An admin page at `tdr.lilnas.io/generation` shows the allowlist, limits, default models,
+  spend and job history, and can cancel a job.
+- Nobody outside the allowlist can spend; a job that would cost $0.25 or more never starts
+  without a yes; a restart of the bot loses no job.
+
+Four human checkpoints: the go-ahead for the key, bucket and a paid probe (H1), the admin page
+mockup (H2), and a go/no-go before each of the two pushes to `main` (H3, H4).
+
+## Decisions
+From the design session, unless marked "(planner)".
+
+- **MuAPI directly.** ComfyUI, `gpu-comfy` and the GPU box are out of scope. No node graphs.
+- **MuAPI's own agent loop:** discover, inspect, estimate, run, poll. The model's schema is read
+  every time and the run posts to the `endpoint` field that schema returns.
+- **Polling only, no webhooks.** One poller for all jobs: every 3 s for the first 30 s of a job,
+  every 10 s up to 5 minutes, then every 30 s. A 429 means wait (honour `Retry-After`, else
+  double the interval); a refused poll never fails a job. In-flight jobs resume after a restart.
+- **Background jobs** in a `generation_jobs` table; the skill replies at once and the poller
+  delivers.
+- **Delivery like `/download`:** Discord attachment first, a public link on Discord error 40005.
+  Every result is copied to a new public-read bucket, `generations`, under an unguessable key.
+- **Inputs are passed as links.** Discord attachment links and pasted links go straight to
+  MuAPI. The bot never fetches a URL taken from user text. If MuAPI cannot fetch a link the job
+  fails uncharged and the bot asks for the file as an attachment.
+- **Video page links go through the download service** (`packages/utils/src/download/client.ts`),
+  which stores the file in the public `videos` bucket.
+- **Capability check** from the model's input fields, with alternatives offered.
+- **Spending guard with the first paid path:** allowlist (Jeremy only at first); always
+  estimate; under $0.25 runs, otherwise ask; $10 per user per 24 h; caps on jobs in flight.
+- **No model named:** a cheap default per task type, kept in settings.
+- **Dev and tests use a sandbox key;** the real key lives in tdr-bot's encrypted env file.
+- **Ruled out:** ComfyUI, webhooks, re-hosting inputs on S3, fetching pasted URLs, MuAPI's MCP
+  server (the guard and the S3 copy must sit between the model and the spend).
+- **(planner) Two steps of LLM, the rest in code.** One structured "plan" call reads the
+  message, one "fill" call writes the model's non-media fields. Model resolution, media URLs,
+  validation, pricing and every Discord string are code. Ruled out: a free tool loop, which is
+  harder to test and lets the model touch URLs and spend.
+- **(planner) New model role `generation`,** default `gpt-6.1-sol` (the strongest model in the
+  catalog), editable on the settings page. Reusing `reasoning` would tie it to the router.
+- **(planner) Video length is read by the bot.** Checked on 2026-12-12: `estimate-cost` does not
+  read a video's length from its link (it prices 5 s), but it accepts a `duration` in the
+  estimate body ($4.50 for 30 s at 720p). The bot reads the MP4/MOV header with range requests,
+  only from Discord's CDN hosts and our own storage. A length it cannot read is priced at 60 s
+  and always asks.
+- **(planner) Separate key variables.** Production reads `MUAPI_API_KEY`; everything else reads
+  `MUAPI_SANDBOX_API_KEY`, so a dev bot cannot spend by falling through to production's key.
+- **(planner) Confirmations live on the job row** (30 minutes). The 5-minute follow-up only
+  routes the "yes"; a later "yes, run it" still finds the job.
+- **(planner) Cap window is a rolling 24 hours,** not a calendar day; a job counts at its
+  estimate from submit, and failed, cancelled and expired jobs do not count.
+- **(planner) Defaults:** 2 jobs in flight per user, 4 overall; results kept 30 days; default
+  models `z-image-turbo`, `flux-2-klein-4b-turbo-edit`, `wan2.2-5b-fast-t2v`,
+  `seedance-pro-i2v-fast`, `wan2.7-video-edit` (all in the catalog on 2026-12-12).
+- **(planner) Two pushes,** each after a human go/no-go, pushed by a task agent as in plan 022:
+  text generation with the guard first, then inputs, video, chains and the admin page.
+- **(planner) H1 lets task agents do the key and bucket steps** (copy the key from the GPU box
+  into the encrypted env file, create a sandbox key, create the bucket on production storage).
+  Request changes on H1 to do them by hand instead.
+- **Out of scope:** audio, 3D, lipsync, LoRA and text models in the MuAPI catalog; MuAPI's
+  prebuilt recipes; Prometheus metrics and a Grafana panel for generation; a `generations`
+  bucket on the dev MinIO.
+
+## Context
+- pnpm + Turbo monorepo. This plan's code is in `apps/tdr-bot` (`@lilnas/tdr-bot`): a NestJS 12
+  backend (wired in `apps/tdr-bot/src/app.module.ts`, API on :8081) and a Next.js 16 admin UI
+  (`apps/tdr-bot/src/app/`, :8080) in one package; Postgres through drizzle
+  (`apps/tdr-bot/src/db/schema.ts`, migrations in `apps/tdr-bot/drizzle/`).
+- Commands, from the repo root. This host is the production server: jest always with
+  `--maxWorkers=2`, only your own paths, never the unscoped suite.
+  - `pnpm --filter @lilnas/tdr-bot lint` (`… lint:fix` fixes) and `… type-check`
+  - `NODE_OPTIONS='--experimental-vm-modules --no-warnings=ExperimentalWarning' pnpm --filter @lilnas/tdr-bot exec jest --maxWorkers=2 <paths>`;
+    read the `Tests:` line
+  - once per fresh worktree, because workspace packages export from `dist/`:
+    `pnpm --filter @lilnas/utils build && pnpm --filter @lilnas/ui build && pnpm --filter @lilnas/media build`
+- Tests sit in `__tests__/` beside the source (`*.test.ts`; `*.spec.tsx` for components).
+  Build the class under test by hand with fakes
+  (`apps/tdr-bot/src/llm/skills/math/__tests__/skill.test.ts`), script LLM calls with
+  `FakeLlmClient` (`apps/tdr-bot/src/llm/testing/fake-llm-client.ts`), fake drizzle as
+  `apps/tdr-bot/src/reminders/__tests__/reminder.repository.test.ts` does. Unit tests touch no
+  network, Discord, Postgres or MinIO; `*.live.test.ts` is excluded from the normal run.
+- Style: `src/…` import alias, no semicolons, single quotes, no `any`, pino-style
+  `logger.log({ obj }, 'msg')`, `dedent` for prompts, zod for outside data, `cns()` for class
+  names, UI components from `@lilnas/ui` only.
+- Feature code goes in `apps/tdr-bot/src/generation/`, the skill in
+  `apps/tdr-bot/src/llm/skills/generation/`, shared types in
+  `apps/tdr-bot/src/generation/generation.types.ts`. LLM calls go through `LlmClient`
+  (`apps/tdr-bot/src/llm/client/llm-client.ts`) with role `generation`; structured-output
+  schemas make every property required and `.nullable()`. Follow-ups use
+  `SkillOutput.followUp` (5-minute TTL), never LangGraph `interrupt()`.
+- MuAPI is `https://api.muapi.ai` (guide: `https://muapi.ai/SKILL.md`). Catalog, model schema
+  and `estimate-cost` need no key; submit, result, upload and balance need `x-api-key`.
+- Keys: production reads `MUAPI_API_KEY` from `apps/tdr-bot/.env.prod` (dotenvx-encrypted).
+  Everything else reads `MUAPI_SANDBOX_API_KEY`, kept in
+  `/home/jeremy/lilnas/apps/tdr-bot/.env.dev` (the main checkout, gitignored, not in your
+  worktree). Read a key into a shell variable; never print, log or commit one.
+- **Always:** format and lint what you write; build Discord text and every URL in code, not from
+  model output; keep money as USD numbers; remove temp files and containers you created.
+- **Ask first** (raise `plan-impact`): a new dependency; a change to
+  `apps/tdr-bot/src/db/schema.ts`, `apps/tdr-bot/drizzle/` or a type in `generation.types.ts`
+  outside the task that owns it; a file outside your `files`; CI or deploy config.
+- **Never:** call a paid MuAPI endpoint with the real key unless your task says so; fetch a URL
+  taken from user text (only MuAPI, links MuAPI returns, Discord's CDN hosts and our own storage
+  are fetched); push to `main` or run `docker compose` against the `lilnas` project unless your
+  task says so; delete or weaken a failing test; edit a generated mockup `*.html` by hand; use
+  ComfyUI, webhooks or MuAPI's MCP server.
+
+## Done means
+The behaviour the task describes is implemented and each case the body lists under tests has a
+test in the package's style; the checks pass; no `any` and no new eslint-disable; unit tests
+make no network, Discord, database or MinIO call; no key or secret value appears in the diff or
+in the task's notes; a task that changes `apps/tdr-bot/src/db/schema.ts` commits the migration
+`drizzle-kit generate` wrote, and `pnpm --filter @lilnas/tdr-bot db:generate` afterwards reports
+no schema changes; text sent to Discord and URLs sent to MuAPI are built in code. A task with
+`files: []` commits nothing and reports what it observed, with failures under `defects:`.
+
+## Planner notes
+Research on 2026-12-12, so a cleared context does not lose it.
+
+- **Checks were run in a clean worktree at `main` a82f7012:** lint, type-check and the jest
+  check (60 suites, 698 tests) exit 0; `secrets verify` and `mockups:lint` exit 0;
+  `db:generate` works without a database ("No schema changes").
+- **MuAPI, verified without a key:** `GET /api/v1/models` returns `{ models, total, currency }`,
+  921 models, about 710 KB. A model has `name, description, category, family, cost,
+  dynamic_pricing, endpoint, input_fields, required_fields, is_enabled, is_coming_soon`.
+  `GET /api/v1/models/{name}` adds `input_schema.schemas.input_data.{properties, required}`;
+  properties carry `description`, `examples`, `enum`, `default`, `maxItems`, a `field` hint
+  (`video`, `images_list`) and non-standard `"type":"int"` with `minValue`/`maxValue`.
+  `POST …/estimate-cost` returns `{ model, cost, original_cost, currency, dynamic_pricing,
+  cost_strategy }` and fails with `COST_CALC_FAILED` when a field the price depends on is
+  missing (`flux-schnell` without `num_images`), so estimate bodies need schema defaults.
+  Unknown model: 404 `{"detail":{"error":{"code":"MODEL_NOT_FOUND",…}}}`.
+- **Estimate and video length:** `happywan-prime-video-edit` prices 5 s whatever the link;
+  `duration: 30` in the body gives $4.50; `duration: 7.4` gives $1.05 (rounded down, so the bot
+  rounds up). `wan2.7-video-edit` has a real `duration` input (max 10) at $0.13/s.
+  `happy-horse-1.1-video-edit` is flat: $0.70 at 720p, $0.90 at 1080p.
+- **Sandbox keys need an existing key:** `POST /api/v1/keys` without credentials is 403, and the
+  body needs a `name`. T4 creates one with the real key.
+- **From MuAPI's docs, not called:** submit returns `{ request_id, status }`; the result is
+  `{ id, status, outputs[], error, urls.get, created_at, has_nsfw_contents }`; statuses
+  queued, pending, processing, completed, failed, cancelled; failed jobs are not charged.
+- **Storage:** production buckets are `build, equations, files, images, videos`. `videos` and
+  `equations` expire objects after 1 day and allow anonymous `s3:GetObject` only. tdr-bot's key
+  (`lilnas-tdr-bot`, a service account under user `jeremy`) can only read `videos`, so T5 has to
+  widen it. The dev bot uses production storage (`MINIO_HOST=storage`).
+- **Download service:** a finished video job has `media.downloadUrls`
+  (`https://storage.lilnas.io/videos/<key>`), always H.264/AAC, and no duration field.
+  Instagram is only mentioned in comments; T16 tests it.
+- **Dev Discord token works** (`GET /users/@me` returned 200 on 2026-12-12), so no new token is
+  needed. `apps/tdr-bot/.env.dev` points `DOWNLOAD_API_URL` at the download dev container,
+  which is usually stopped; the trial tasks remove those two lines from their copy.
+- **Found, not fixed here:** `apps/tdr-bot/scripts/dev-container.sh` compares the Discord token
+  with the value in `.env.prod`, which is now encrypted, so that guard only catches an unset
+  variable.
+- **Residual risk:** the bot records the estimate as the charge. The admin page shows MuAPI's
+  balance so drift is visible; nothing reconciles them.
+- **Follow-ups not in this run:** Prometheus counters and a Grafana panel; the `generations`
+  bucket in `infra/init-minio.sh` for the dev MinIO; audio and lipsync models.
+
+### State of the plan (2026-12-12)
+- Written by the planner session `54172a05-ee53-4adc-a4d4-54d911f40e65` from the brief of chat
+  session `6010ca9b-8328-44a4-b466-cf852d290167` ("ComfyUI Natural Language Workflows"), which
+  holds the design discussion. Attached to the draft run
+  `nexus-run:27c8b039-34a3-4bad-84f9-a05a9c74df7e` (tasks on `frontier` at high effort, reviewer
+  `strong`, 3 in parallel). `nexus_plan_check` returned ok with no warnings. Not started; both
+  plan files are uncommitted in the main checkout, which is what Start expects.
+- 34 agent tasks, 4 human tasks, 5 phases. The user has seen a summary of the plan and has not
+  answered yet.
+
+### Open threads with the user
+None of these was confirmed; each is a planner pick the user was told about and may change
+before Start. If he changes one, these are the tasks to edit:
+- H1 lets agents do the key, sandbox-key and bucket steps (T4, T5) and spend up to $0.25 (T7).
+  By hand instead: rewrite T4/T5 as verify-only and put the commands in H1.
+- H1 asks for his Discord user ID in the approval note. Without it T4 leaves
+  `GENERATION_ALLOWED_USER_IDS` unset and nobody can generate (safe default, reported as a
+  defect).
+- Two pushes (phases 3 and 5). One push: delete phase 3 and move the full-suite run to T33.
+- Run model `frontier`: he said "start a run with fable high" in the source session, which I
+  read as the whole run. The Start screen can change it.
+- New role `generation` (T12); rolling 24 h cap; 2 and 4 jobs in flight; 30-day expiry; the
+  five default models; separate `MUAPI_SANDBOX_API_KEY`; the trial checkout path
+  `/home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi`.
+
+### Options ruled out, and why
+- **A free tool loop for the skill** (search, inspect, estimate, submit as LLM tools): harder
+  to test with `FakeLlmClient`, slower inside the channel lock, and it lets the model handle
+  URLs and reach the spend. Chosen: one plan call, one fill call, everything else in code.
+- **ffprobe in the image** for video length: needs an image change and a child process. Chosen:
+  a small MP4/MOV header reader over range requests (T15). WebM and other containers come back
+  as unknown length, which always asks.
+- **Waiting for a video-page download inside the chat turn:** downloads take up to about 100 s
+  and the turn holds the channel lock. Chosen: status `preparing` and a background worker (T28),
+  with the price question posted afterwards through `appendToThread` with a follow-up.
+- **Pushing from the start of the next build phase** to avoid an idle ship phase: the push would
+  carry unreviewed work merged meanwhile. Chosen: separate ship phases, as plan 022 did.
+- **Leaving the dev stack running from a task worktree for the human trial:** task worktrees go
+  away. Chosen: a fixed detached worktree that T24/T33 update and T34 removes. The Start button
+  on dev.lilnas.io starts the main checkout, not the trial.
+- **One wiring task per provider:** would serialise every service task on the module files.
+  Chosen: service tasks build classes with hand-made fakes; T22 owns the modules for phase 2;
+  in phase 4 only T26 (core module) and T28 (worker module) touch them.
+- **Reading the per-model `llms.txt` pages** for prompt conventions: the schema's field
+  descriptions and examples already carry them ("Refer to the source as Video1", `@image1`).
+- **A dev-only guard in `dev-container.sh`** against the real key: unnecessary once production
+  and non-production read different variables.
+- **Changing `infra/init-minio.sh`** for the dev MinIO: it would widen what push 1 touches, and
+  the dev bot uses production storage anyway.
+- **Verifying per-second billing with a paid call:** the cheapest case costs more than the whole
+  probe budget. The estimate is trusted; see residual risk above.
+- **Sending Discord identity headers in the Instagram probe (T16):** they would register a fake
+  person in the auth linking roster.
+
+### How the pieces fit, for steering
+- Module split: `GenerationModule` (client, catalog, repository, settings, guard, service; no
+  Discord, MinIO or graph) is imported by `SkillsModule`; `GenerationWorkerModule` (delivery,
+  poller, later the prepare worker) imports it and `LLMModule` and is imported by `AppModule`.
+  This avoids a cycle, since `LLMModule` imports `SkillsModule`. T26 puts the input resolver,
+  which needs Discord and MinIO, in the core module; `SkillsModule`'s tree already needs the
+  Discord client through `RemindersModule`, so that is not new.
+- T2 is the only owner of `apps/tdr-bot/src/db/schema.ts` and `apps/tdr-bot/drizzle/` (one
+  migration, expected as `0008_*`). The table already has `chainId`, `stepIndex` and the
+  statuses `preparing` and `waiting` so phase 4 needs no migration; T34 checks push 2 carries
+  none. A schema change request from a later task is a real `plan-impact`.
+- Findings that later tasks branch on: T6 (real shapes of submit, result, upload, balance; may
+  fix the client but must keep exported signatures), T7 (do `storage.lilnas.io` and Discord CDN
+  links work as MuAPI inputs: T26 adds an `upload_file` path only if not, and T29 picks which URL
+  feeds the next chain step), T16 (Instagram through the download service: T28's failure
+  wording). If T7 says neither kind of link works, T26 grows; consider splitting it.
+- The 5-minute follow-up TTL only routes the reply. The job row is the source of truth:
+  `awaiting_confirmation` lasts 30 minutes and the skill looks it up when a late "yes" arrives
+  through the router.
+- Tasks that use the dev stack list `apps/tdr-bot/deploy.dev.yml` in `files` as a lock, without
+  editing it: T23, T24, T25, T32, T33, T34.
+- Checks build the three workspace packages first because the run worktree has no `dist/`. The
+  jest check names `src/generation`, which matches nothing until T1 lands; that is fine because
+  the other paths match.
+- Push 1 changes `apps/tdr-bot/.env.prod`, so the deploy recreates `tdr-bot-db` as well as
+  `tdr-bot` (both load that env file).
+- Production storage facts T5 relies on: the container is `lilnas-storage-1`; `mc` works inside
+  it with `MC_HOST_<alias>` built from `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD`; it has no `grep`
+  or `awk`. tdr-bot's service account policy today is `s3:GetBucketLocation`, `s3:ListBucket`,
+  `s3:ListBucketMultipartUploads` on `videos` and `s3:GetObject` on `videos/*`.
+- The real MuAPI key exists only on the GPU box at `/opt/lilnas-gpu/comfyui/muapi.json`
+  (`api_key`); the box sleeps and `node scripts/gpu/gpu-comfy.mjs wake` wakes it.
+- Catalog prices seen on 2026-12-12, used for defaults and the probe: `flux-schnell` $0.003,
+  `z-image-turbo` $0.007, `flux-2-klein-4b-turbo-edit` $0.0078, `wan2.2-5b-fast-t2v` $0.016,
+  `seedance-pro-i2v-fast` $0.06, `video-background-remover` $0.01, `remix-video` $0.025. Model
+  counts: Text to Image 89, Image to Image 105, Text to Video 128, Image to Video 218, Video to
+  Video 101.
+
+## Log
+<!-- Written by Nexus: findings, review cycles, checkpoint verdicts, the final report,
+     the rollout record. Humans may add notes here too. -->
