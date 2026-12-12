@@ -400,3 +400,15 @@ Decisions recorded here (not asked, since the run is unattended):
 - `get()` and `updatedAt()` share one cache. `update()` replaces the cache straight away. `isAllowed()` checks the owner IDs first, so an owner never causes a database read.
 - `enabled` is not checked by `isAllowed`. The caller reads `enabled` from `get()`.
 - `schema.ts` still types `generation_settings.data` as `Record<string, unknown> | null`. I left it, since changing it needs a `plan-impact`.
+
+### 2026-12-12 · T16 · done
+Verdict: Instagram links work.
+Control (YouTube jNQXAC9IVRw), job Io-lPUuPznOi52tDIIPlh: completed, no error, ~5.7s (createdAt 16:54:25.576Z to completedAt 16:54:31.243Z). File: mp4, H.264 High 320x240 + AAC, 502061 bytes, 19.0s.
+Instagram reel https://www.instagram.com/reel/CbLrODBlxCE/ (@nfl), job sP57kFsaharWIqQ1wlxlG: completed on the first try, no error, ~9.0s (16:59:30.062Z to 16:59:39.105Z). File: mp4, H.264 High 720x1280 + AAC LC, 2142093 bytes, 15.0s. media.title "Video by nfl", channel "nfl", platform "Instagram".
+Shape: POST /download/videos {url} returns 201 with status "pending"; GET /download/videos/:id returns status "completed" (lowercase) with media.downloadUrls = ["https://storage.lilnas.io/videos/<jobId>/part0.mp4"] (single-element array, one per part), plus media.posterUrl, media.file {resolution, size, fps for YouTube only}, media.sourceUrl. The URL answers 200 video/mp4 with no credentials and supports Range (accept-ranges: bytes). Hostname is storage.lilnas.io (public); storage:9000 inside the network answers 403, so use downloadUrls as returned.
+Status values are lowercase ("pending", "completed"); poll for completed/failed/cancelled, not capitalized forms.
+Requests without x-discord-* headers are stored with requester null and discordRequester null (no roster registration). Callers that want attribution must send x-discord-user-id and x-discord-username (see apps/download/src/auth/discord-user.ts).
+Caveat for the later task: yt-dlp (2026.12.06, in lilnas-download-1) failed on roughly half of the Instagram shortcodes I probed with --simulate (older Wikipedia-cited reels) with "Instagram sent an empty media response" or "content isn't available to everyone". Public reels that resolve exist (NFL, Gap, DNCE, others), so the error text should be surfaced to the user rather than assumed a service fault. I did not run a failing reel through the service, so the job-level error text for an unavailable Instagram link was not observed. Instagram /p/ post links that hold no video fail in yt-dlp with "No video formats found!".
+Cleanup: both jobs deleted via DELETE /download/videos/:id (200, downloadUrls cleared, files now 404). Throwaway containers and temp files removed. Nothing committed; tree clean.
+
+No commits: nothing to integrate.
