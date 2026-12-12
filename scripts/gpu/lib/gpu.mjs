@@ -1,5 +1,5 @@
 // Shared helpers for CLIs that use lilnas-gpu (the 4090 box, 192.168.1.97):
-// gpu-comfy now, a Blender CLI later. Dependency-free Node, meant to run on
+// gpu-comfy and gpu-blender. Dependency-free Node, meant to run on
 // lilnas, which is on the box's LAN.
 //
 //   ensureAwake()          send Wake-on-LAN if the box is asleep and wait
@@ -7,6 +7,7 @@
 //   outputDir(app, ms)     /storage/files/gpu/<app>/<date>/, made if missing
 //   copyFromBox(app, ...)  scp files from the box into that directory
 //   publicUrl(path)        the files.lilnas.io link for a local path
+//   boxScript(script, ...) run a bash script on the box over SSH, line by line
 //
 // A job lock is `lilnas-gpu-job hold` (infra/gpu/job-lock.sh) kept running
 // over SSH: the box counts it as busy for as long as the SSH connection lives,
@@ -19,6 +20,7 @@ import dgram from 'node:dgram'
 import { mkdirSync } from 'node:fs'
 import net from 'node:net'
 import { relative, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 
 import { dateDir } from '../../../infra/comfy/comfy-api.mjs'
 
@@ -28,7 +30,7 @@ export const BROADCAST = '192.168.1.255'
 export const OUT_ROOT = process.env.GPU_OUT_ROOT ?? '/storage/files/gpu'
 export const FILES_BASE_URL = 'https://files.lilnas.io/gpu'
 
-const SSH_OPTS = [
+export const SSH_OPTS = [
   '-o',
   'BatchMode=yes',
   '-o',
@@ -189,4 +191,28 @@ export function copyFromBox(app, remotePaths, { ms = Date.now() } = {}) {
     copied.push(`${dir}/${remote.split('/').pop()}`)
   }
   return copied
+}
+
+/**
+ * Runs a bash script on the box (sent on stdin, so there is no quoting to get
+ * wrong and the box's login shell does not matter). Output lines go to
+ * `onLine(line, stream)`. Returns { child, done } where `done` resolves to the
+ * exit code, so the caller can kill the child to abort. Take a job lock
+ * around anything long: this leaves no login record either.
+ */
+export function boxScript(script, { onLine = () => {} } = {}) {
+  const child = spawn('ssh', [...SSH_OPTS, BOX_HOST, 'bash', '-s'], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  child.stdin.end(script)
+  for (const stream of ['stdout', 'stderr']) {
+    createInterface({ input: child[stream] }).on('line', line =>
+      onLine(line, stream),
+    )
+  }
+  const done = new Promise((resolvePromise, reject) => {
+    child.once('error', reject)
+    child.once('close', code => resolvePromise(code ?? 1))
+  })
+  return { child, done }
 }

@@ -90,6 +90,7 @@ Alloy reads `/var/log/journal` read-only. Docker containers log to files, not to
 - **Sleep:** the box suspends when idle. Its log lines stop while it sleeps and resume on wake. A push that fails is retried forever, at most a minute apart, and the sources wait behind it, so a short lilnas outage loses nothing unless the box's Alloy restarts meanwhile. A 4xx other than 429 is dropped.
 - **First start:** reads the previous 72 hours of journal, like lilnas. Its positions live in `/var/lib/alloy` on the box.
 - **ComfyUI:** `{host="lilnas-gpu", service="comfyui"}` holds the server log and each prompt's progress and errors. The lilnas side of the wake gateway is `{service="comfy-waker"}` (`wake: magic packet sent`, `sync: <prompt> -> <path>`) and `{service="comfy"}` for the nginx gateway.
+- **Blender renders:** one container per render, `{host="lilnas-gpu", container=~"lilnas-blender-.*"}`: device and quality lines, `Sample n/N` progress and any traceback. The per-frame housekeeping is left out of the container's output; the full log is `blender.log` in the render's output folder.
 
 ## Queries
 
