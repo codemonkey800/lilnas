@@ -73,15 +73,6 @@ const imageCaps: ModelCapabilities = {
 // (gpt-6-luna and gpt-6.1-sol checked on 2026-10-14).
 export const MODEL_CATALOG: readonly ModelSpec[] = [
   {
-    id: 'gpt-4-turbo',
-    provider: 'openai',
-    label: 'GPT-4 Turbo',
-    description: 'Previous-generation flagship; the default chat model.',
-    roles: TEXT_ROLES,
-    capabilities: classic(true),
-    pricing: { inputPer1M: 10, outputPer1M: 30 },
-  },
-  {
     id: 'gpt-4o',
     provider: 'openai',
     label: 'GPT-4o',
@@ -94,8 +85,7 @@ export const MODEL_CATALOG: readonly ModelSpec[] = [
     id: 'gpt-4o-mini',
     provider: 'openai',
     label: 'GPT-4o mini',
-    description:
-      'Small, cheap multimodal model; the default reasoning-role model.',
+    description: 'Small, cheap multimodal model.',
     roles: TEXT_ROLES,
     capabilities: classic(true),
     pricing: { inputPer1M: 0.15, outputPer1M: 0.6, cachedInputPer1M: 0.075 },
@@ -176,7 +166,8 @@ export const MODEL_CATALOG: readonly ModelSpec[] = [
     id: 'gpt-6-luna',
     provider: 'openai',
     label: 'GPT-6 Luna',
-    description: 'Cheapest GPT-6 model for focused, high-volume tasks.',
+    description:
+      'Cheapest GPT-6 model for focused, high-volume tasks; the default chat model.',
     roles: TEXT_ROLES,
     capabilities: { ...reasoning(true), reasoningEffortWithTools: false },
     pricing: { inputPer1M: 0.1, outputPer1M: 0.5, cachedInputPer1M: 0.01 },
@@ -185,7 +176,8 @@ export const MODEL_CATALOG: readonly ModelSpec[] = [
     id: 'gpt-6.1-sol',
     provider: 'openai',
     label: 'GPT-6.1 Sol',
-    description: 'Strong GPT-6.1 reasoning model.',
+    description:
+      'Strong GPT-6.1 reasoning model; the default reasoning-role model.',
     roles: TEXT_ROLES,
     capabilities: reasoning(true),
     pricing: { inputPer1M: 2, outputPer1M: 10, cachedInputPer1M: 0.1 },
@@ -202,7 +194,7 @@ export const MODEL_CATALOG: readonly ModelSpec[] = [
 ]
 
 export const DEFAULT_MODELS: Record<ModelRole, string> = {
-  chat: 'gpt-4-turbo',
-  reasoning: 'gpt-4o-mini',
+  chat: 'gpt-6-luna',
+  reasoning: 'gpt-6.1-sol',
   image: 'dall-e-3',
 }

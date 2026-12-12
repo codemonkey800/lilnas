@@ -40,7 +40,7 @@ describe('SettingsService', () => {
       }),
     )
     expect(service.get().temperature).toBe(0)
-    expect(service.get().models.chat).toBe('gpt-4-turbo')
+    expect(service.get().models.chat).toBe('gpt-6-luna')
   })
 
   it('loads an existing row without inserting', async () => {
@@ -75,7 +75,7 @@ describe('SettingsService', () => {
     expect(result.temperature).toBe(0.5)
     expect(result.models).toEqual({
       chat: 'gpt-5',
-      reasoning: 'gpt-4o-mini',
+      reasoning: 'gpt-6.1-sol',
       image: 'dall-e-3',
     })
     expect(result.reasoningEffort).toBe('medium')
@@ -92,7 +92,7 @@ describe('SettingsService', () => {
       service.update({ models: { chat: 'banana' } }),
     ).rejects.toBeInstanceOf(SettingsValidationError)
     expect(fake.set).not.toHaveBeenCalled()
-    expect(service.get().models.chat).toBe('gpt-4-turbo')
+    expect(service.get().models.chat).toBe('gpt-6-luna')
   })
 
   it('rejects an image model in the chat role', async () => {

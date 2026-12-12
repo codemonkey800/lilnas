@@ -29,7 +29,8 @@ Catch up on a conversation: a summary of what you missed, in TDR voice.
   deferred (not in a server, unreadable `since`, already busy) are ephemeral.
 - **One at a time:** each user can have one `/tldr` running at once.
 - **Cost:** one call on the `chat` role. A full 1,000-message window costs
-  roughly $0.50 on gpt-4-turbo.
+  well under a cent on gpt-6-luna, the default chat model (about $0.50 on the
+  retired gpt-4-turbo).
 
 ## LLM service
 

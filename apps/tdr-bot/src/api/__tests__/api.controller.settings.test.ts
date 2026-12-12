@@ -60,7 +60,7 @@ describe('ApiController settings and models', () => {
     expect(res.status).toBe(200)
     expect(json).toEqual(
       expect.objectContaining({
-        models: expect.objectContaining({ chat: 'gpt-4-turbo' }),
+        models: expect.objectContaining({ chat: 'gpt-6-luna' }),
         temperature: 0,
         updatedAt: expect.any(String),
       }),

@@ -52,7 +52,7 @@ const ROWS = [
   },
 ]
 
-const MODELS = ['gpt-4-turbo', 'gpt-5-mini']
+const MODELS = ['gpt-6-luna', 'gpt-5-mini']
 
 describeLive('live playground chat', () => {
   const live = new LiveLlm()

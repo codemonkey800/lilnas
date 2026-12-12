@@ -32,8 +32,8 @@ describe('MODEL_CATALOG', () => {
       expect(registry.has(DEFAULT_MODELS[role])).toBe(true)
       expect(registry.isAllowedFor(DEFAULT_MODELS[role], role)).toBe(true)
     }
-    expect(DEFAULT_MODELS.chat).toBe('gpt-4-turbo')
-    expect(DEFAULT_MODELS.reasoning).toBe('gpt-4o-mini')
+    expect(DEFAULT_MODELS.chat).toBe('gpt-6-luna')
+    expect(DEFAULT_MODELS.reasoning).toBe('gpt-6.1-sol')
   })
 })
 
@@ -89,8 +89,13 @@ describe('ModelRegistry', () => {
     })
 
     it('falls back to the input rate when no cached price exists', () => {
+      const local = new ModelRegistry()
+      jest.spyOn(local, 'get').mockReturnValue({
+        ...registry.get('gpt-4o'),
+        pricing: { inputPer1M: 10, outputPer1M: 30 },
+      })
       expect(
-        registry.costUsd('gpt-4-turbo', {
+        local.costUsd('gpt-4o', {
           input: 1_000_000,
           cached: 500_000,
           output: 0,
