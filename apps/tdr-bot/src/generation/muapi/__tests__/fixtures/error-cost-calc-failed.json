@@ -1,0 +1,8 @@
+{
+  "detail": {
+    "error": {
+      "code": "COST_CALC_FAILED",
+      "message": "resolution"
+    }
+  }
+}

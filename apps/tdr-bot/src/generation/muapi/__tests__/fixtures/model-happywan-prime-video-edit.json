@@ -1,0 +1,106 @@
+{
+  "name": "happywan-prime-video-edit",
+  "description": "HappyWan Prime video edit: change the style, season or objects of an existing video with a text instruction. Output keeps the source length.",
+  "category": "Video to Video",
+  "family": "happywan",
+  "group_of": "video",
+  "domain": "ai",
+  "cost": 0.5,
+  "cost_currency": "USD",
+  "sale": null,
+  "cost_strategy": "happywan-prime-cost",
+  "dynamic_pricing": true,
+  "endpoint": "/api/v1/happywan-prime-video-edit",
+  "endpoint_url": "happywan-prime-video-edit",
+  "is_enabled": 1,
+  "is_coming_soon": false,
+  "input_fields": ["prompt", "video_url", "resolution", "audio"],
+  "required_fields": ["prompt", "video_url"],
+  "estimate_endpoint": "/api/v1/models/happywan-prime-video-edit/estimate-cost",
+  "input_schema": {
+    "schemas": {
+      "input_data": {
+        "x-order-properties": ["prompt", "video_url", "resolution", "audio"],
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "title": "Prompt",
+            "name": "prompt",
+            "description": "Describe the edit. Refer to the source as Video1.",
+            "examples": [
+              "Change the season in the video to winter: snow on the ground and falling snowflakes, keep the people and camera movement the same."
+            ]
+          },
+          "video_url": {
+            "type": "string",
+            "title": "Source Video",
+            "name": "video_url",
+            "description": "URL of the video to edit (MP4 or MOV).",
+            "field": "video"
+          },
+          "resolution": {
+            "type": "string",
+            "title": "Resolution",
+            "name": "resolution",
+            "description": "Output resolution. Billed per second of video: $0.075/s at 480p, $0.15/s at 720p, $0.30/s at 1080p.",
+            "enum": ["480p", "720p", "1080p"],
+            "default": "720p"
+          },
+          "audio": {
+            "type": "boolean",
+            "title": "Audio",
+            "name": "audio",
+            "description": "Generate a video with sound. Set false for a silent video.",
+            "default": true
+          }
+        },
+        "title": "BaseInput",
+        "required": ["prompt", "video_url"],
+        "endpoint_url": "happywan-prime-video-edit"
+      },
+      "output_data": {
+        "type": "object",
+        "properties": {
+          "video": {
+            "type": "string",
+            "title": "Video",
+            "description": "Generated video URL",
+            "examples": [
+              "https://cdn.muapi.ai/assets/gemini-omni-video-edit.mp4"
+            ]
+          }
+        },
+        "title": "GeminiOmniFlash11EditOutput",
+        "required": ["video"]
+      }
+    }
+  },
+  "output_schema": {
+    "schemas": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "title": "request_id",
+          "type": "string",
+          "description": "prediction request_id"
+        },
+        "status": {
+          "title": "status",
+          "type": "string",
+          "description": "prediction status"
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "video": {
+              "type": "string",
+              "format": "uri",
+              "description": "Video URL"
+            }
+          }
+        }
+      }
+    }
+  }
+}

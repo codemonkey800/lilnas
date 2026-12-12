@@ -1,0 +1,149 @@
+{
+  "name": "happy-horse-1.1-video-edit",
+  "description": "Happy Horse 1.1 Video Edit — modify an input video using natural-language instructions with optional reference images. Selectable output resolution (720p/1080p) — price scales with the resolution chosen.",
+  "category": "Video to Video",
+  "family": "happy-horse-1.1",
+  "group_of": "video",
+  "domain": "ai",
+  "cost": 0.7,
+  "cost_currency": "USD",
+  "sale": null,
+  "cost_strategy": "happy-horse-1.1-video-edit-res-cost",
+  "dynamic_pricing": true,
+  "endpoint": "/api/v1/happy-horse-1.1-video-edit",
+  "endpoint_url": "happy-horse-1.1-video-edit",
+  "is_enabled": 1,
+  "is_coming_soon": false,
+  "input_fields": [
+    "prompt",
+    "resolution",
+    "video_url",
+    "images_list",
+    "audio_setting",
+    "seed"
+  ],
+  "required_fields": ["prompt", "video_url"],
+  "estimate_endpoint": "/api/v1/models/happy-horse-1.1-video-edit/estimate-cost",
+  "input_schema": {
+    "schemas": {
+      "input_data": {
+        "x-order-properties": [
+          "prompt",
+          "resolution",
+          "video_url",
+          "images_list",
+          "audio_setting",
+          "seed"
+        ],
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "title": "Prompt",
+            "name": "prompt",
+            "description": "Edit instruction describing the change to apply to the video.",
+            "examples": [
+              "Replace the horse with @image1 and replace the shopping cart with @image2 while preserving the original high-speed motion and camera movement."
+            ]
+          },
+          "resolution": {
+            "enum": ["720p", "1080p"],
+            "type": "string",
+            "title": "Resolution",
+            "name": "resolution",
+            "description": "Output resolution. Price scales with resolution: 720p is cheaper, 1080p is more expensive.",
+            "default": "720p"
+          },
+          "video_url": {
+            "examples": [
+              "https://d3adwkbyhxyrtq.cloudfront.net/webassets/videomodels/happy-horse-1-reference-to-video-720p.mp4"
+            ],
+            "description": "Source video URL. MP4/MOV (H.264 recommended), 3-60s, <=100 MB, longer side <=2160px, shorter >=320px, frame rate >8 fps.",
+            "field": "video",
+            "type": "string",
+            "title": "Video URL",
+            "name": "video_url"
+          },
+          "images_list": {
+            "examples": [
+              "https://d3adwkbyhxyrtq.cloudfront.net/webassets/videomodels/happy-horse-1-video-edit-1080p-1.jpg",
+              "https://d3adwkbyhxyrtq.cloudfront.net/webassets/videomodels/happy-horse-1-video-edit-1080p-2.jpg"
+            ],
+            "description": "Optional 0-5 reference image URLs to guide the edit.",
+            "field": "images_list",
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "Reference Images",
+            "name": "images_list",
+            "maxItems": 5
+          },
+          "audio_setting": {
+            "enum": ["auto", "origin"],
+            "type": "string",
+            "title": "Audio Setting",
+            "name": "audio_setting",
+            "description": "Audio strategy: 'auto' lets the model decide, 'origin' preserves source audio.",
+            "default": "auto"
+          },
+          "seed": {
+            "type": "int",
+            "title": "Seed",
+            "name": "seed",
+            "description": "Optional random seed for reproducibility (0-2147483647).",
+            "default": 0,
+            "minValue": 0,
+            "maxValue": 2147483647,
+            "step": 1
+          }
+        },
+        "title": "BaseInput",
+        "required": ["prompt", "video_url"],
+        "endpoint_url": "happy-horse-1.1-video-edit"
+      },
+      "output_data": {
+        "type": "object",
+        "properties": {
+          "video": {
+            "type": "string",
+            "title": "Video",
+            "description": "Edited video URL",
+            "examples": [
+              "https://d3adwkbyhxyrtq.cloudfront.net/webassets/videomodels/happy-horse-1-video-edit-1080p.mp4"
+            ]
+          }
+        },
+        "title": "HappyHorse11VideoEdit720pOutput",
+        "required": ["video"]
+      }
+    }
+  },
+  "output_schema": {
+    "schemas": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "title": "request_id",
+          "type": "string",
+          "description": "prediction request_id"
+        },
+        "status": {
+          "title": "status",
+          "type": "string",
+          "description": "prediction status"
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "video": {
+              "type": "string",
+              "format": "uri",
+              "description": "Video URL"
+            }
+          }
+        }
+      }
+    }
+  }
+}

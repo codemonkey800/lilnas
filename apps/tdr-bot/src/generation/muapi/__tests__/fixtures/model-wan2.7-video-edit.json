@@ -1,0 +1,137 @@
+{
+  "name": "wan2.7-video-edit",
+  "description": "Perform prompt-driven video editing with multi-image reference support.",
+  "category": "Video to Video",
+  "family": "wan2.7",
+  "group_of": "video",
+  "domain": "ai",
+  "cost": 0.1,
+  "cost_currency": "USD",
+  "sale": null,
+  "cost_strategy": "wan27-video-cost",
+  "dynamic_pricing": true,
+  "endpoint": "/api/v1/wan2.7-video-edit",
+  "endpoint_url": "wan2.7-video-edit",
+  "is_enabled": 1,
+  "is_coming_soon": false,
+  "input_fields": [
+    "prompt",
+    "video_url",
+    "images_list",
+    "negative_prompt",
+    "audio_setting",
+    "resolution",
+    "duration"
+  ],
+  "required_fields": ["prompt", "video_url"],
+  "estimate_endpoint": "/api/v1/models/wan2.7-video-edit/estimate-cost",
+  "input_schema": {
+    "schemas": {
+      "input_data": {
+        "x-order-properties": [
+          "prompt",
+          "video_url",
+          "images_list",
+          "negative_prompt",
+          "audio_setting",
+          "resolution",
+          "duration"
+        ],
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "title": "Prompt",
+            "name": "prompt",
+            "description": "Instructions for editing the video.",
+            "examples": ["Change the shirt color to red..."]
+          },
+          "video_url": {
+            "type": "string",
+            "title": "Video Url",
+            "name": "video_url",
+            "description": "The source video to edit.",
+            "field": "video"
+          },
+          "images_list": {
+            "examples": [
+              "https://d3adwkbyhxyrtq.cloudfront.net/webassets/videomodels/wan2.7-image-edit-pro-in.jpg"
+            ],
+            "description": "List of reference images for video editing (0-3 images, optional).",
+            "field": "images_list",
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "Image URLs",
+            "name": "images_list",
+            "maxItems": 3
+          },
+          "negative_prompt": {
+            "examples": [],
+            "type": "string",
+            "title": "Negative Prompt",
+            "name": "negative_prompt",
+            "description": "What not to generate"
+          },
+          "audio_setting": {
+            "enum": ["auto", "origin"],
+            "type": "string",
+            "title": "Audio Setting",
+            "name": "audio_setting",
+            "description": "'auto': decide based on prompt. 'origin': keep original audio.",
+            "default": "auto"
+          },
+          "resolution": {
+            "enum": ["720p", "1080p"],
+            "type": "string",
+            "title": "Resolution",
+            "name": "resolution",
+            "default": "720p"
+          },
+          "duration": {
+            "type": "int",
+            "title": "Duration",
+            "name": "duration",
+            "description": "Output duration (0 for input length, max 10s).",
+            "default": 0,
+            "minValue": 0,
+            "maxValue": 10
+          }
+        },
+        "required": ["prompt", "video_url"],
+        "endpoint_url": "wan2.7-video-edit"
+      },
+      "output_data": {
+        "type": "object",
+        "properties": {
+          "video": {
+            "type": "string"
+          }
+        },
+        "required": ["video"]
+      }
+    }
+  },
+  "output_schema": {
+    "schemas": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "video": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

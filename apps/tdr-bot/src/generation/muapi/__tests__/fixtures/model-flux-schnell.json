@@ -1,0 +1,172 @@
+{
+  "name": "flux-schnell",
+  "description": "Flux Schnell is a lightning-fast image generation model designed for rapid iterations. It delivers good visual quality from text prompts almost instantly, making it perfect for real-time concept testing, brainstorming, and UI-integrated experiences.",
+  "category": "Text to Image",
+  "family": "flux",
+  "group_of": "image",
+  "domain": "ai",
+  "cost": 0.003,
+  "cost_currency": "USD",
+  "sale": null,
+  "cost_strategy": "flux-schnell",
+  "dynamic_pricing": true,
+  "endpoint": "/api/v1/flux-schnell",
+  "endpoint_url": "flux-schnell-image",
+  "is_enabled": 1,
+  "is_coming_soon": false,
+  "input_fields": ["prompt", "width", "height", "num_images"],
+  "required_fields": ["prompt"],
+  "estimate_endpoint": "/api/v1/models/flux-schnell/estimate-cost",
+  "input_schema": {
+    "schemas": {
+      "input_data": {
+        "x-order-properties": ["prompt", "width", "height", "num_images"],
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "examples": [
+              "A cozy mountain cabin surrounded by pine trees during snowfall, warm light glowing from windows, twilight scene"
+            ],
+            "description": "Text prompt describing the image. The length of the prompt must be between 2 and 3000 characters.",
+            "type": "string",
+            "title": "Prompt",
+            "name": "prompt"
+          },
+          "width": {
+            "title": "Width",
+            "name": "width",
+            "type": "int",
+            "description": "Width of the output image. The value must be divisible by 64, eg: 128...512, 576, 640...2048.",
+            "default": 1024,
+            "minValue": 128,
+            "maxValue": 2048,
+            "step": 64
+          },
+          "height": {
+            "title": "Height",
+            "name": "height",
+            "type": "int",
+            "description": "Height of the output image. The value must be divisible by 64, eg: 128...512, 576, 640...2048.",
+            "default": 1024,
+            "minValue": 128,
+            "maxValue": 2048,
+            "step": 64
+          },
+          "num_images": {
+            "title": "Number of images",
+            "name": "num_images",
+            "type": "int",
+            "description": "Number of images generated in single request. Each number will charge separately",
+            "default": 1,
+            "minValue": 1,
+            "maxValue": 4,
+            "step": 1
+          }
+        },
+        "title": "BaseInput",
+        "required": ["prompt"],
+        "endpoint_url": "flux-schnell-image"
+      },
+      "output_data": {
+        "x-fal-order-properties": ["image"],
+        "type": "object",
+        "properties": {
+          "video": {
+            "examples": [
+              "https://d3adwkbyhxyrtq.cloudfront.net/muapi/homepage/flux-schnell.avif",
+              "https://d3adwkbyhxyrtq.cloudfront.net/ai-images/186/799888603519/bf09a760-2d4d-45c7-87be-133113fdfc45.jpg"
+            ],
+            "description": "The generated image",
+            "title": "Image",
+            "comparison": false
+          }
+        },
+        "title": "FluxSchnell",
+        "required": ["image"]
+      }
+    }
+  },
+  "output_schema": {
+    "schemas": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "title": "request_id",
+          "type": "string",
+          "description": "prediction request_id"
+        },
+        "status": {
+          "title": "status",
+          "type": "string",
+          "description": "prediction status"
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "title": "id",
+              "type": "string",
+              "description": "prediction request_id"
+            },
+            "urls": {
+              "title": "urls",
+              "type": "object",
+              "get": {
+                "title": "get",
+                "type": "string",
+                "format": "uri",
+                "description": "URL to retrieve the prediction result"
+              }
+            },
+            "error": {
+              "title": "error",
+              "type": "string",
+              "description": "Error message if the prediction failed"
+            },
+            "status": {
+              "title": "status",
+              "type": "string",
+              "description": "Status of the prediction (e.g., completed, failed)"
+            },
+            "outputs": {
+              "title": "outputs",
+              "type": "array",
+              "description": "List of output URLs",
+              "items": {
+                "title": "items",
+                "type": "string",
+                "format": "uri"
+              }
+            },
+            "timings": {
+              "title": "timings",
+              "type": "object",
+              "inference": {
+                "title": "inference",
+                "type": "number",
+                "description": "Inference time in seconds"
+              }
+            },
+            "created_at": {
+              "title": "created_at",
+              "type": "string",
+              "format": "date-time",
+              "description": "Timestamp when the prediction was created"
+            },
+            "has_nsfw_contents": {
+              "title": "has_nsfw_contents",
+              "type": "array",
+              "description": "List indicating NSFW content presence per output",
+              "items": {
+                "title": "items",
+                "type": "boolean"
+              }
+            }
+          },
+          "title": "output",
+          "required": ["prompt"]
+        }
+      }
+    }
+  }
+}

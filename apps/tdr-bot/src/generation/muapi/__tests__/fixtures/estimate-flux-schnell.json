@@ -1,0 +1,8 @@
+{
+  "model": "flux-schnell",
+  "cost": 0.003,
+  "original_cost": null,
+  "currency": "USD",
+  "dynamic_pricing": true,
+  "cost_strategy": "flux-schnell"
+}

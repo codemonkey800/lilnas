@@ -1,0 +1,7 @@
+{
+  "detail": "Not authorized: missing or invalid credentials",
+  "error": {
+    "code": "FORBIDDEN",
+    "message": "Not authorized: missing or invalid credentials"
+  }
+}

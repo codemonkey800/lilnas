@@ -1,0 +1,8 @@
+{
+  "detail": {
+    "error": {
+      "code": "MODEL_NOT_FOUND",
+      "message": "Unknown model: nope-nope"
+    }
+  }
+}
