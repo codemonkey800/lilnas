@@ -390,3 +390,13 @@ Decisions recorded here (not asked, since the run is unattended):
 - The index.pug card list is driven by src/data/index.mjs, so the new card was added there, with a one-word edit to index.pug's intro line.
 - The empty Jobs state has no action button (voice.md asks for one; nothing on this page fits).
 - Anything the T-tasks that build the real page need: the API shapes implied are jobs list with filters (status, person) and "load more" paging (12 of 47), balance read that can fail independently, access list with owners read-only, default model per task with a catalog-missing flag.
+
+### 2026-12-12 · T10 · done
+- `GENERATION_ALLOWED_USER_IDS` was not in `EnvKeys`, so I added that one line to `apps/tdr-bot/src/env.ts`. That file is outside the task's own files. The variable is not yet in `apps/tdr-bot/.env.example` or `.env.prod`, and I did not touch either.
+- `GenerationSettings` and `GenerationSettingsPatch` are zod-inferred types, not hand-written interfaces. The shapes match the spec. The patch type is strict, so unknown keys are rejected. `defaultModels` in a patch may be partial and is merged over the current value, and `allowedUserIds` replaces the whole list.
+- `GenerationSettingsError.issues` is a list of `{ path, message }`, with a dotted path such as `defaultModels.text-to-video` or `allowedUserIds.1`.
+- The clock is the second constructor argument, `{ now?: () => number }`, injected through `@Optional() @Inject(GENERATION_SETTINGS_OPTIONS)`. The Nest module only needs to provide `DrizzleService` and the service. It does not need to provide the token.
+- A missing row is seeded with `insert … onConflictDoNothing`. `update()` uses `insert … onConflictDoUpdate`, so it also works if the row was deleted. A repaired stored value is never written back.
+- `get()` and `updatedAt()` share one cache. `update()` replaces the cache straight away. `isAllowed()` checks the owner IDs first, so an owner never causes a database read.
+- `enabled` is not checked by `isAllowed`. The caller reads `enabled` from `get()`.
+- `schema.ts` still types `generation_settings.data` as `Record<string, unknown> | null`. I left it, since changing it needs a `plan-impact`.

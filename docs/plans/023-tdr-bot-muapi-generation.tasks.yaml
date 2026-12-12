@@ -824,7 +824,8 @@ phases:
           - T2
         files:
           - apps/tdr-bot/src/generation/settings/
-        status: todo
+        status: done
+        commit: 840c15c68f3cc01c2424958a95eabf33c3ed77fa
         body: |-
           Runtime settings for generation, stored as JSON in the single row of the
           `generation_settings` table (`generationSettings` in `apps/tdr-bot/src/db/schema.ts`:
