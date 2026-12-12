@@ -35,7 +35,7 @@ const spec = (
   provider: 'openai',
   label,
   description: `${label} description.`,
-  roles: ['chat', 'reasoning'],
+  roles: ['chat', 'reasoning', 'generation'],
   capabilities: {
     tools: true,
     structuredOutput: true,
@@ -53,11 +53,20 @@ const MODELS: Record<string, ModelSpec[]> = {
     spec('gpt-5-mini', 'GPT-5 mini', false),
   ],
   reasoning: [spec('gpt-5', 'GPT-5', false)],
+  generation: [
+    spec('gpt-5', 'GPT-5', false),
+    spec('gpt-5-mini', 'GPT-5 mini', false),
+  ],
   image: [spec('gpt-image-1', 'GPT Image 1', false, null)],
 }
 
 const SAVED: SettingsResponse = {
-  models: { chat: 'gpt-4.1', reasoning: 'gpt-5', image: 'gpt-image-1' },
+  models: {
+    chat: 'gpt-4.1',
+    reasoning: 'gpt-5',
+    generation: 'gpt-5',
+    image: 'gpt-image-1',
+  },
   temperature: 0.7,
   reasoningEffort: 'medium',
   systemPrompt: 'You are tdr-bot.',
@@ -150,6 +159,14 @@ describe('SettingsPage', () => {
     expect(
       screen.getByRole('combobox', { name: 'Reasoning' }),
     ).toHaveTextContent('GPT-5')
+    expect(
+      screen.getByRole('combobox', { name: 'Generation' }),
+    ).toHaveTextContent('GPT-5')
+    expect(
+      screen.getByText(
+        'Plans image and video requests and fills in the model inputs.',
+      ),
+    ).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Image' })).toHaveTextContent(
       'per image',
     )
@@ -223,6 +240,41 @@ describe('SettingsPage', () => {
       ).toBeInTheDocument()
       expect(screen.queryByRole('slider')).not.toBeInTheDocument()
     })
+  })
+
+  it('lists the four model roles in order', async () => {
+    renderPage()
+    await loaded()
+
+    expect(screen.getAllByRole('combobox')).toHaveLength(4)
+    const names = ['Chat', 'Reasoning', 'Generation', 'Image'].map(name =>
+      screen.getByRole('combobox', { name }),
+    )
+    for (let i = 1; i < names.length; i++) {
+      expect(
+        names[i - 1].compareDocumentPosition(names[i]) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+    }
+  })
+
+  it('saves a changed generation model', async () => {
+    const user = userEvent.setup()
+    mockUpdateSettings.mockResolvedValue(SAVED)
+    renderPage()
+    await loaded()
+
+    await user.click(screen.getByRole('combobox', { name: 'Generation' }))
+    await user.click(await screen.findByRole('option', { name: /GPT-5 mini/ }))
+
+    expect(await statusLine('Unsaved changes')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(mockUpdateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        models: { ...SAVED.models, generation: 'gpt-5-mini' },
+      }),
+    )
   })
 
   describe('save states', () => {

@@ -47,7 +47,12 @@ describe('SettingsService', () => {
     const { service, fake } = await build([
       {
         id: 'default',
-        models: { chat: 'gpt-5', reasoning: 'gpt-5-mini', image: 'dall-e-3' },
+        models: {
+          chat: 'gpt-5',
+          reasoning: 'gpt-5-mini',
+          generation: 'gpt-4.1',
+          image: 'dall-e-3',
+        },
         temperature: 1,
         reasoningEffort: 'high',
         systemPrompt: 'hi',
@@ -55,11 +60,61 @@ describe('SettingsService', () => {
     ])
     expect(fake.db.insert).not.toHaveBeenCalled()
     expect(service.get()).toEqual({
-      models: { chat: 'gpt-5', reasoning: 'gpt-5-mini', image: 'dall-e-3' },
+      models: {
+        chat: 'gpt-5',
+        reasoning: 'gpt-5-mini',
+        generation: 'gpt-4.1',
+        image: 'dall-e-3',
+      },
       temperature: 1,
       reasoningEffort: 'high',
       systemPrompt: 'hi',
     })
+  })
+
+  it('loads a row saved before the generation role with the default', async () => {
+    const { service } = await build([
+      {
+        id: 'default',
+        models: { chat: 'gpt-5', reasoning: 'gpt-5-mini', image: 'dall-e-3' },
+        temperature: 1,
+        reasoningEffort: 'high',
+        systemPrompt: 'hi',
+      },
+    ])
+    expect(service.get().models).toEqual({
+      chat: 'gpt-5',
+      reasoning: 'gpt-5-mini',
+      generation: 'gpt-6.1-sol',
+      image: 'dall-e-3',
+    })
+  })
+
+  it('updates the generation model and persists it', async () => {
+    const { service, fake } = await build()
+    const result = await service.update({ models: { generation: 'gpt-5' } })
+
+    expect(result.models.generation).toBe('gpt-5')
+    expect(result.models.reasoning).toBe('gpt-6.1-sol')
+    expect(fake.set).toHaveBeenCalledWith(
+      expect.objectContaining({
+        models: expect.objectContaining({ generation: 'gpt-5' }),
+      }),
+    )
+  })
+
+  it('rejects an unknown or image model for generation', async () => {
+    const { service } = await build()
+    for (const id of ['banana', 'dall-e-3']) {
+      const err = await service
+        .update({ models: { generation: id } })
+        .catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(SettingsValidationError)
+      expect((err as SettingsValidationError).issues[0].path).toBe(
+        'models.generation',
+      )
+    }
+    expect(service.get().models.generation).toBe('gpt-6.1-sol')
   })
 
   it('merges a partial patch, persists and emits', async () => {
@@ -76,6 +131,7 @@ describe('SettingsService', () => {
     expect(result.models).toEqual({
       chat: 'gpt-5',
       reasoning: 'gpt-6.1-sol',
+      generation: 'gpt-6.1-sol',
       image: 'dall-e-3',
     })
     expect(result.reasoningEffort).toBe('medium')

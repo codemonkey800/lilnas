@@ -47,7 +47,12 @@ const spec = (id: string, label: string): ModelSpec => ({
 const MODELS = [spec('gpt-4.1', 'GPT-4.1'), spec('gpt-5-mini', 'GPT-5 mini')]
 
 const SAVED: SettingsResponse = {
-  models: { chat: 'gpt-4.1', reasoning: 'gpt-5', image: 'gpt-image-1' },
+  models: {
+    chat: 'gpt-4.1',
+    reasoning: 'gpt-5',
+    generation: 'gpt-5',
+    image: 'gpt-image-1',
+  },
   temperature: 0.7,
   reasoningEffort: 'medium',
   systemPrompt: 'You are tdr-bot.',

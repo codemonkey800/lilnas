@@ -94,6 +94,43 @@ describe('ApiController settings and models', () => {
     expect(res.status).toBe(400)
   })
 
+  it('PUT /settings accepts a generation model', async () => {
+    const res = await req('/settings', 'PUT', {
+      models: { generation: 'gpt-5' },
+    })
+
+    expect(res.status).toBe(200)
+    expect((await res.json()).models.generation).toBe('gpt-5')
+    expect(
+      (
+        (await (await req('/settings')).json()) as {
+          models: { generation: string }
+        }
+      ).models.generation,
+    ).toBe('gpt-5')
+  })
+
+  it('PUT /settings rejects an unknown or image generation model with 400', async () => {
+    for (const generation of ['nope', 'dall-e-3']) {
+      const res = await req('/settings', 'PUT', { models: { generation } })
+      const json = await res.json()
+
+      expect(res.status).toBe(400)
+      expect(json.issues).toEqual([
+        expect.objectContaining({ path: 'models.generation' }),
+      ])
+    }
+  })
+
+  it('GET /models?role=generation lists text models only', async () => {
+    const res = await req('/models?role=generation')
+    const json = (await res.json()) as Array<{ id: string; roles: string[] }>
+
+    expect(res.status).toBe(200)
+    expect(json.map(m => m.id)).toContain('gpt-6.1-sol')
+    expect(json.map(m => m.id)).not.toContain('dall-e-3')
+  })
+
   it('PUT /settings rejects out-of-range temperature with 400', async () => {
     const res = await req('/settings', 'PUT', { temperature: 5 })
     const json = await res.json()

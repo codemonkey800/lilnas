@@ -34,6 +34,7 @@ describe('MODEL_CATALOG', () => {
     }
     expect(DEFAULT_MODELS.chat).toBe('gpt-6-luna')
     expect(DEFAULT_MODELS.reasoning).toBe('gpt-6.1-sol')
+    expect(DEFAULT_MODELS.generation).toBe('gpt-6.1-sol')
   })
 })
 
@@ -44,6 +45,15 @@ describe('ModelRegistry', () => {
     expect(registry.list()).toHaveLength(MODEL_CATALOG.length)
     expect(registry.list('image').map(m => m.id)).toEqual(['dall-e-3'])
     expect(registry.list('chat').every(m => !m.capabilities.image)).toBe(true)
+  })
+
+  it('lists every text model for generation and refuses the image model', () => {
+    const generation = registry.list('generation').map(m => m.id)
+    expect(generation).toEqual(registry.list('chat').map(m => m.id))
+    expect(generation).toContain('gpt-6.1-sol')
+    expect(generation).not.toContain('dall-e-3')
+    expect(registry.isAllowedFor('gpt-6.1-sol', 'generation')).toBe(true)
+    expect(registry.isAllowedFor('dall-e-3', 'generation')).toBe(false)
   })
 
   it('gets and throws for unknown ids', () => {

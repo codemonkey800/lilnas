@@ -40,7 +40,7 @@ export interface ModelProviderConfig {
   maxRetries?: number
 }
 
-const TEXT_ROLES: readonly ModelRole[] = ['chat', 'reasoning']
+const TEXT_ROLES: readonly ModelRole[] = ['chat', 'reasoning', 'generation']
 
 const classic = (vision: boolean): ModelCapabilities => ({
   tools: true,
@@ -196,5 +196,6 @@ export const MODEL_CATALOG: readonly ModelSpec[] = [
 export const DEFAULT_MODELS: Record<ModelRole, string> = {
   chat: 'gpt-6-luna',
   reasoning: 'gpt-6.1-sol',
+  generation: 'gpt-6.1-sol',
   image: 'dall-e-3',
 }

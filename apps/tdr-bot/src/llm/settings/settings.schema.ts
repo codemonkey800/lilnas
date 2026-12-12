@@ -4,6 +4,7 @@ export const SettingsSchema = z.object({
   models: z.object({
     chat: z.string(),
     reasoning: z.string(),
+    generation: z.string(),
     image: z.string(),
   }),
   temperature: z.number().min(0).max(2),

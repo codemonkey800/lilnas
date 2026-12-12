@@ -23,7 +23,12 @@ import { ErrorClassificationService } from 'src/utils/error-classifier'
 import { RetryService } from 'src/utils/retry.service'
 
 const settings: Settings = {
-  models: { chat: 'gpt-4o', reasoning: 'gpt-5-mini', image: 'dall-e-3' },
+  models: {
+    chat: 'gpt-4o',
+    reasoning: 'gpt-5-mini',
+    generation: 'gpt-5',
+    image: 'dall-e-3',
+  },
   temperature: 0.7,
   reasoningEffort: 'medium',
   systemPrompt: 'sys',
@@ -156,6 +161,20 @@ describe('DefaultLlmClient', () => {
       expect(reasoning.model).toBe('gpt-5-mini')
       expect(t.chatModel.mock.calls[0][0].id).toBe('gpt-4o')
       expect(t.chatModel.mock.calls[1][0].id).toBe('gpt-5-mini')
+    })
+
+    it('uses the generation model for the generation role', async () => {
+      const t = setup()
+      t.invoke.mockResolvedValue(aiMessage('ok'))
+
+      const generation = await t.client.call({
+        operation: 'x.generation',
+        role: 'generation',
+        messages,
+      })
+
+      expect(generation.model).toBe('gpt-5')
+      expect(t.chatModel.mock.calls[0][0].id).toBe('gpt-5')
     })
 
     it('lets overrides win over settings', async () => {

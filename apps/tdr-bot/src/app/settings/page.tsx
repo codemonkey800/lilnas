@@ -140,6 +140,7 @@ function SettingsForm({
     () =>
       draft.models.chat !== settings.models.chat ||
       draft.models.reasoning !== settings.models.reasoning ||
+      draft.models.generation !== settings.models.generation ||
       draft.models.image !== settings.models.image ||
       draft.temperature !== settings.temperature ||
       draft.reasoningEffort !== settings.reasoningEffort ||
@@ -212,22 +213,29 @@ function SettingsForm({
         <div className="flex flex-col gap-4">
           {(
             [
-              ['chat', 'Chat'],
-              ['reasoning', 'Reasoning'],
-              ['image', 'Image'],
+              ['chat', 'Chat', undefined],
+              ['reasoning', 'Reasoning', undefined],
+              [
+                'generation',
+                'Generation',
+                'Plans image and video requests and fills in the model inputs.',
+              ],
+              ['image', 'Image', undefined],
             ] as const
-          ).map(([role, label]) => (
-            <ModelSelect
-              key={role}
-              disabled={saving}
-              error={issueFor(update.error, `models.${role}`)}
-              label={label}
-              role={role}
-              value={draft.models[role]}
-              onChange={id =>
-                edit({ ...draft, models: { ...draft.models, [role]: id } })
-              }
-            />
+          ).map(([role, label, hint]) => (
+            <div key={role} className="flex flex-col gap-1.5">
+              <ModelSelect
+                disabled={saving}
+                error={issueFor(update.error, `models.${role}`)}
+                label={label}
+                role={role}
+                value={draft.models[role]}
+                onChange={id =>
+                  edit({ ...draft, models: { ...draft.models, [role]: id } })
+                }
+              />
+              {hint && <p className="text-cap text-ink-3">{hint}</p>}
+            </div>
           ))}
         </div>
       </SectionCard>
