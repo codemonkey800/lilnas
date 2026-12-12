@@ -120,10 +120,11 @@ describe('BackupController', () => {
     it('POST /backup/start passes the normalised Apple ID', async () => {
       const res = await call('POST', '/backup/start', POST, {
         appleId: '  Mom@Example.com ',
+        name: ' Mom ',
       })
       expect(res.status).toBe(200)
       expect(await res.json()).toEqual(VIEW)
-      expect(jobs.start).toHaveBeenCalledWith(alice, 'mom@example.com')
+      expect(jobs.start).toHaveBeenCalledWith(alice, 'mom@example.com', 'Mom')
     })
 
     it('POST /backup/sync', async () => {

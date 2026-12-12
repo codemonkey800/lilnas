@@ -77,6 +77,8 @@ export class ImmichProvisioner {
   async ensure(input: {
     email: string
     slug: string
+    /** Labels the library "<name> iCloud"; plain "iCloud" without one. */
+    name?: string
     onUserCreated?: (user: { userId: string; email: string }) => Promise<void>
     knownCreatedUserId?: string | null
   }): Promise<EnsuredImmichAccount> {
@@ -122,7 +124,7 @@ export class ImmichProvisioner {
     } else {
       user = await this.client.createUser({
         email: input.email.trim(),
-        name: input.email.trim(),
+        name: input.name ?? input.email.trim(),
         // Discarded: the person gets a temporary password on request.
         password: randomString(ALPHANUMERIC, GENERATED_PASSWORD_LENGTH),
       })
@@ -135,7 +137,7 @@ export class ImmichProvisioner {
       ownLibrary ??
       (await this.client.createLibrary({
         ownerId: user.id,
-        name: LIBRARY_NAME,
+        name: input.name ? `${input.name} ${LIBRARY_NAME}` : LIBRARY_NAME,
         importPath,
       }))
     if (!ownLibrary) {

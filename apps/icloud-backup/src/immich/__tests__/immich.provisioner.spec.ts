@@ -89,6 +89,17 @@ describe('ImmichProvisioner', () => {
       expect(body.notify).toBe(false)
     })
 
+    it('labels the library and names the new user after the given name', async () => {
+      await provisioner.ensure({
+        email: 'shy@example.com',
+        slug: 'alice',
+        name: 'Shy',
+      })
+
+      expect(only(fake.users).name).toBe('Shy')
+      expect(only(fake.libraries).name).toBe('Shy iCloud')
+    })
+
     it('reuses an existing user without creating one', async () => {
       fake.users.push({ id: 'u-1', email: 'alice@example.com', name: 'Alice' })
       fake.libraries.length = 0

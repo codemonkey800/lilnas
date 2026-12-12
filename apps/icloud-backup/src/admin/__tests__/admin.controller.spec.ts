@@ -27,6 +27,7 @@ function account(over: Partial<Account>): Account {
     lilnasUserId: 'user_mom',
     lilnasEmail: 'mom@example.com',
     slug: 'mom',
+    displayName: null,
     appleId: 'mom@example.invalid',
     immichUserId: 'immich-1',
     immichLibraryId: 'lib-1',

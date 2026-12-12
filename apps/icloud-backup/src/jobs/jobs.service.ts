@@ -345,7 +345,11 @@ export class JobsService
   }
 
   /** First sign-in, or sign in again after the saved session expired. */
-  async start(user: JobUser, appleIdInput: string): Promise<BackupView> {
+  async start(
+    user: JobUser,
+    appleIdInput: string,
+    name?: string,
+  ): Promise<BackupView> {
     const appleId = appleIdInput.trim().toLowerCase()
     let account = await this.accounts.findByLilnasUserId(user.userId)
     if (account && (await this.jobsRepo.findActiveForAccount(account.id))) {
@@ -367,6 +371,12 @@ export class JobsService
       )
     }
     if (!account) account = await this.createAccount(user)
+    // Only used when the Immich library is created, so a later change is
+    // saved but does not rename a library that already exists.
+    if (name && account.displayName !== name) {
+      await this.accounts.setDisplayName(account.id, name)
+      account = { ...account, displayName: name }
+    }
     if (account.appleId !== appleId) {
       try {
         await this.accounts.setAppleId(account.id, appleId)
@@ -1418,6 +1428,7 @@ export class JobsService
             readConfig().immichPlusTag || undefined,
           ),
           slug: account.slug,
+          name: account.displayName ?? undefined,
           onUserCreated: user =>
             this.accounts.setImmichUser(run.accountId, user),
           knownCreatedUserId: account.immichCreatedByUs

@@ -75,6 +75,13 @@ export class AccountsRepo {
     }
   }
 
+  async setDisplayName(id: string, displayName: string): Promise<void> {
+    await this.db
+      .update(accounts)
+      .set({ displayName, updatedAt: new Date() })
+      .where(eq(accounts.id, id))
+  }
+
   /** Throws on a unique violation when another account has this Apple ID. */
   async setAppleId(id: string, appleId: string): Promise<void> {
     await this.db

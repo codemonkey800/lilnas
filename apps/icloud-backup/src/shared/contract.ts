@@ -78,6 +78,8 @@ export type JobView = z.infer<typeof JobViewSchema>
 
 export const BackupAccountViewSchema = z.object({
   appleId: z.string(),
+  // The name the Immich library is labelled with; null until one is given.
+  displayName: z.string().nullable(),
   // True once a download has started.
   appleIdLocked: z.boolean(),
   lastBackupAt: z.string().nullable(),
@@ -118,8 +120,22 @@ export type AdminAccountRow = z.infer<typeof AdminAccountRowSchema>
 
 const emailAddress = z.string().trim().toLowerCase().pipe(z.email())
 
-/** An email address, trimmed and lower-cased. */
-export const StartBackupBodySchema = z.object({ appleId: emailAddress })
+/** The name the Immich library is labelled with: "<name> iCloud". */
+export const DisplayNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(40)
+  .regex(/^[^\p{Cc}]+$/u)
+
+/**
+ * An email address, trimmed and lower-cased. `name` is optional because signing
+ * in again after the session expired only has the Apple ID to send.
+ */
+export const StartBackupBodySchema = z.object({
+  appleId: emailAddress,
+  name: DisplayNameSchema.optional(),
+})
 export type StartBackupBody = z.infer<typeof StartBackupBodySchema>
 
 /** Never trimmed: a password may begin or end with a space. */

@@ -43,7 +43,11 @@ export function SignIn({ view, actions, onBack }: SignInProps): JSX.Element {
   const retrying = job?.state === 'need_password'
   // A retry already told the server which Apple ID; it can't change here.
   const readOnlyId = Boolean(account?.appleIdLocked) || retrying
+  // The library label is only used when the Immich library is created, so a
+  // retry or an account that already has one is not asked again.
+  const askName = !retrying && !account?.immich
 
+  const [name, setName] = useState(account?.displayName ?? '')
   const [appleId, setAppleId] = useState(account?.appleId ?? '')
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -99,7 +103,11 @@ export function SignIn({ view, actions, onBack }: SignInProps): JSX.Element {
   const startsJob = !retrying
   const blocked = startsJob && view.lowDiskSpace
   const canSubmit =
-    !busy && !blocked && appleId.trim() !== '' && password !== ''
+    !busy &&
+    !blocked &&
+    appleId.trim() !== '' &&
+    password !== '' &&
+    (!askName || name.trim() !== '')
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
@@ -112,7 +120,7 @@ export function SignIn({ view, actions, onBack }: SignInProps): JSX.Element {
         await actions.submitPassword(password)
       } else {
         pending.set(password)
-        await actions.start(appleId.trim())
+        await actions.start(appleId.trim(), name.trim() || undefined)
       }
       setPassword('')
     } catch (err) {
@@ -144,6 +152,21 @@ export function SignIn({ view, actions, onBack }: SignInProps): JSX.Element {
           submit handler were missing. */}
       <form method="post" onSubmit={submit}>
         <div className="mt-5 flex flex-col gap-4">
+          {askName ? (
+            <Field
+              hint={`Shown in Immich as "${name.trim() || 'Name'} iCloud"`}
+              label="Your name"
+            >
+              <Input
+                autoComplete="given-name"
+                disabled={busy}
+                maxLength={40}
+                name="name"
+                value={name}
+                onChange={event => setName(event.target.value)}
+              />
+            </Field>
+          ) : null}
           <Field hint="The email you use for iCloud" label="Apple ID">
             <Input
               autoCapitalize="none"

@@ -69,6 +69,8 @@ async function signIn(
   user: ReturnType<typeof userEvent.setup>,
   appleId = 'nobody@example.invalid',
 ): Promise<void> {
+  const name = screen.queryByLabelText('Your name')
+  if (name) await user.type(name, 'Shy')
   const id = screen.getByLabelText('Apple ID')
   if (!id.hasAttribute('readonly')) {
     await user.clear(id)
@@ -171,7 +173,10 @@ describe('sign-in screens', () => {
       await signIn(user, 'nobody@example.invalid')
 
       expect(actions.start).toHaveBeenCalledTimes(1)
-      expect(actions.start).toHaveBeenCalledWith('nobody@example.invalid')
+      expect(actions.start).toHaveBeenCalledWith(
+        'nobody@example.invalid',
+        'Shy',
+      )
       expect(actions.submitPassword).not.toHaveBeenCalled()
 
       rerender(<Screen actions={actions} view={viewWith('need_password')} />)

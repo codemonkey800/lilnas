@@ -37,6 +37,7 @@ const view = {
   lowDiskSpace: false,
   account: {
     appleId: 'alice@icloud.com',
+    displayName: 'Alice',
     appleIdLocked: true,
     lastBackupAt: null,
     totalItems: 0,
@@ -57,12 +58,25 @@ describe('StartBackupBodySchema', () => {
     ).toEqual({ appleId: 'alice@icloud.com' })
   })
 
-  it.each([{ appleId: 'not-an-email' }, { appleId: '' }, {}])(
-    'refuses %j',
-    body => {
-      expect(StartBackupBodySchema.safeParse(body).success).toBe(false)
-    },
-  )
+  it('trims the optional name and leaves it out when absent', () => {
+    expect(
+      StartBackupBodySchema.parse({ appleId: 'a@b.co', name: '  Shy ' }),
+    ).toEqual({ appleId: 'a@b.co', name: 'Shy' })
+    expect(StartBackupBodySchema.parse({ appleId: 'a@b.co' })).toEqual({
+      appleId: 'a@b.co',
+    })
+  })
+
+  it.each([
+    { appleId: 'not-an-email' },
+    { appleId: '' },
+    {},
+    { appleId: 'a@b.co', name: '   ' },
+    { appleId: 'a@b.co', name: 'x'.repeat(41) },
+    { appleId: 'a@b.co', name: 'Sh\ny' },
+  ])('refuses %j', body => {
+    expect(StartBackupBodySchema.safeParse(body).success).toBe(false)
+  })
 })
 
 describe('PasswordBodySchema', () => {

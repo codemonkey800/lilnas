@@ -86,6 +86,7 @@ export function toBackupView(input: {
     account: account
       ? {
           appleId: account.appleId ?? '',
+          displayName: account.displayName,
           appleIdLocked: input.appleIdLocked,
           lastBackupAt: account.lastBackupAt
             ? account.lastBackupAt.toISOString()

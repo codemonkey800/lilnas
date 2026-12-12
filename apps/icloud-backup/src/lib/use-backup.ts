@@ -27,7 +27,7 @@ export function backupSocketUrl(
 
 /** Every call throws `ApiError` on failure and sets the view on success. */
 export interface BackupActions {
-  start: (appleId: string) => Promise<BackupView>
+  start: (appleId: string, name?: string) => Promise<BackupView>
   sync: () => Promise<BackupView>
   submitPassword: (password: string) => Promise<BackupView>
   submitCode: (code: string) => Promise<BackupView>
@@ -166,7 +166,7 @@ export function useBackup(): UseBackup {
     }
 
     return {
-      start: appleId => apply(startBackup({ appleId })),
+      start: (appleId, name) => apply(startBackup({ appleId, name })),
       sync: () => apply(syncBackup()),
       submitPassword: password => apply(submitPassword({ password })),
       submitCode: code => apply(submitCode({ code })),

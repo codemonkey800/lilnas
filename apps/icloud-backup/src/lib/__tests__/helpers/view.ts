@@ -36,6 +36,7 @@ export function makeView(
     lowDiskSpace: false,
     account: {
       appleId: 'nobody@example.invalid',
+      displayName: null,
       appleIdLocked: false,
       lastBackupAt,
       totalItems: 0,

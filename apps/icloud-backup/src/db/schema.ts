@@ -27,6 +27,8 @@ export const accounts = pgTable('accounts', {
   lilnasEmail: text('lilnas_email').notNull(),
   /** Folder name under PHOTOS_ROOT. */
   slug: text('slug').notNull().unique(),
+  /** First name shown on the Immich library ("<name> iCloud"). */
+  displayName: text('display_name'),
   appleId: text('apple_id').unique(),
   immichUserId: text('immich_user_id'),
   immichLibraryId: text('immich_library_id'),

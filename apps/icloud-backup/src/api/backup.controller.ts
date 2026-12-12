@@ -44,8 +44,8 @@ export class BackupController {
     @CurrentUser() user: ForwardedUser,
     @Body() body: unknown,
   ): Promise<BackupView> {
-    const { appleId } = parseBody(StartBackupBodySchema, body)
-    return this.jobs.start(await this.users.resolve(user), appleId)
+    const { appleId, name } = parseBody(StartBackupBodySchema, body)
+    return this.jobs.start(await this.users.resolve(user), appleId, name)
   }
 
   @Post('sync')
