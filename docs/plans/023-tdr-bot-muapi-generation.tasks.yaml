@@ -1107,7 +1107,8 @@ phases:
         files:
           - apps/tdr-bot/src/messages/llm/llm-orchestration.service.ts
           - apps/tdr-bot/src/messages/llm/__tests__/append-to-thread.test.ts
-        status: todo
+        status: done
+        commit: 6f7915eefa4584454bd36c964fdaa57279394945
         body: |-
           A background job finishes minutes after the turn that started it. Its result has to
           land in the channel's conversation history, so "now make it darker" has something to

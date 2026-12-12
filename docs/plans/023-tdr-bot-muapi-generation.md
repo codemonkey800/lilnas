@@ -437,3 +437,10 @@ No commits: nothing to integrate.
 - The fixture has no disabled models, so the disabled-model test adds one to a copy of the catalog.
 - The fixture has 37 models and 32 are listable. Four are other categories, and `flux-3-image-to-image` is coming soon.
 - `families()` returns `{ family, count, fromUsd }` sorted by family name.
+
+### 2026-12-12 · T14 · done
+appendToThread({ channelId, messages, followUp? }) takes withThreadLock(threadIdFor({channelId})), reads state with getState, then calls app.updateState(config, { messages: [...messages, ...pruneHistory(existing+new)], pendingFollowUps? }, 'finalize'). The 'finalize' asNode leaves the thread finished, so the next turn starts at the router.
+pendingFollowUps is a plain last-value channel, so the method writes back the merged map: existing entries kept, [userId] replaced with { skill, data, createdAt: Date.now() }. Without followUp it doesn't write the channel.
+Messages without an id get randomUUID(), as the skill node does. Callers needn't set ids.
+Expired follow-ups are not dropped on append (only turns drop them). The 5-minute TTL is measured from createdAt, so a background job's question is live for 5 minutes after the append.
+Tests that run several turns on one thread must mock nanoid with a counter, as llm-orchestration.integration.test.ts does. The global mock gives every human message the same id and each turn overwrites the earlier ones.
