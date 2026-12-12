@@ -1026,7 +1026,8 @@ phases:
           - apps/tdr-bot/src/messages/llm/__tests__/llm-orchestration.integration.test.ts
           - apps/tdr-bot/src/llm/graph/
           - apps/tdr-bot/src/llm/skills/skill.interface.ts
-        status: todo
+        status: done
+        commit: db3a3ce2f84f75836e1adab0831a53ed8053d70c
         body: |-
           Today `apps/tdr-bot/src/messages/handlers/chat.handler.ts` passes only
           `message.content` to `LLMOrchestrationService.sendMessage`, so images and videos a

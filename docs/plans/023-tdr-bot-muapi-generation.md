@@ -331,3 +331,12 @@ Model role `generation` (default gpt-6.1-sol) is usable as llm.call({ role: 'gen
 - `listByStatus` orders by `createdAt` ascending, so the oldest jobs come first. The spec gave no ordering. `findByDeliveryMessageId` uses `limit(1)`.
 - `schema.ts` imports types from `src/generation/generation.types` with `import type`. That file has no imports, so there is no cycle.
 - `nanoid` is globally mocked in `src/__tests__/setup.ts`, so `newJobId` is only tested for its `gen_` prefix.
+
+### 2026-12-12 · T13 · done
+- `SkillInput.media` / `SkillInput.replyTo` are optional and filled from untracked graph state, so they never carry into a later turn.
+- Stored human messages hold `additional_kwargs.media: StoredMedia[]` only when the turn had media. The URL is dropped, and the IDs (`channelId`, `messageId`, `attachmentId`) are what a later turn needs to re-fetch the message.
+- Attachment kind uses a known content type first. The extension is used only when the content type is missing or `application/octet-stream`. So `image.png` with `application/pdf` is left out.
+- `ReplyContext.content` is the raw `content` of the replied-to message. `fromBot` compares the replied-to author id with `client.user.id`.
+- Extra helpers beyond the spec: `toStoredMedia` (used by `sendMessage`) and `describeMedia` (builds the router line). Both are in `message-media.ts`.
+- The router line is appended to the classify system prompt, e.g. "The message has 1 image and 1 video attached." and/or "The message replies to one with 1 image attached."
+- Callers without media (graph-test, playground) are unchanged. Only the scoped jest paths were run, with `--maxWorkers=2`.
