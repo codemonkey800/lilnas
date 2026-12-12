@@ -719,7 +719,8 @@ phases:
           - T2
         files:
           - apps/tdr-bot/src/generation/request/
-        status: todo
+        status: done
+        commit: c46d501f1b632c8ba9184fcee21b3bf714de12ac
         body: |-
           Pure functions, in `apps/tdr-bot/src/generation/request/`, that turn a MuAPI model
           schema and what the user supplied into a request body, or say why they cannot. No

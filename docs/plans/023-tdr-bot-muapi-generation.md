@@ -444,3 +444,30 @@ pendingFollowUps is a plain last-value channel, so the method writes back the me
 Messages without an id get randomUUID(), as the skill node does. Callers needn't set ids.
 Expired follow-ups are not dropped on append (only turns drop them). The 5-minute TTL is measured from createdAt, so a background job's question is live for 5 minutes after the append.
 Tests that run several turns on one thread must mock nanoid with a counter, as llm-orchestration.integration.test.ts does. The global mock gives every human message the same id and each turn overwrites the earlier ones.
+
+### 2026-12-12 · T9 · done
+All seven functions are implemented as specified, and I added the extras below.
+
+Decisions I made:
+- `FieldSpec` gained two optional flags. `endFrame` marks `last_image` and `end_image_url`. `unsupportedMedia` marks audio, mask and other media-looking fields. `describeFields` leaves out both media and unsupported fields.
+- Unsupported-media detection is by name suffix (`_url`, `_urls`, `_list`) plus the plural words `images`, `videos`, `audios`, `masks` and `files`, and by a non-standard `field` hint. Bare words are deliberately not matched, because happywan's `audio` is a boolean.
+- End-frame slots count toward image capacity. Placement fills them only after `image_url` and `images_list` are used up.
+- If a required `image_url` has no source image, the first reference image takes it, even when `images_list` exists. The task text only covered models with no `images_list`.
+- Failure sentences:
+  - "<model> takes no reference images", "<model> takes no reference videos" and "<model> takes only one source video".
+  - "<model> takes no source image" and "<model> takes no source video".
+  - "<model> takes at most N reference images".
+  - "this model needs a source video" and "this model needs a source image" (also used when a required `images_list` is empty).
+  - "<model> requires <field>, which this bot cannot fill in".
+- `mediaCapacity` and `mediaCapacityFromList` return max 0 and required false for both kinds when a required media field is unsupported. The list version assumes `images_list` holds 4, since the list entry has no `maxItems`.
+- `buildBody`:
+  - Values for media fields are ignored, so only `placeMedia` output can set them.
+  - Null and undefined values count as not given.
+  - It also coerces `'true'` and `'false'` strings for boolean fields.
+  - Issue messages are full sentences that include the field name, for example "width must be at most 2048".
+- `findAlternatives`:
+  - It also excludes a model that requires a media kind the user is not supplying.
+  - Sort order is same family, then cheapest, then name. The category is already equal, so the "same task type" tier is the filter.
+  - The default limit is 5.
+  - For video plus one reference image near happywan, it returns `wan2.7-video-edit` ($0.10), then `happy-horse-1.1-video-edit` ($0.70).
+- If a schema has no `properties`, `parseInputSpec` falls back to the list entry's `input_fields` as untyped fields.
