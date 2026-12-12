@@ -412,3 +412,28 @@ Caveat for the later task: yt-dlp (2026.12.06, in lilnas-download-1) failed on r
 Cleanup: both jobs deleted via DELETE /download/videos/:id (200, downloadUrls cleared, files now 404). Throwaway containers and temp files removed. Nothing committed; tree clean.
 
 No commits: nothing to integrate.
+
+### 2026-12-12 · T8 · done
+- Not wired into `app.module.ts`. That is outside this task's files, so the wiring task needs to add `MuapiCatalogService` as a provider.
+- The constructor is `(client: MuapiClient, @Optional() options?: { now?: () => number })`. Nest injects `undefined` for the options, so the clock defaults to `Date.now`. Tests pass `{ now }`.
+- `list()` keeps only the five task types, enabled and not coming soon. It sorts by family, then price, then name.
+- `list({ query })` needs every query word to appear as part of a word in the model's name, family or description. `list({ family })` ignores case and punctuation.
+- `get(name)` looks in the filtered list, so a coming-soon or disabled model returns null.
+- `detail()` calls `client.getModel` for any name, listed or not. A cold failure, such as MODEL_NOT_FOUND, is not remembered.
+- `size()` counts the filtered list, not the raw 920 models.
+- Cache rules: the list lives 6 hours and details 1 hour per model. After that, callers get the old value while one shared background fetch replaces it. A failed refresh keeps the old value and is not retried for 60 seconds. With nothing cached, the failure propagates and the next call tries again. Failed background refreshes are logged as `warn`.
+- `resolve()` order:
+  1. A query whose letters and digits equal a model's name is `exact`, whatever the task type. If several names collapse to the same string, the literal name wins, then the preferred task type, then the cheapest.
+  2. Otherwise each query word scores 10 for an equal word in the name or family and 5 for a partial match.
+     - A partial match is a word of 3 or more letters inside a longer word, like "wan" inside "happywan".
+     - Each name word the query never mentioned costs 1, and a match on the preferred task type adds 3.
+  3. Models within 5 points of the best are candidates. Ties go to the cheaper model. One candidate is `exact`, two to five are `ambiguous`, and none is `none` with the 3 cheapest models of the task type (or of all types).
+  4. The preferred task type only reorders. It never excludes models.
+- The brief's cases hold against the fixture:
+  - "wan video edit" is ambiguous between `wan2.7-video-edit` and `happywan-prime-video-edit`.
+  - "flux schnell" is exact.
+  - "happy horse video edit" is exact `happy-horse-1.1-video-edit`.
+  - "banana unicorn" is none.
+- The fixture has no disabled models, so the disabled-model test adds one to a copy of the catalog.
+- The fixture has 37 models and 32 are listable. Four are other categories, and `flux-3-image-to-image` is coming soon.
+- `families()` returns `{ family, count, fromUsd }` sorted by family name.

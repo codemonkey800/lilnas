@@ -648,7 +648,8 @@ phases:
           - T2
         files:
           - apps/tdr-bot/src/generation/catalog/
-        status: todo
+        status: done
+        commit: 0a127b39e01848df02a7956ae9d76af7b7bf94a6
         body: |-
           MuAPI's catalog has about 920 models and is about 710 KB, so it is fetched rarely,
           kept in memory and never put in a prompt. Write
