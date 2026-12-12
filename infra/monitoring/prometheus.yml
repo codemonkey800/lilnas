@@ -11,6 +11,26 @@ scrape_configs:
     static_configs:
       - targets: ['node-exporter:9100']
 
+  # lilnas-gpu, scraped over the LAN (exporters in infra/gpu/monitoring). The
+  # box suspends after 30 idle minutes, so up == 0 on these two jobs is normal
+  # while it sleeps: dashboards read it as Asleep, and the Overview's down
+  # count leaves host="lilnas-gpu" out. Scrapes never wake it (WoL is
+  # magic-packet only). The short timeout keeps a sleeping target from holding
+  # a scrape slot for the default 10s.
+  - job_name: gpu-node
+    scrape_timeout: 5s
+    static_configs:
+      - targets: ['192.168.1.97:9100']
+        labels:
+          host: lilnas-gpu
+
+  - job_name: gpu-nvidia
+    scrape_timeout: 5s
+    static_configs:
+      - targets: ['192.168.1.97:9835']
+        labels:
+          host: lilnas-gpu
+
   - job_name: cadvisor
     static_configs:
       - targets: ['cadvisor:8080']

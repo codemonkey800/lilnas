@@ -1,0 +1,109 @@
+// lilnas-gpu's log shipper: every Docker container's output and the systemd
+// journal, pushed to Loki on lilnas. Mirrors infra/monitoring/config.alloy
+// minus the Traefik and nexus-code stages. Every stream carries
+// host="lilnas-gpu". The journal is service="gpu-host", not "host", so the
+// Security dashboard and the SSH alert rules (which select {service="host"})
+// only ever see lilnas. See docs/logging.md.
+
+discovery.docker "containers" {
+	host             = "unix:///var/run/docker.sock"
+	refresh_interval = "15s"
+}
+
+discovery.relabel "containers" {
+	targets = []
+
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/(.*)"
+		target_label  = "container"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_log_stream"]
+		target_label  = "stream"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		target_label  = "service"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+		target_label  = "compose_project"
+	}
+}
+
+loki.source.docker "containers" {
+	host          = "unix:///var/run/docker.sock"
+	targets       = discovery.docker.containers.targets
+	relabel_rules = discovery.relabel.containers.rules
+	forward_to    = [loki.process.containers.receiver]
+}
+
+loki.process "containers" {
+	stage.json {
+		expressions = {
+			level  = "level",
+			logger = "context",
+		}
+	}
+
+	stage.labels {
+		values = {
+			level  = "",
+			logger = "",
+		}
+	}
+
+	forward_to = [loki.write.lilnas.receiver]
+}
+
+// Docker containers log to json-file, not journald, so this is host services
+// only and does not duplicate the block above.
+loki.relabel "journal" {
+	forward_to = []
+
+	// Program name rather than the systemd unit: sudo and login messages are
+	// filed under a per-session scope unit, one Loki stream per login.
+	rule {
+		source_labels = ["__journal_syslog_identifier"]
+		target_label  = "identifier"
+	}
+
+	rule {
+		source_labels = ["__journal_priority_keyword"]
+		target_label  = "level"
+	}
+}
+
+loki.source.journal "host" {
+	path = "/var/log/journal"
+	// How far back to read on the very first start. After that Alloy resumes
+	// from its saved cursor, including after a suspend.
+	max_age       = "72h"
+	relabel_rules = loki.relabel.journal.rules
+	labels        = {
+		job     = "journal",
+		service = "gpu-host",
+	}
+	forward_to = [loki.write.lilnas.receiver]
+}
+
+// The box suspends after 30 idle minutes and wakes on demand. While a push
+// fails (lilnas down, network not back yet after a resume) the endpoint
+// retries forever, at most a minute apart, and the sources pause behind it
+// instead of dropping lines. Suspend freezes the process, so the pending batch
+// survives it; only a restart mid-outage loses what was in memory. A 4xx other
+// than 429 (for example the allowlist answering 403) is not retried.
+loki.write "lilnas" {
+	endpoint {
+		url                 = "https://loki.lilnas.io/loki/api/v1/push"
+		max_backoff_period  = "1m"
+		max_backoff_retries = 0
+	}
+	external_labels = {
+		host = "lilnas-gpu",
+	}
+}

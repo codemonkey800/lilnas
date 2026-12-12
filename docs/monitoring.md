@@ -1,6 +1,6 @@
 # Monitoring
 
-Metrics go to Prometheus (kept 90 days), logs go to Loki (see `docs/logging.md`), and both are read in Grafana at `https://grafana.lilnas.io`. Eleven dashboards are provisioned from files in the repo; the Overview is the home page. Five security alert rules post to the Discord channel `#tdr-alerts` (see Alerting).
+Metrics go to Prometheus (kept 90 days), logs go to Loki (see `docs/logging.md`), and both are read in Grafana at `https://grafana.lilnas.io`. Twelve dashboards are provisioned from files in the repo; the Overview is the home page. The GPU box `lilnas-gpu` (`192.168.1.97`) is scraped over the LAN and pushes its logs to the same Loki; it sleeps when idle, so its data has gaps by design (see GPU box). Five security alert rules post to the Discord channel `#tdr-alerts` (see Alerting).
 
 ```mermaid
 flowchart LR
@@ -9,8 +9,10 @@ flowchart LR
   edge["Traefik, MinIO, Immich"] --> prom
   media["Sonarr, Radarr, SABnzbd<br/>via exportarr"] --> prom
   pg["Postgres x3<br/>via postgres_exporter"] --> prom
+  gpu["lilnas-gpu over the LAN<br/>node-exporter, nvidia_gpu_exporter"] --> prom
   logs["Container output, Traefik access log,<br/>host journal (Alloy)"] --> loki["Loki<br/>90 days"]
-  prom --> grafana["Grafana<br/>11 dashboards"]
+  gpulogs["lilnas-gpu Alloy<br/>push via Traefik"] --> loki
+  prom --> grafana["Grafana<br/>12 dashboards"]
   loki --> grafana
   grafana -->|"alert rules"| discord["Discord #tdr-alerts"]
 ```
@@ -32,12 +34,13 @@ Files are in `infra/monitoring/grafana/provisioning/dashboards/json/`. Data sour
 | Postgres       | `lilnas-postgres`       | `postgres.json`       | Connections, cache, locks, size, vacuum, WAL/checkpoints and per-server error logs for the three Postgres servers | Prometheus, Loki |
 | Security       | `lilnas-security`       | `security.json`       | SSH, sshguard and sudo activity, web errors and probes, sign-ins (variable `ip`)                                  | Loki             |
 | Logs           | `lilnas-logs`           | `logs.json`           | Log volume and a searchable stream per service                                                                    | Loki             |
+| GPU Box        | `lilnas-gpu`            | `gpu.json`            | Is lilnas-gpu awake, how often it wakes, what keeps it up; GPU and CPU load, power, temperatures, its logs        | Prometheus, Loki |
 
 The home page is set by `GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH` on the Grafana service. Grafana redirects `/` to `/d/default-home-dashboard/overview`, which is expected.
 
 ## Scrape jobs and exporters
 
-Jobs are in `infra/monitoring/prometheus.yml`; the containers are in `infra/monitoring.yml`. None of the exporters publish a port: Prometheus reaches them on the compose network.
+Jobs are in `infra/monitoring/prometheus.yml`; the containers are in `infra/monitoring.yml`. None of the lilnas exporters publish a port: Prometheus reaches them on the compose network. The two `gpu-*` jobs scrape the GPU box over the LAN instead.
 
 | Job                                                    | Target                                                                     | Image                                                   | Needs                                                                                                        |
 | ------------------------------------------------------ | -------------------------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -53,10 +56,22 @@ Jobs are in `infra/monitoring/prometheus.yml`; the containers are in `infra/moni
 | `sabnzbd` (60s)                                        | `exportarr-sabnzbd:9709`                                                   | `ghcr.io/onedr0p/exportarr:v2.3.0`                      | API key file `infra/.env.exportarr-sabnzbd`                                                                  |
 | `immich`                                               | `immich:8081` (`component=api`), `immich:8082` (`component=microservices`) | Immich (`infra/immich.yml`)                             | `IMMICH_TELEMETRY_INCLUDE: all` and `IMMICH_HOST: 0.0.0.0` (v3.4.x answers scrapes with 400 without it)      |
 | `postgres`                                             | `postgres-exporter-<server>:9187`, label `server`                          | `quay.io/prometheuscommunity/postgres-exporter:v0.21.1` | The `lilnas_monitor` role on each server; `.env.postgres-exporter`                                           |
+| `gpu-node` (5s timeout)                                | `192.168.1.97:9100`, label `host=lilnas-gpu`                               | `prom/node-exporter:v1.12.1`, on the box                | Runs as root for RAPL; `idle-suspend.sh` writes the `lilnas_gpu_*` textfile metrics                          |
+| `gpu-nvidia` (5s timeout)                              | `192.168.1.97:9835`, label `host=lilnas-gpu`                               | `utkuozdemir/nvidia_gpu_exporter:1.4.1`, on the box     | The NVIDIA container toolkit on the box                                                                      |
 
 - **Postgres servers:** `tdr-bot-db`, `icloud-backup-db` and `immich-database`, one exporter each. Download and auth use SQLite, so they have none. `pg_up` is `0` until the role exists.
 - **Exportarr:** `ENABLE_ADDITIONAL_METRICS` stays off. For Sonarr it makes scrapes about 8x slower, and for Radarr it adds nothing.
+- **`node_*` on lilnas dashboards:** every lilnas query selects `job="node-exporter"`, because the box's node-exporter exports the same metric names (its btrfs root would otherwise be added to the Storage totals). Keep that matcher on new panels.
 - **Immich:** the exposed business metric is `immich_users_total`, plus per-repository duration histograms and the `system_*` and `process_*` OpenTelemetry metrics. There are no `http_server_*` series.
+
+## GPU box
+
+`lilnas-gpu` suspends itself after 30 idle minutes and is woken on demand (`infra/gpu/README.md`). Its exporters and Alloy run on the box as compose project `lilnas-gpu` (`infra/gpu/monitoring/`), installed by hand over SSH; a push to `main` never deploys them.
+
+- **Asleep is not down.** While it sleeps both `gpu-*` jobs are `up == 0` and every box series goes stale. The Overview's "Scrape targets" panels leave out `host="lilnas-gpu"` and show the box in its own Awake/Asleep tile instead. No alert covers it.
+- **Event-driven panels.** Every GPU Box panel except the state row is empty for stretches the box slept, and `check-dashboards.mjs live` reports them `EMPTY (event-driven)` when it slept through the whole range.
+- **Monitoring does not keep it awake.** Neither exporter is a GPU compute process and GPU utilisation stays at 0, so the idle check ignores them; scrapes and log pushes do not wake it (magic-packet WoL only).
+- **Wakes** count the times `up{job="gpu-node"}` went from 0 to 1. `lilnas_gpu_last_suspend_timestamp_seconds` only records suspends by the idle timer.
 
 ## Alerting
 
@@ -156,26 +171,28 @@ Both run on this host without arguments for every dashboard. `live` needs the `l
 
 ### What a push redeploys
 
-| Change                                                                  | Deploy action                                           |
-| ----------------------------------------------------------------------- | ------------------------------------------------------- |
-| A file under `infra/monitoring/grafana/provisioning/`                   | Force-recreates Grafana                                 |
-| `infra/monitoring/prometheus.yml`                                       | Force-recreates Prometheus                              |
-| `infra/monitoring/config.alloy`, `loki.yml`                             | Force-recreates Alloy or Loki                           |
-| `infra/monitoring.yml`                                                  | `up -d` for its services; only changed ones restart     |
-| An encrypted `infra/.env.exportarr-*` or `.env.postgres-exporter`       | Re-decrypts, then `up -d` for the services that load it |
-| `infra/.env.grafana` or `infra/monitoring/grafana/grafana-defaults.env` | Re-decrypts if needed, then `up -d grafana`             |
+| Change                                                                  | Deploy action                                                  |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------- |
+| A file under `infra/monitoring/grafana/provisioning/`                   | Force-recreates Grafana                                        |
+| `infra/monitoring/prometheus.yml`                                       | Force-recreates Prometheus                                     |
+| `infra/monitoring/config.alloy`, `loki.yml`                             | Force-recreates Alloy or Loki                                  |
+| `infra/gpu/**`                                                          | Nothing: install it on the box by hand (`infra/gpu/README.md`) |
+| `infra/monitoring.yml`                                                  | `up -d` for its services; only changed ones restart            |
+| An encrypted `infra/.env.exportarr-*` or `.env.postgres-exporter`       | Re-decrypts, then `up -d` for the services that load it        |
+| `infra/.env.grafana` or `infra/monitoring/grafana/grafana-defaults.env` | Re-decrypts if needed, then `up -d grafana`                    |
 
 Validate before pushing:
 
 ```bash
 docker run --rm -v "$PWD/infra/monitoring/prometheus.yml:/p.yml:ro" --entrypoint promtool prom/prometheus:v3.15.0 check config /p.yml
 docker compose -f infra/monitoring.yml config -q --no-env-resolution
-pnpm exec prettier -c infra/monitoring infra/monitoring.yml docs
+docker compose -f infra/gpu/monitoring/docker-compose.yml config -q
+pnpm exec prettier -c infra/monitoring infra/monitoring.yml infra/gpu docs
 ```
 
 ## Checking a deploy
 
-- **Targets:** `https://prometheus.lilnas.io/targets` lists every job. All should be `UP`. The Overview's "Targets that are down" panel shows the same.
+- **Targets:** `https://prometheus.lilnas.io/targets` lists every job. All should be `UP`, except `gpu-node` and `gpu-nvidia` while the box sleeps. The Overview's "Targets that are down" panel shows the same.
 - **Dashboards:** run `node infra/monitoring/scripts/check-dashboards.mjs live`. The summary should show no `ERROR`.
 - **Provisioning:** `docker compose -p lilnas logs grafana` shows a rejected dashboard or alerting file with the reason.
 - **Alert rules:** `https://grafana.lilnas.io/alerting/list` shows the five rules in folder Security; each should be Normal with health OK, not Error.

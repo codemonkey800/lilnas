@@ -31,7 +31,7 @@
       "id": 1,
       "type": "stat",
       "title": "Scrape targets up / total",
-      "description": "Prometheus scrape targets that answered the last scrape, and how many exist. A target that is down is listed in the table to the right.",
+      "description": "Prometheus scrape targets that answered the last scrape, and how many exist. A target that is down is listed in the table to the right. lilnas-gpu's two targets are left out: they are down whenever the box sleeps (see the GPU box tile).",
       "gridPos": {
         "h": 4,
         "w": 4,
@@ -52,13 +52,13 @@
         {
           "refId": "A",
           "instant": true,
-          "expr": "sum(up) or vector(0)",
+          "expr": "sum(up{host!=\"lilnas-gpu\"}) or vector(0)",
           "legendFormat": "up"
         },
         {
           "refId": "B",
           "instant": true,
-          "expr": "count(up) or vector(0)",
+          "expr": "count(up{host!=\"lilnas-gpu\"}) or vector(0)",
           "legendFormat": "total"
         }
       ],
@@ -97,7 +97,7 @@
       "id": 2,
       "type": "stat",
       "title": "Scrape targets down",
-      "description": "Scrape targets with up == 0. Green only at 0.",
+      "description": "Scrape targets with up == 0. Green only at 0. Leaves out lilnas-gpu, which is down by design while it sleeps.",
       "gridPos": {
         "h": 4,
         "w": 3,
@@ -118,7 +118,7 @@
         {
           "refId": "A",
           "instant": true,
-          "expr": "count(up == 0) or vector(0)"
+          "expr": "count(up{host!=\"lilnas-gpu\"} == 0) or vector(0)"
         }
       ],
       "fieldConfig": {
@@ -160,7 +160,7 @@
       "id": 3,
       "type": "table",
       "title": "Targets that are down",
-      "description": "Event-driven: has rows only while a scrape target is down (up == 0); shows \"none\" otherwise.",
+      "description": "Event-driven: has rows only while a scrape target is down (up == 0); shows \"none\" otherwise. lilnas-gpu is left out: it is down whenever it sleeps.",
       "gridPos": {
         "h": 4,
         "w": 6,
@@ -181,7 +181,7 @@
         {
           "refId": "A",
           "instant": true,
-          "expr": "up == 0",
+          "expr": "up{host!=\"lilnas-gpu\"} == 0",
           "format": "table"
         }
       ],
@@ -256,7 +256,7 @@
         {
           "refId": "A",
           "instant": true,
-          "expr": "sum(node_btrfs_device_errors_total) or vector(0)"
+          "expr": "sum(node_btrfs_device_errors_total{job=\"node-exporter\"}) or vector(0)"
         }
       ],
       "fieldConfig": {
@@ -833,7 +833,7 @@
         {
           "refId": "A",
           "instant": true,
-          "expr": "sort_desc(((1 - node_filesystem_avail_bytes{fstype=\"btrfs\"} / node_filesystem_size_bytes{fstype=\"btrfs\"}) * 100) * on(mountpoint) group_left(volume) lilnas_storage_volume or on(mountpoint) label_replace(((1 - node_filesystem_avail_bytes{fstype=\"btrfs\"} / node_filesystem_size_bytes{fstype=\"btrfs\"}) * 100), \"volume\", \"$1\", \"mountpoint\", \"(.*)\"))",
+          "expr": "sort_desc(((1 - node_filesystem_avail_bytes{job=\"node-exporter\", fstype=\"btrfs\"} / node_filesystem_size_bytes{job=\"node-exporter\", fstype=\"btrfs\"}) * 100) * on(mountpoint) group_left(volume) lilnas_storage_volume or on(mountpoint) label_replace(((1 - node_filesystem_avail_bytes{job=\"node-exporter\", fstype=\"btrfs\"} / node_filesystem_size_bytes{job=\"node-exporter\", fstype=\"btrfs\"}) * 100), \"volume\", \"$1\", \"mountpoint\", \"(.*)\"))",
           "legendFormat": "{{volume}}"
         }
       ],
@@ -1378,7 +1378,7 @@
         {
           "refId": "A",
           "instant": true,
-          "expr": "100 - (avg(irate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100)"
+          "expr": "100 - (avg(irate(node_cpu_seconds_total{job=\"node-exporter\", mode=\"idle\"}[5m])) * 100)"
         }
       ],
       "fieldConfig": {
@@ -1447,7 +1447,7 @@
         {
           "refId": "A",
           "instant": true,
-          "expr": "(1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100"
+          "expr": "(1 - node_memory_MemAvailable_bytes{job=\"node-exporter\"} / node_memory_MemTotal_bytes{job=\"node-exporter\"}) * 100"
         }
       ],
       "fieldConfig": {
@@ -1516,7 +1516,7 @@
         {
           "refId": "A",
           "instant": true,
-          "expr": "node_load5 / on() count(count by (cpu) (node_cpu_seconds_total))"
+          "expr": "node_load5{job=\"node-exporter\"} / on() count(count by (cpu) (node_cpu_seconds_total{job=\"node-exporter\"}))"
         }
       ],
       "fieldConfig": {
@@ -1661,6 +1661,81 @@
             "steps": [
               {
                 "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": ["lastNotNull"]
+        }
+      }
+    },
+    {
+      "id": 26,
+      "type": "stat",
+      "title": "GPU box",
+      "description": "Whether lilnas-gpu answered its last scrape. Asleep is normal: it suspends after 30 idle minutes and wakes on demand (scripts/wake-gpu.sh).",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 20
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "links": [
+        {
+          "title": "Open GPU Box",
+          "url": "/d/lilnas-gpu"
+        }
+      ],
+      "targets": [
+        {
+          "refId": "A",
+          "instant": true,
+          "expr": "max(up{job=\"gpu-node\"}) or vector(0)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "links": [
+            {
+              "title": "Open GPU Box",
+              "url": "/d/lilnas-gpu"
+            }
+          ],
+          "unit": "none",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Asleep",
+                  "color": "text",
+                  "index": 0
+                },
+                "1": {
+                  "text": "Awake",
+                  "color": "green",
+                  "index": 1
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
                 "value": null
               }
             ]

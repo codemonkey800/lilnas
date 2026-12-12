@@ -531,7 +531,7 @@
       },
       "targets": [
         {
-          "expr": "sort(node_filesystem_avail_bytes{fstype=\"btrfs\"} * on(mountpoint) group_left(volume) lilnas_storage_volume{name=~\"tv|movies|downloads|photos\"})",
+          "expr": "sort(node_filesystem_avail_bytes{job=\"node-exporter\", fstype=\"btrfs\"} * on(mountpoint) group_left(volume) lilnas_storage_volume{name=~\"tv|movies|downloads|photos\"})",
           "legendFormat": "{{volume}}",
           "refId": "A"
         }
@@ -579,7 +579,7 @@
         {
           "refId": "A",
           "instant": true,
-          "expr": "sort_desc((1 - node_filesystem_avail_bytes{fstype=\"btrfs\"} / node_filesystem_size_bytes{fstype=\"btrfs\"}) * 100 * on(mountpoint) group_left(volume) lilnas_storage_volume{name=~\"tv|movies|downloads|photos\"})",
+          "expr": "sort_desc((1 - node_filesystem_avail_bytes{job=\"node-exporter\", fstype=\"btrfs\"} / node_filesystem_size_bytes{job=\"node-exporter\", fstype=\"btrfs\"}) * 100 * on(mountpoint) group_left(volume) lilnas_storage_volume{name=~\"tv|movies|downloads|photos\"})",
           "legendFormat": "{{volume}}"
         }
       ],
@@ -2860,7 +2860,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (component)(process_cpu_utilization{job=\"immich\"}) * scalar(count(node_cpu_seconds_total{mode=\"idle\"})) * 100",
+          "expr": "sum by (component)(process_cpu_utilization{job=\"immich\"}) * scalar(count(node_cpu_seconds_total{job=\"node-exporter\", mode=\"idle\"})) * 100",
           "legendFormat": "{{component}}",
           "refId": "A"
         }

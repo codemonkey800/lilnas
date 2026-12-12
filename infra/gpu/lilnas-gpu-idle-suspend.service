@@ -1,0 +1,7 @@
+[Unit]
+Description=Suspend lilnas-gpu when idle
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/default/lilnas-gpu-idle-suspend
+ExecStart=/usr/local/bin/lilnas-gpu-idle-suspend

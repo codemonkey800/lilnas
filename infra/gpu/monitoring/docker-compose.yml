@@ -1,0 +1,77 @@
+# Monitoring agents for lilnas-gpu. Runs ON THE BOX as compose project
+# lilnas-gpu, installed by hand (see infra/gpu/README.md, Monitoring); CI never
+# deploys it. lilnas's Prometheus scrapes the two exporters over the LAN and
+# Alloy pushes logs to lilnas's Loki. None of them use the GPU for compute, so
+# they never keep the box awake, and scrapes never wake it (magic-packet WoL).
+
+name: lilnas-gpu
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
+services:
+  # :9100 on the LAN. Runs as root because the RAPL collector (CPU package
+  # energy) silently fails as the image's default nobody user. The textfile
+  # directory holds idle-suspend.sh's lilnas_gpu_* metrics.
+  node-exporter:
+    image: prom/node-exporter:v1.12.1
+    restart: unless-stopped
+    logging: *default-logging
+    user: '0'
+    network_mode: host
+    pid: host
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/host/rootfs
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+      - --collector.textfile.directory=/textfile
+      - --web.listen-address=:9100
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/host/rootfs:ro
+      - /var/lib/node_exporter/textfile:/textfile:ro
+
+  # :9835 on the LAN. Shells out to nvidia-smi per scrape; that is a query,
+  # not a compute process, so it does not show in --query-compute-apps.
+  nvidia-gpu-exporter:
+    image: utkuozdemir/nvidia_gpu_exporter:1.4.1
+    restart: unless-stopped
+    logging: *default-logging
+    network_mode: host
+    command:
+      - --web.listen-address=:9835
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  # Pushes container output and the journal to Loki on lilnas. extra_hosts
+  # sends it straight to lilnas's LAN address: through the public hostname the
+  # router's hairpin NAT would make it arrive as 192.168.1.1, and the Loki push
+  # route only admits 192.168.1.97.
+  alloy:
+    image: grafana/alloy:v1.21.0
+    restart: unless-stopped
+    logging: *default-logging
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --storage.path=/var/lib/alloy/data
+      - --disable-reporting
+    extra_hosts:
+      - 'loki.lilnas.io:192.168.1.117'
+    volumes:
+      - ./config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/alloy:/var/lib/alloy/data
+      - /var/log/journal:/var/log/journal:ro
+      - /run/log/journal:/run/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro

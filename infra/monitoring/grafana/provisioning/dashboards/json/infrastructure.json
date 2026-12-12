@@ -25,7 +25,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "100 - (avg(irate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100)",
+          "expr": "100 - (avg(irate(node_cpu_seconds_total{job=\"node-exporter\", mode=\"idle\"}[5m])) * 100)",
           "refId": "A"
         }
       ],
@@ -57,7 +57,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "(1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100",
+          "expr": "(1 - node_memory_MemAvailable_bytes{job=\"node-exporter\"} / node_memory_MemTotal_bytes{job=\"node-exporter\"}) * 100",
           "refId": "A"
         }
       ],
@@ -89,7 +89,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "(1 - node_filesystem_avail_bytes{mountpoint=\"/\", fstype!=\"tmpfs\"} / node_filesystem_size_bytes{mountpoint=\"/\", fstype!=\"tmpfs\"}) * 100",
+          "expr": "(1 - node_filesystem_avail_bytes{job=\"node-exporter\", mountpoint=\"/\", fstype!=\"tmpfs\"} / node_filesystem_size_bytes{job=\"node-exporter\", mountpoint=\"/\", fstype!=\"tmpfs\"}) * 100",
           "refId": "A"
         }
       ],
@@ -122,7 +122,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "topk(1, (1 - node_filesystem_avail_bytes{fstype=\"btrfs\"} / node_filesystem_size_bytes{fstype=\"btrfs\"}) * 100)",
+          "expr": "topk(1, (1 - node_filesystem_avail_bytes{job=\"node-exporter\", fstype=\"btrfs\"} / node_filesystem_size_bytes{job=\"node-exporter\", fstype=\"btrfs\"}) * 100)",
           "instant": true,
           "legendFormat": "{{mountpoint}}",
           "refId": "A"
@@ -156,7 +156,12 @@
       "title": "Total Memory",
       "gridPos": { "h": 3, "w": 4, "x": 12, "y": 1 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "targets": [{ "expr": "node_memory_MemTotal_bytes", "refId": "A" }],
+      "targets": [
+        {
+          "expr": "node_memory_MemTotal_bytes{job=\"node-exporter\"}",
+          "refId": "A"
+        }
+      ],
       "fieldConfig": {
         "defaults": {
           "unit": "bytes",
@@ -176,7 +181,9 @@
       "title": "System Load (5m)",
       "gridPos": { "h": 3, "w": 4, "x": 16, "y": 1 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "targets": [{ "expr": "node_load5", "refId": "A" }],
+      "targets": [
+        { "expr": "node_load5{job=\"node-exporter\"}", "refId": "A" }
+      ],
       "fieldConfig": {
         "defaults": {
           "thresholds": {
@@ -202,7 +209,10 @@
       "gridPos": { "h": 3, "w": 4, "x": 20, "y": 1 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
-        { "expr": "node_time_seconds - node_boot_time_seconds", "refId": "A" }
+        {
+          "expr": "node_time_seconds{job=\"node-exporter\"} - node_boot_time_seconds{job=\"node-exporter\"}",
+          "refId": "A"
+        }
       ],
       "fieldConfig": {
         "defaults": {
@@ -225,7 +235,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(irate(node_network_receive_bytes_total{device!~\"lo|docker.*|br-.*|veth.*\"}[5m]))",
+          "expr": "sum(irate(node_network_receive_bytes_total{job=\"node-exporter\", device!~\"lo|docker.*|br-.*|veth.*\"}[5m]))",
           "refId": "A"
         }
       ],
@@ -250,7 +260,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(irate(node_network_transmit_bytes_total{device!~\"lo|docker.*|br-.*|veth.*\"}[5m]))",
+          "expr": "sum(irate(node_network_transmit_bytes_total{job=\"node-exporter\", device!~\"lo|docker.*|br-.*|veth.*\"}[5m]))",
           "refId": "A"
         }
       ],
@@ -275,7 +285,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(irate(node_disk_read_bytes_total[5m])) + sum(irate(node_disk_written_bytes_total[5m]))",
+          "expr": "sum(irate(node_disk_read_bytes_total{job=\"node-exporter\"}[5m])) + sum(irate(node_disk_written_bytes_total{job=\"node-exporter\"}[5m]))",
           "refId": "A"
         }
       ],
@@ -300,7 +310,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "avg(irate(node_cpu_seconds_total{mode!=\"idle\"}[5m])) by (mode) * 100",
+          "expr": "avg(irate(node_cpu_seconds_total{job=\"node-exporter\", mode!=\"idle\"}[5m])) by (mode) * 100",
           "legendFormat": "{{mode}}",
           "refId": "A"
         }
@@ -336,17 +346,17 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes",
+          "expr": "node_memory_MemTotal_bytes{job=\"node-exporter\"} - node_memory_MemAvailable_bytes{job=\"node-exporter\"}",
           "legendFormat": "Used",
           "refId": "A"
         },
         {
-          "expr": "node_memory_Buffers_bytes + node_memory_Cached_bytes",
+          "expr": "node_memory_Buffers_bytes{job=\"node-exporter\"} + node_memory_Cached_bytes{job=\"node-exporter\"}",
           "legendFormat": "Cache + Buffers",
           "refId": "B"
         },
         {
-          "expr": "node_memory_MemAvailable_bytes",
+          "expr": "node_memory_MemAvailable_bytes{job=\"node-exporter\"}",
           "legendFormat": "Available",
           "refId": "C"
         }
@@ -382,12 +392,12 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(irate(node_network_receive_bytes_total{device!~\"lo|docker.*|br-.*|veth.*\"}[5m]))",
+          "expr": "sum(irate(node_network_receive_bytes_total{job=\"node-exporter\", device!~\"lo|docker.*|br-.*|veth.*\"}[5m]))",
           "legendFormat": "Received",
           "refId": "A"
         },
         {
-          "expr": "-sum(irate(node_network_transmit_bytes_total{device!~\"lo|docker.*|br-.*|veth.*\"}[5m]))",
+          "expr": "-sum(irate(node_network_transmit_bytes_total{job=\"node-exporter\", device!~\"lo|docker.*|br-.*|veth.*\"}[5m]))",
           "legendFormat": "Transmitted",
           "refId": "B"
         }
@@ -418,12 +428,12 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(irate(node_disk_read_bytes_total[5m]))",
+          "expr": "sum(irate(node_disk_read_bytes_total{job=\"node-exporter\"}[5m]))",
           "legendFormat": "Read",
           "refId": "A"
         },
         {
-          "expr": "-sum(irate(node_disk_written_bytes_total[5m]))",
+          "expr": "-sum(irate(node_disk_written_bytes_total{job=\"node-exporter\"}[5m]))",
           "legendFormat": "Written",
           "refId": "B"
         }

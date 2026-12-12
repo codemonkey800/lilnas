@@ -1,6 +1,6 @@
 # Logging
 
-Every container's output, Traefik's access log and the host's system journal go to Loki, are kept for 90 days, and are read in Grafana at `https://grafana.lilnas.io` (Explore, data source Loki).
+Every container's output, Traefik's access log and the host's system journal go to Loki, and so do the GPU box's (`lilnas-gpu`) container output and journal, are kept for 90 days, and are read in Grafana at `https://grafana.lilnas.io` (Explore, data source Loki).
 
 ```mermaid
 flowchart LR
@@ -8,6 +8,8 @@ flowchart LR
   traefik["Traefik<br/>access log on stdout"] --> alloy
   journal["Host journal<br/>sshd, sudo, sshguard, kernel"] --> alloy
   alloy --> loki["Loki<br/>90 days"]
+  gpu["lilnas-gpu Alloy<br/>containers and journal"] -->|"HTTPS push, IP allowlist"| traefikpush["Traefik<br/>loki.lilnas.io"]
+  traefikpush --> loki
   loki --> grafana["Grafana Explore"]
 ```
 
@@ -19,8 +21,10 @@ flowchart LR
 | Traefik access log | `{service="traefik", log_type="access"}` | One JSON line per HTTP request through Traefik                 |
 | Traefik's own log  | `{service="traefik", log_type=""}`       | Traefik errors, such as a failed call to the auth service      |
 | Host journal       | `{service="host"}`                       | System services: `sshd`, `sudo`, `sshguard`, `dockerd`, kernel |
+| GPU box containers | `{host="lilnas-gpu", job!="journal"}`    | The box's exporters, Alloy, and whatever else runs there       |
+| GPU box journal    | `{service="gpu-host"}`                   | The box's system services, including `lilnas-gpu-idle-suspend` |
 
-The pipeline is `infra/monitoring/config.alloy`. The Alloy container and its mounts are in `infra/monitoring.yml`.
+The lilnas pipeline is `infra/monitoring/config.alloy`, with the Alloy container and its mounts in `infra/monitoring.yml`. The box's is `infra/gpu/monitoring/config.alloy` (see GPU box below).
 
 ## Labels
 
@@ -28,7 +32,8 @@ Labels are the indexed part of a log line; everything else is found by searching
 
 | Label             | Set on           | Example values                               |
 | ----------------- | ---------------- | -------------------------------------------- |
-| `service`         | everything       | `traefik`, `download`, `host`                |
+| `service`         | everything       | `traefik`, `download`, `host`, `gpu-host`    |
+| `host`            | GPU box only     | `lilnas-gpu`; absent on lilnas's own lines   |
 | `container`       | container output | `lilnas-traefik-1`                           |
 | `compose_project` | container output | `lilnas`, `lilnas-dev`                       |
 | `stream`          | container output | `stdout`, `stderr`                           |
@@ -39,6 +44,7 @@ Labels are the indexed part of a log line; everything else is found by searching
 | `identifier`      | host journal     | `sshd-session`, `sudo`, `sshguard`, `kernel` |
 
 - **Do not add labels for IPs, paths or status codes.** Each distinct label value makes a new stream in Loki, and those have unbounded values. Filter on them with `| json` instead.
+- **`host` tells the machines apart.** Containers with the same compose service name on both machines (`alloy`, `node-exporter`) share a `service` value; add `host="lilnas-gpu"` for the box, or `host=""` for lilnas only.
 - **`identifier` is the program name, not the systemd unit.** `sudo` and login messages are filed under a per-login unit (`session-123.scope`), which would create a stream per login.
 
 ## Traefik access log
@@ -73,6 +79,16 @@ Alloy reads `/var/log/journal` read-only. Docker containers log to files, not to
 - **Dropped:** the nexus-code daemon's own output (`nexus-code-daemon-*.service`, a user unit). It wrote about 80% of the journal and its monitoring was removed on purpose.
 - **First start:** Alloy reads the previous 72 hours (`max_age`). After that it resumes from a saved position in `/storage/app-data/alloy`.
 - **Volume:** about 11,000 lines a day across roughly 50 streams, measured over 72 hours in November 2026.
+
+## GPU box
+
+`lilnas-gpu` runs its own Alloy (`infra/gpu/monitoring/`, installed by hand on the box; see `infra/gpu/README.md`). It ships the same two sources as lilnas, without the Traefik and nexus-code stages, and adds `host="lilnas-gpu"` to every line.
+
+- **Journal label:** `service="gpu-host"`, not `host`. The Security dashboard and the SSH alert rules select `{service="host"}`, so logins to the box never show there or alert. Read them with `{service="gpu-host", identifier="sshd-session"}`.
+- **Push route:** Alloy posts to `https://loki.lilnas.io/loki/api/v1/push`. The only Traefik router on Loki (`loki-push` in `infra/monitoring.yml`) matches `POST` to that path, carries no `lilnas-auth` (the box cannot sign in), has an `ipAllowList` of `192.168.1.97/32` and drops the `Cookie` header like the emby and turbo routers. Any other address gets 403; any other path or method on `loki.lilnas.io`, the query API included, gets 404.
+- **Why the box connects to `192.168.1.117`:** through the public hostname, LAN clients reach Traefik via the router's hairpin NAT and arrive as `192.168.1.1`. Alloy's `extra_hosts` points `loki.lilnas.io` at lilnas's LAN address, so the allowlist sees `192.168.1.97`. Docker's published port 443 keeps the source address (checked: Traefik logs `ClientHost` `192.168.1.97`).
+- **Sleep:** the box suspends when idle. Its log lines stop while it sleeps and resume on wake. A push that fails is retried forever, at most a minute apart, and the sources wait behind it, so a short lilnas outage loses nothing unless the box's Alloy restarts meanwhile. A 4xx other than 429 is dropped.
+- **First start:** reads the previous 72 hours of journal, like lilnas. Its positions live in `/var/lib/alloy` on the box.
 
 ## Queries
 
@@ -176,14 +192,18 @@ Deploys happen by pushing to `main` (see `docs/deploy.md`).
 | `infra/proxy.yml`               | Recreates Traefik: every site is down for a few seconds |
 | `infra/monitoring.yml`          | Recreates the services whose definition changed         |
 | `infra/monitoring/config.alloy` | Force-recreates Alloy                                   |
+| `infra/gpu/monitoring/**`       | Nothing; copy it to the box and `up -d` there by hand   |
 
 Check the Alloy config before pushing:
 
 ```bash
-docker run --rm -v "$PWD/infra/monitoring/config.alloy:/c.alloy:ro" grafana/alloy:v1.21.0 fmt /c.alloy | diff infra/monitoring/config.alloy -
+for f in infra/monitoring/config.alloy infra/gpu/monitoring/config.alloy; do
+  docker run --rm -v "$PWD/$f:/c.alloy:ro" grafana/alloy:v1.21.0 fmt /c.alloy | diff "$f" -
+  docker run --rm -v "$PWD/$f:/c.alloy:ro" grafana/alloy:v1.21.0 validate /c.alloy
+done
 ```
 
-No output means the file parses and is formatted.
+No output means both files parse, are formatted and reference only valid components and arguments.
 
 ### Checking a deploy
 
@@ -193,6 +213,7 @@ Each of these should return lines within a minute of the deploy:
 {service="traefik", log_type="access"}
 {service="host", identifier="sshd-session"}
 {service="host", identifier="sudo"}
+{host="lilnas-gpu"}    # only while the box is awake
 ```
 
 - **No access log lines:** `docker inspect lilnas-traefik-1 --format '{{json .Config.Cmd}}'` should list the `--accesslog` flags. If not, Traefik was not recreated.

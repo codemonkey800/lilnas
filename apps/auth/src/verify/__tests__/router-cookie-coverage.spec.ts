@@ -27,7 +27,7 @@ const EXEMPT: Record<string, string> = {
   immich: 'must not depend on auth being up (decided 2026-11-17)',
 }
 
-const EXPECTED_DROPPED = ['emby', 'turbo']
+const EXPECTED_DROPPED = ['emby', 'loki-push', 'turbo']
 
 const EXPECTED_DENIED = [
   'equations-metrics-deny',

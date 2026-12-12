@@ -65,6 +65,25 @@ services:
     volumes:
       - ./monitoring/loki.yml:/etc/loki/loki.yml:ro
       - /storage/app-data/loki:/loki
+    # Push-only route for lilnas-gpu's Alloy (infra/gpu/monitoring), which
+    # cannot do the lilnas-auth sign-in. Only POST to the push path matches;
+    # every other path on loki.lilnas.io, the query API included, has no
+    # router and gets Traefik's 404. The allowlist checks the TCP source
+    # address (no X-Forwarded-For), and the box connects to 192.168.1.117
+    # directly, so it arrives as itself rather than as the router's hairpin
+    # NAT address 192.168.1.1. The Cookie header is dropped like on emby and
+    # turbo: Loki uses none, and lilnas-auth's session cookies must never
+    # reach an ungated backend (apps/auth router-cookie-coverage.spec.ts).
+    # See docs/logging.md.
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.loki-push.rule=Host(`loki.lilnas.io`) && Path(`/loki/api/v1/push`) && Method(`POST`)
+      - traefik.http.routers.loki-push.entrypoints=websecure
+      - traefik.http.routers.loki-push.tls.certresolver=le
+      - traefik.http.routers.loki-push.middlewares=loki-push-allow,loki-push-drop-cookies
+      - traefik.http.middlewares.loki-push-allow.ipallowlist.sourcerange=192.168.1.97/32
+      - traefik.http.middlewares.loki-push-drop-cookies.headers.customrequestheaders.Cookie=
+      - traefik.http.services.loki.loadbalancer.server.port=3100
 
   alloy:
     image: grafana/alloy:v1.21.0

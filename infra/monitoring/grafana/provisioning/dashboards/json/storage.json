@@ -26,7 +26,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(node_filesystem_size_bytes{mountpoint=~\"/mnt/hdd.*\"})",
+          "expr": "sum(node_filesystem_size_bytes{job=\"node-exporter\", mountpoint=~\"/mnt/hdd.*\"})",
           "refId": "A"
         }
       ],
@@ -52,7 +52,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(node_filesystem_size_bytes{mountpoint=~\"/mnt/hdd.*\"}) - sum(node_filesystem_avail_bytes{mountpoint=~\"/mnt/hdd.*\"})",
+          "expr": "sum(node_filesystem_size_bytes{job=\"node-exporter\", mountpoint=~\"/mnt/hdd.*\"}) - sum(node_filesystem_avail_bytes{job=\"node-exporter\", mountpoint=~\"/mnt/hdd.*\"})",
           "refId": "A"
         }
       ],
@@ -78,7 +78,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(node_filesystem_avail_bytes{mountpoint=~\"/mnt/hdd.*\"})",
+          "expr": "sum(node_filesystem_avail_bytes{job=\"node-exporter\", mountpoint=~\"/mnt/hdd.*\"})",
           "refId": "A"
         }
       ],
@@ -110,7 +110,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "(1 - sum(node_filesystem_avail_bytes{mountpoint=~\"/mnt/hdd.*\"}) / sum(node_filesystem_size_bytes{mountpoint=~\"/mnt/hdd.*\"})) * 100",
+          "expr": "(1 - sum(node_filesystem_avail_bytes{job=\"node-exporter\", mountpoint=~\"/mnt/hdd.*\"}) / sum(node_filesystem_size_bytes{job=\"node-exporter\", mountpoint=~\"/mnt/hdd.*\"})) * 100",
           "refId": "A"
         }
       ],
@@ -143,7 +143,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(node_filesystem_size_bytes{mountpoint=~\"/mnt/ssd.*|/\"})",
+          "expr": "sum(node_filesystem_size_bytes{job=\"node-exporter\", mountpoint=~\"/mnt/ssd.*|/\"})",
           "refId": "A"
         }
       ],
@@ -169,7 +169,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(node_filesystem_size_bytes{mountpoint=~\"/mnt/ssd.*|/\"}) - sum(node_filesystem_avail_bytes{mountpoint=~\"/mnt/ssd.*|/\"})",
+          "expr": "sum(node_filesystem_size_bytes{job=\"node-exporter\", mountpoint=~\"/mnt/ssd.*|/\"}) - sum(node_filesystem_avail_bytes{job=\"node-exporter\", mountpoint=~\"/mnt/ssd.*|/\"})",
           "refId": "A"
         }
       ],
@@ -195,7 +195,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(node_filesystem_avail_bytes{mountpoint=~\"/mnt/ssd.*|/\"})",
+          "expr": "sum(node_filesystem_avail_bytes{job=\"node-exporter\", mountpoint=~\"/mnt/ssd.*|/\"})",
           "refId": "A"
         }
       ],
@@ -227,7 +227,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "(1 - sum(node_filesystem_avail_bytes{mountpoint=~\"/mnt/ssd.*|/\"}) / sum(node_filesystem_size_bytes{mountpoint=~\"/mnt/ssd.*|/\"})) * 100",
+          "expr": "(1 - sum(node_filesystem_avail_bytes{job=\"node-exporter\", mountpoint=~\"/mnt/ssd.*|/\"}) / sum(node_filesystem_size_bytes{job=\"node-exporter\", mountpoint=~\"/mnt/ssd.*|/\"})) * 100",
           "refId": "A"
         }
       ],
@@ -259,7 +259,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "count(node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"})",
+          "expr": "count(node_filesystem_size_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"})",
           "refId": "A"
         }
       ],
@@ -283,7 +283,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "((1 - node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} / node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"}) * 100) * on(mountpoint) group_left(volume) lilnas_storage_volume or on(mountpoint) label_replace(((1 - node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} / node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"}) * 100), \"volume\", \"$1\", \"mountpoint\", \"(.*)\")",
+          "expr": "((1 - node_filesystem_avail_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} / node_filesystem_size_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"}) * 100) * on(mountpoint) group_left(volume) lilnas_storage_volume or on(mountpoint) label_replace(((1 - node_filesystem_avail_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} / node_filesystem_size_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"}) * 100), \"volume\", \"$1\", \"mountpoint\", \"(.*)\")",
           "legendFormat": "{{volume}}",
           "refId": "A"
         }
@@ -329,7 +329,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "((1 - node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} / node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"}) * 100) * on(mountpoint) group_left(volume) lilnas_storage_volume or on(mountpoint) label_replace(((1 - node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} / node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"}) * 100), \"volume\", \"$1\", \"mountpoint\", \"(.*)\")",
+          "expr": "((1 - node_filesystem_avail_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} / node_filesystem_size_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"}) * 100) * on(mountpoint) group_left(volume) lilnas_storage_volume or on(mountpoint) label_replace(((1 - node_filesystem_avail_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} / node_filesystem_size_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"}) * 100), \"volume\", \"$1\", \"mountpoint\", \"(.*)\")",
           "legendFormat": "{{volume}}",
           "refId": "A"
         }
@@ -373,7 +373,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} * on(mountpoint) group_left(volume) lilnas_storage_volume or on(mountpoint) label_replace(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"}, \"volume\", \"$1\", \"mountpoint\", \"(.*)\")",
+          "expr": "node_filesystem_avail_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} * on(mountpoint) group_left(volume) lilnas_storage_volume or on(mountpoint) label_replace(node_filesystem_avail_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"}, \"volume\", \"$1\", \"mountpoint\", \"(.*)\")",
           "legendFormat": "{{volume}}",
           "refId": "A"
         }
@@ -415,7 +415,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(node_disk_io_now{device=~\"sd.*|nvme.*|vd.*|xvd.*\"})",
+          "expr": "sum(node_disk_io_now{job=\"node-exporter\", device=~\"sd.*|nvme.*|vd.*|xvd.*\"})",
           "refId": "A"
         }
       ],
@@ -445,7 +445,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(irate(node_disk_read_bytes_total{device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]))",
+          "expr": "sum(irate(node_disk_read_bytes_total{job=\"node-exporter\", device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]))",
           "refId": "A"
         }
       ],
@@ -470,7 +470,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "sum(irate(node_disk_written_bytes_total{device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]))",
+          "expr": "sum(irate(node_disk_written_bytes_total{job=\"node-exporter\", device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]))",
           "refId": "A"
         }
       ],
@@ -495,7 +495,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "avg(irate(node_disk_io_time_seconds_total{device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m])) * 100",
+          "expr": "avg(irate(node_disk_io_time_seconds_total{job=\"node-exporter\", device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m])) * 100",
           "refId": "A"
         }
       ],
@@ -526,12 +526,12 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "irate(node_disk_read_bytes_total{device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]) * on(device) group_left(volume) group by(device, volume)(label_replace(node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} * on(mountpoint) group_left(volume) lilnas_storage_volume, \"device\", \"$1\", \"device\", \"/dev/(nvme[0-9]+n[0-9]+|[a-z]+)p?[0-9]*\")) or on(device) label_replace(irate(node_disk_read_bytes_total{device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]), \"volume\", \"$1\", \"device\", \"(.*)\")",
+          "expr": "irate(node_disk_read_bytes_total{job=\"node-exporter\", device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]) * on(device) group_left(volume) group by(device, volume)(label_replace(node_filesystem_size_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} * on(mountpoint) group_left(volume) lilnas_storage_volume, \"device\", \"$1\", \"device\", \"/dev/(nvme[0-9]+n[0-9]+|[a-z]+)p?[0-9]*\")) or on(device) label_replace(irate(node_disk_read_bytes_total{job=\"node-exporter\", device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]), \"volume\", \"$1\", \"device\", \"(.*)\")",
           "legendFormat": "{{volume}} read",
           "refId": "A"
         },
         {
-          "expr": "-(irate(node_disk_written_bytes_total{device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]) * on(device) group_left(volume) group by(device, volume)(label_replace(node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} * on(mountpoint) group_left(volume) lilnas_storage_volume, \"device\", \"$1\", \"device\", \"/dev/(nvme[0-9]+n[0-9]+|[a-z]+)p?[0-9]*\")) or on(device) label_replace(irate(node_disk_written_bytes_total{device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]), \"volume\", \"$1\", \"device\", \"(.*)\"))",
+          "expr": "-(irate(node_disk_written_bytes_total{job=\"node-exporter\", device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]) * on(device) group_left(volume) group by(device, volume)(label_replace(node_filesystem_size_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} * on(mountpoint) group_left(volume) lilnas_storage_volume, \"device\", \"$1\", \"device\", \"/dev/(nvme[0-9]+n[0-9]+|[a-z]+)p?[0-9]*\")) or on(device) label_replace(irate(node_disk_written_bytes_total{job=\"node-exporter\", device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]), \"volume\", \"$1\", \"device\", \"(.*)\"))",
           "legendFormat": "{{volume}} write",
           "refId": "B"
         }
@@ -566,12 +566,12 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "irate(node_disk_reads_completed_total{device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]) * on(device) group_left(volume) group by(device, volume)(label_replace(node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} * on(mountpoint) group_left(volume) lilnas_storage_volume, \"device\", \"$1\", \"device\", \"/dev/(nvme[0-9]+n[0-9]+|[a-z]+)p?[0-9]*\")) or on(device) label_replace(irate(node_disk_reads_completed_total{device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]), \"volume\", \"$1\", \"device\", \"(.*)\")",
+          "expr": "irate(node_disk_reads_completed_total{job=\"node-exporter\", device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]) * on(device) group_left(volume) group by(device, volume)(label_replace(node_filesystem_size_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} * on(mountpoint) group_left(volume) lilnas_storage_volume, \"device\", \"$1\", \"device\", \"/dev/(nvme[0-9]+n[0-9]+|[a-z]+)p?[0-9]*\")) or on(device) label_replace(irate(node_disk_reads_completed_total{job=\"node-exporter\", device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]), \"volume\", \"$1\", \"device\", \"(.*)\")",
           "legendFormat": "{{volume}} reads",
           "refId": "A"
         },
         {
-          "expr": "-(irate(node_disk_writes_completed_total{device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]) * on(device) group_left(volume) group by(device, volume)(label_replace(node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} * on(mountpoint) group_left(volume) lilnas_storage_volume, \"device\", \"$1\", \"device\", \"/dev/(nvme[0-9]+n[0-9]+|[a-z]+)p?[0-9]*\")) or on(device) label_replace(irate(node_disk_writes_completed_total{device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]), \"volume\", \"$1\", \"device\", \"(.*)\"))",
+          "expr": "-(irate(node_disk_writes_completed_total{job=\"node-exporter\", device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]) * on(device) group_left(volume) group by(device, volume)(label_replace(node_filesystem_size_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} * on(mountpoint) group_left(volume) lilnas_storage_volume, \"device\", \"$1\", \"device\", \"/dev/(nvme[0-9]+n[0-9]+|[a-z]+)p?[0-9]*\")) or on(device) label_replace(irate(node_disk_writes_completed_total{job=\"node-exporter\", device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]), \"volume\", \"$1\", \"device\", \"(.*)\"))",
           "legendFormat": "{{volume}} writes",
           "refId": "B"
         }
@@ -606,7 +606,7 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
-          "expr": "(irate(node_disk_io_time_seconds_total{device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]) * on(device) group_left(volume) group by(device, volume)(label_replace(node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} * on(mountpoint) group_left(volume) lilnas_storage_volume, \"device\", \"$1\", \"device\", \"/dev/(nvme[0-9]+n[0-9]+|[a-z]+)p?[0-9]*\")) or on(device) label_replace(irate(node_disk_io_time_seconds_total{device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]), \"volume\", \"$1\", \"device\", \"(.*)\")) * 100",
+          "expr": "(irate(node_disk_io_time_seconds_total{job=\"node-exporter\", device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]) * on(device) group_left(volume) group by(device, volume)(label_replace(node_filesystem_size_bytes{job=\"node-exporter\", fstype!~\"tmpfs|overlay|squashfs|devtmpfs|fuse.lxcfs\"} * on(mountpoint) group_left(volume) lilnas_storage_volume, \"device\", \"$1\", \"device\", \"/dev/(nvme[0-9]+n[0-9]+|[a-z]+)p?[0-9]*\")) or on(device) label_replace(irate(node_disk_io_time_seconds_total{job=\"node-exporter\", device=~\"sd.*|nvme.*|vd.*|xvd.*\"}[5m]), \"volume\", \"$1\", \"device\", \"(.*)\")) * 100",
           "legendFormat": "{{volume}}",
           "refId": "A"
         }

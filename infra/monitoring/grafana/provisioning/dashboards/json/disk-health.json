@@ -267,12 +267,12 @@
       },
       "targets": [
         {
-          "expr": "sum(node_btrfs_device_errors_total) or vector(0)",
+          "expr": "sum(node_btrfs_device_errors_total{job=\"node-exporter\"}) or vector(0)",
           "legendFormat": "total",
           "refId": "A"
         },
         {
-          "expr": "sum(increase(node_btrfs_device_errors_total[$__range])) or vector(0)",
+          "expr": "sum(increase(node_btrfs_device_errors_total{job=\"node-exporter\"}[$__range])) or vector(0)",
           "legendFormat": "rise in range",
           "refId": "B"
         }
@@ -392,7 +392,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "label_replace((lilnas_storage_volume * on(mountpoint) group_left(device) (node_filesystem_size_bytes{device=~\"/dev/(sd|nvme).*\", fstype=\"btrfs\"} > bool 0) or label_replace(node_filesystem_size_bytes{mountpoint=\"/\", device=~\"/dev/nvme.*\"} > bool 0, \"volume\", \"system (boot disk)\", \"mountpoint\", \"/\")), \"device\", \"$1\", \"device\", \"/dev/(sd[a-z]+|nvme[0-9]+)(?:n[0-9]+p[0-9]+|[0-9]+)\")",
+          "expr": "label_replace((lilnas_storage_volume * on(mountpoint) group_left(device) (node_filesystem_size_bytes{job=\"node-exporter\", device=~\"/dev/(sd|nvme).*\", fstype=\"btrfs\"} > bool 0) or label_replace(node_filesystem_size_bytes{job=\"node-exporter\", mountpoint=\"/\", device=~\"/dev/nvme.*\"} > bool 0, \"volume\", \"system (boot disk)\", \"mountpoint\", \"/\")), \"device\", \"$1\", \"device\", \"/dev/(sd[a-z]+|nvme[0-9]+)(?:n[0-9]+p[0-9]+|[0-9]+)\")",
           "format": "table",
           "instant": true
         },
@@ -1557,7 +1557,7 @@
           "refId": "A"
         },
         {
-          "expr": "label_replace(node_hwmon_temp_celsius{sensor=\"temp1\"} * on(chip) group_left(chip_name) node_hwmon_chip_names{chip_name=\"nvme\"}, \"device\", \"$1\", \"chip\", \"nvme_(nvme[0-9]+)\")",
+          "expr": "label_replace(node_hwmon_temp_celsius{job=\"node-exporter\", sensor=\"temp1\"} * on(chip) group_left(chip_name) node_hwmon_chip_names{job=\"node-exporter\", chip_name=\"nvme\"}, \"device\", \"$1\", \"chip\", \"nvme_(nvme[0-9]+)\")",
           "legendFormat": "{{device}} hwmon",
           "refId": "B"
         }
@@ -1639,7 +1639,7 @@
       },
       "targets": [
         {
-          "expr": "max by (device)(node_nvme_info{state=\"live\"}) or (0 * max by (device)(node_nvme_info{state!=\"live\"}))",
+          "expr": "max by (device)(node_nvme_info{job=\"node-exporter\", state=\"live\"}) or (0 * max by (device)(node_nvme_info{job=\"node-exporter\", state!=\"live\"}))",
           "legendFormat": "{{device}}",
           "refId": "A"
         }
@@ -1922,7 +1922,7 @@
       },
       "targets": [
         {
-          "expr": "node_btrfs_device_errors_total",
+          "expr": "node_btrfs_device_errors_total{job=\"node-exporter\"}",
           "legendFormat": "{{device}} {{type}}",
           "refId": "A"
         }
@@ -1982,31 +1982,31 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (uuid)(node_btrfs_used_bytes{block_group_type=\"data\"}) * on(uuid) group_left(mountpoint) (max by (uuid, mountpoint)(label_replace(node_btrfs_device_size_bytes, \"device\", \"/dev/$1\", \"device\", \"(.*)\") * on(device) group_left(mountpoint) (node_filesystem_size_bytes{fstype=\"btrfs\"} > bool 0)) > bool 0)",
+          "expr": "sum by (uuid)(node_btrfs_used_bytes{job=\"node-exporter\", block_group_type=\"data\"}) * on(uuid) group_left(mountpoint) (max by (uuid, mountpoint)(label_replace(node_btrfs_device_size_bytes{job=\"node-exporter\"}, \"device\", \"/dev/$1\", \"device\", \"(.*)\") * on(device) group_left(mountpoint) (node_filesystem_size_bytes{job=\"node-exporter\", fstype=\"btrfs\"} > bool 0)) > bool 0)",
           "format": "table",
           "instant": true
         },
         {
           "refId": "B",
-          "expr": "sum by (uuid)(node_btrfs_size_bytes{block_group_type=\"data\"}) * on(uuid) group_left(mountpoint) (max by (uuid, mountpoint)(label_replace(node_btrfs_device_size_bytes, \"device\", \"/dev/$1\", \"device\", \"(.*)\") * on(device) group_left(mountpoint) (node_filesystem_size_bytes{fstype=\"btrfs\"} > bool 0)) > bool 0)",
+          "expr": "sum by (uuid)(node_btrfs_size_bytes{job=\"node-exporter\", block_group_type=\"data\"}) * on(uuid) group_left(mountpoint) (max by (uuid, mountpoint)(label_replace(node_btrfs_device_size_bytes{job=\"node-exporter\"}, \"device\", \"/dev/$1\", \"device\", \"(.*)\") * on(device) group_left(mountpoint) (node_filesystem_size_bytes{job=\"node-exporter\", fstype=\"btrfs\"} > bool 0)) > bool 0)",
           "format": "table",
           "instant": true
         },
         {
           "refId": "C",
-          "expr": "sum by (uuid)(node_btrfs_used_bytes{block_group_type=\"metadata\"}) * on(uuid) group_left(mountpoint) (max by (uuid, mountpoint)(label_replace(node_btrfs_device_size_bytes, \"device\", \"/dev/$1\", \"device\", \"(.*)\") * on(device) group_left(mountpoint) (node_filesystem_size_bytes{fstype=\"btrfs\"} > bool 0)) > bool 0)",
+          "expr": "sum by (uuid)(node_btrfs_used_bytes{job=\"node-exporter\", block_group_type=\"metadata\"}) * on(uuid) group_left(mountpoint) (max by (uuid, mountpoint)(label_replace(node_btrfs_device_size_bytes{job=\"node-exporter\"}, \"device\", \"/dev/$1\", \"device\", \"(.*)\") * on(device) group_left(mountpoint) (node_filesystem_size_bytes{job=\"node-exporter\", fstype=\"btrfs\"} > bool 0)) > bool 0)",
           "format": "table",
           "instant": true
         },
         {
           "refId": "D",
-          "expr": "sum by (uuid)(node_btrfs_size_bytes{block_group_type=\"metadata\"}) * on(uuid) group_left(mountpoint) (max by (uuid, mountpoint)(label_replace(node_btrfs_device_size_bytes, \"device\", \"/dev/$1\", \"device\", \"(.*)\") * on(device) group_left(mountpoint) (node_filesystem_size_bytes{fstype=\"btrfs\"} > bool 0)) > bool 0)",
+          "expr": "sum by (uuid)(node_btrfs_size_bytes{job=\"node-exporter\", block_group_type=\"metadata\"}) * on(uuid) group_left(mountpoint) (max by (uuid, mountpoint)(label_replace(node_btrfs_device_size_bytes{job=\"node-exporter\"}, \"device\", \"/dev/$1\", \"device\", \"(.*)\") * on(device) group_left(mountpoint) (node_filesystem_size_bytes{job=\"node-exporter\", fstype=\"btrfs\"} > bool 0)) > bool 0)",
           "format": "table",
           "instant": true
         },
         {
           "refId": "E",
-          "expr": "sum by (uuid)(node_btrfs_device_unused_bytes) * on(uuid) group_left(mountpoint) (max by (uuid, mountpoint)(label_replace(node_btrfs_device_size_bytes, \"device\", \"/dev/$1\", \"device\", \"(.*)\") * on(device) group_left(mountpoint) (node_filesystem_size_bytes{fstype=\"btrfs\"} > bool 0)) > bool 0)",
+          "expr": "sum by (uuid)(node_btrfs_device_unused_bytes{job=\"node-exporter\"}) * on(uuid) group_left(mountpoint) (max by (uuid, mountpoint)(label_replace(node_btrfs_device_size_bytes{job=\"node-exporter\"}, \"device\", \"/dev/$1\", \"device\", \"(.*)\") * on(device) group_left(mountpoint) (node_filesystem_size_bytes{job=\"node-exporter\", fstype=\"btrfs\"} > bool 0)) > bool 0)",
           "format": "table",
           "instant": true
         }
@@ -2124,7 +2124,7 @@
       },
       "targets": [
         {
-          "expr": "node_hwmon_temp_celsius * on(chip) group_left(chip_name) node_hwmon_chip_names{chip_name=\"k10temp\"} * on(chip, sensor) group_left(label) node_hwmon_sensor_label",
+          "expr": "node_hwmon_temp_celsius{job=\"node-exporter\"} * on(chip) group_left(chip_name) node_hwmon_chip_names{job=\"node-exporter\", chip_name=\"k10temp\"} * on(chip, sensor) group_left(label) node_hwmon_sensor_label{job=\"node-exporter\"}",
           "legendFormat": "{{chip_name}} {{label}}",
           "refId": "A"
         }
@@ -2190,7 +2190,7 @@
       },
       "targets": [
         {
-          "expr": "node_hwmon_temp_celsius * on(chip) group_left(chip_name) node_hwmon_chip_names{chip_name!~\"nvme|k10temp\"}",
+          "expr": "node_hwmon_temp_celsius{job=\"node-exporter\"} * on(chip) group_left(chip_name) node_hwmon_chip_names{job=\"node-exporter\", chip_name!~\"nvme|k10temp\"}",
           "legendFormat": "{{chip_name}} {{sensor}}",
           "refId": "A"
         }
