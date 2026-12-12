@@ -374,3 +374,19 @@ Written, nothing run against the live keyed API:
 - A reader error propagates out of `readMp4DurationSec`. Only a limit hit, or a file that isn't an MP4, gives null.
 - `extractLinks` returns the cleaned URL string as written, not the normalised `URL.href`. It strips trailing `.,;:!?'"*~|` and unmatched `)]}`, so a link ending in `Foo_(bar)` keeps its parenthesis.
 - `parseStorageUrl` expects path-style URLs, `<publicBase path>/<bucket>/<key>`. It returns null for a different origin, `.`/`..` segments, bad percent-encoding, or a missing bucket or key.
+
+### 2026-12-12 · T3 · done
+Frame ids (stable, in page order): overview; status-on, status-off, status-balance-unavailable, status-sandbox; access-owner-only, access-three-people, access-picker-open, access-already-listed; limits-saved, limits-unsaved, limits-saving, limits-just-saved, limits-error; models-normal, models-picker-open, models-missing; spend-nobody, spend-near-cap, spend-at-cap; jobs-full, jobs-chain, jobs-failed-open, jobs-filter-open, jobs-filtered-empty, jobs-empty, jobs-loading, jobs-load-error, jobs-cancel-confirm, jobs-cancel-chain; toasts. 31 frames, each a direct section.sec child of the .page column, 1280 and 390 side by side.
+Checks run: pnpm mockups exit 0; pnpm mockups:lint passes; pnpm lilnas secrets verify prints only "ok" lines. The tdr-bot lint, type-check and jest checks were not run (only docs/ mockup files changed); the runner reruns them.
+I looked at 11 of the 31 frames in a headless browser at both widths and fixed what I saw (duplicated error lead, long URL overflow in the request pre, chain heading). The other 20 were not inspected visually.
+Decisions recorded here (not asked, since the run is unattended):
+- Status switch, access add/remove and default-model picks act immediately with a toast; only Limits has a Save row (status line reuses Settings' settingsStatus).
+- Each chain step is its own job row; opening either lists all steps in order. "Waiting on earlier step" appears on step 2.
+- Cancel appears on waiting-for-a-yes, fetching, waiting-on-earlier-step and running rows. Dialog copy: "Cancel job" / "Keep it".
+- Cancel dialogs say "MuAPI may still bill work it already started"; that hedge is unverified against MuAPI's behaviour, so confirm it or cut it at H2.
+- "Expired" is drawn as a confirmation that nobody answered within 30 minutes (plan: confirmations live 30 minutes on the job row).
+- Spend shows the bot's estimates with a footnote that the MuAPI balance is what was really charged (plan: residual risk).
+- Model prices are MuAPI catalog base prices fetched 2026-12-12, shown as "from $X per image/second".
+- The index.pug card list is driven by src/data/index.mjs, so the new card was added there, with a one-word edit to index.pug's intro line.
+- The empty Jobs state has no action button (voice.md asks for one; nothing on this page fits).
+- Anything the T-tasks that build the real page need: the API shapes implied are jobs list with filters (status, person) and "load more" paging (12 of 47), balance read that can fail independently, access list with owners read-only, default model per task with a catalog-missing flag.

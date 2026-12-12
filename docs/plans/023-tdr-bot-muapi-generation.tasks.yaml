@@ -292,7 +292,8 @@ phases:
         after: []
         files:
           - docs/features/tdr-bot/designs/
-        status: todo
+        status: done
+        commit: 5a7e1e5f2982929c5e94881fc461cc3bf32b7978
         body: |-
           Design the admin page for image and video generation as a static mockup, before any UI
           code exists. It will live at `tdr.lilnas.io/generation` in tdr-bot's admin UI, beside
