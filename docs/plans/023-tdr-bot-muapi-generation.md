@@ -494,3 +494,13 @@ H1 approved as written (bucket `generations`, 30-day expiry); applied to product
 - Public object URLs are https://storage.lilnas.io/generations/<key>; tdr-bot should use endpoint/credentials it already has (MINIO_ACCESS_KEY / MINIO_SECRET_KEY), bucket name `generations`.
 
 No commits: nothing to integrate.
+
+### 2026-12-12 · T4 · run worktree has uncommitted changes
+This is not a merge conflict. T4 is done and verified, but its integration couldn’t start: the run worktree `/home/jeremy/.nexus-code/worktrees/lilnas/feat-tdr-bot-muapi-generation` has uncommitted changes to tracked files nobody on the run owns:
+
+- `docs/features/tdr-bot/designs/generation.html`
+- `docs/features/tdr-bot/designs/src/data/generation.mjs`
+- `docs/features/tdr-bot/designs/src/mixins/generation.pug`
+- `docs/features/tdr-bot/designs/src/pages/generation.pug`
+
+Integration waits until they are gone. Commit them onto the run branch (**Commit to run branch**), discard them (**Discard changes**), or clean them up yourself and press **I cleaned it up**; then the integration is retried. Skipping the task is also an option, but these changes would still block the next one.
