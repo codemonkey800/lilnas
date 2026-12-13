@@ -1278,7 +1278,8 @@ phases:
           - T5
         files:
           - apps/tdr-bot/README.md
-        status: todo
+        status: done
+        commit: 00011d5f98576f8ed292b93555bfe2174169d19b
         body: |-
           An earlier task created the public-read bucket `generations` on production storage by
           hand and widened the policy of tdr-bot's storage key so the bot can write to it. None

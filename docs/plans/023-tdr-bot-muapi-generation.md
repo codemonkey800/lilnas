@@ -526,3 +526,8 @@ A first sandbox-key create call lost its secret (my mistake); that key (id 36146
 The GPU box is awake now (woken for this task).
 MuAPI key endpoints observed: POST /api/v1/keys returns JSON with api_key, id, name, is_test, message; GET /api/v1/keys lists keys without secrets; DELETE /api/v1/keys/{id} works.
 No key value appears in the diff or in these notes.
+
+### 2026-12-12 · T35 · done
+Added "### Storage setup" under "Image and video generation (MuAPI)" in apps/tdr-bot/README.md: what exists, one pasteable bash block to recreate the bucket, anonymous policy, 30-day expiry rule (`mc ilm rule add --expire-days 30`) and the lilnas-tdr-bot service account policy, both policy documents as json blocks, and a verification block.
+Live state read from lilnas-storage-1 matches T5's result: anonymous policy is only s3:GetObject on arn:aws:s3:::generations/*; one enabled rule, 30 days; the service account policy is the old videos statements plus generations bucket-level (GetBucketLocation, ListBucket, ListBucketMultipartUploads) and object-level (AbortMultipartUpload, DeleteObject, GetObject, ListMultipartUploadParts, PutObject) statements. No differences, so no defects.
+I changed nothing on production storage, and the verify block was not run against it (its probe writes would change storage). The README holds no key ID, secret key or root credentials; the commands read them from the container environment and apps/tdr-bot/.env.prod.decrypted. Prettier -c exits 0; secrets verify and mockups:lint pass. lint, type-check and jest were not run because only a README changed.
