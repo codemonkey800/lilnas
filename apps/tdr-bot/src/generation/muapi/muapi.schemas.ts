@@ -20,6 +20,8 @@ const modelShape = {
     .nullish()
     .transform(value => value ?? false),
   endpoint: z.string(),
+  /** The path segment the run route really lives at; see `toModel`. */
+  endpoint_url: z.string().nullish(),
   input_fields: z
     .array(z.string())
     .nullish()
@@ -34,6 +36,14 @@ const modelShape = {
 
 type RawModel = z.infer<z.ZodObject<typeof modelShape>>
 
+/**
+ * 48 of 921 catalog models (flux-schnell among them) list an `endpoint` that
+ * is a 404; the route that answers is `/api/v1/<endpoint_url>`, so that wins.
+ */
+function runEndpoint(raw: RawModel): string {
+  return raw.endpoint_url ? `/api/v1/${raw.endpoint_url}` : raw.endpoint
+}
+
 function toModel(raw: RawModel) {
   return {
     name: raw.name,
@@ -42,7 +52,7 @@ function toModel(raw: RawModel) {
     family: raw.family,
     costUsd: raw.cost,
     dynamicPricing: raw.dynamic_pricing,
-    endpoint: raw.endpoint,
+    endpoint: runEndpoint(raw),
     inputFields: raw.input_fields,
     requiredFields: raw.required_fields,
     enabled: raw.is_enabled,

@@ -14,12 +14,19 @@ import {
 } from 'src/generation/muapi/muapi.schemas'
 
 import {
+  balanceResponse,
   costCalcFailedBody,
   estimateResponse,
   forbiddenBody,
   modelDetailResponses,
   modelNotFoundBody,
   modelsResponse,
+  resultCompletedImage,
+  resultCompletedVideo,
+  resultNotFoundBody,
+  resultProcessing,
+  submitResponse,
+  uploadResponse,
 } from './fixtures'
 
 const KEY = 'sk-test-secret-key-123'
@@ -122,7 +129,7 @@ describe('MuapiClient', () => {
       expect(models.find(m => m.name === 'flux-schnell')).toMatchObject({
         category: 'Text to Image',
         family: 'flux',
-        endpoint: '/api/v1/flux-schnell',
+        endpoint: '/api/v1/flux-schnell-image',
         costUsd: expect.any(Number),
         enabled: true,
         comingSoon: false,
@@ -214,11 +221,11 @@ describe('MuapiClient', () => {
         jsonResponse({ request_id: 'req-1', status: 'processing' }),
       )
 
-      const result = await client().submit('/api/v1/flux-schnell', {
+      const result = await client().submit('/api/v1/flux-schnell-image', {
         prompt: 'a cat',
       })
 
-      expect(calls[0].url).toBe(`${BASE}/api/v1/flux-schnell`)
+      expect(calls[0].url).toBe(`${BASE}/api/v1/flux-schnell-image`)
       expect(calls[0].method).toBe('POST')
       expect(calls[0].headers['x-api-key']).toBe(KEY)
       expect(calls[0].headers['content-type']).toBe('application/json')
@@ -340,8 +347,10 @@ describe('MuapiClient', () => {
       'https://evil.test/api/v1/flux-schnell',
       '//evil.test/api/v1/x',
       '/api/v1/',
-      '/api/v1/a/b',
+      '/api/v1/a/b/c',
       '/api/v1/../admin',
+      '/api/v1/a/..',
+      '/api/v1/./a',
       '/api/v2/flux-schnell',
       '/api/v1/x?y=1',
       '/api/v1/x#y',
@@ -361,6 +370,8 @@ describe('MuapiClient', () => {
       '/api/v1/flux-schnell',
       '/api/v1/wan2.7-video-edit',
       '/api/v1/a_b-C.1',
+      '/api/v1/mmaudio-v2/text-to-audio',
+      '/api/v1/flux-schnell-image',
     ])('accepts %s', async endpoint => {
       const calls = stubFetch(
         jsonResponse({ request_id: 'r', status: 'queued' }),
@@ -713,7 +724,7 @@ describe('MuapiClient', () => {
         const model = muapiModelDetailSchema.parse(body)
 
         expect(model.name).toBe(name)
-        expect(model.endpoint).toBe(`/api/v1/${name}`)
+        expect(model.endpoint).toBe(`/api/v1/${body.endpoint_url}`)
         expect(Object.keys(model.properties).length).toBeGreaterThan(0)
         expect(model.required.length).toBeGreaterThan(0)
       },
@@ -723,6 +734,96 @@ describe('MuapiClient', () => {
       expect(muapiEstimateSchema.parse(estimateResponse)).toEqual({
         costUsd: 0.003,
         dynamicPricing: true,
+      })
+    })
+
+    it('uses endpoint_url, not the 404 endpoint, for flux-schnell', () => {
+      const raw = modelDetailResponses['flux-schnell']
+
+      expect(raw.endpoint).toBe('/api/v1/flux-schnell')
+      expect(muapiModelDetailSchema.parse(raw).endpoint).toBe(
+        '/api/v1/flux-schnell-image',
+      )
+    })
+
+    it('falls back to endpoint when a model has no endpoint_url', () => {
+      const raw = { ...modelDetailResponses['flux-schnell'] }
+      delete raw.endpoint_url
+
+      expect(muapiModelDetailSchema.parse(raw).endpoint).toBe(
+        '/api/v1/flux-schnell',
+      )
+    })
+
+    it('parse the recorded sandbox submit', async () => {
+      stubFetch(jsonResponse(submitResponse))
+
+      expect(
+        await client().submit('/api/v1/flux-schnell-image', { prompt: 'x' }),
+      ).toEqual({ requestId: submitResponse.request_id, status: 'processing' })
+    })
+
+    it.each([
+      ['processing', resultProcessing, []],
+      ['completed image', resultCompletedImage, resultCompletedImage.outputs],
+      ['completed video', resultCompletedVideo, resultCompletedVideo.outputs],
+    ])('parse the recorded %s result', async (_name, body, outputs) => {
+      stubFetch(jsonResponse(body))
+
+      const result = await client().getResult(body.id)
+
+      expect(result).toMatchObject({
+        id: body.id,
+        status: body.status,
+        outputs,
+        error: null,
+        raw: body,
+      })
+    })
+
+    it('keeps the https outputs of completed sandbox results', () => {
+      for (const body of [resultCompletedImage, resultCompletedVideo]) {
+        expect(body.outputs.length).toBeGreaterThan(0)
+        for (const url of body.outputs) expect(url).toMatch(/^https:\/\//)
+      }
+    })
+
+    it('parse the recorded upload and balance', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'muapi-fixture-'))
+      const path = join(dir, 'a.png')
+      await writeFile(path, Buffer.from([1, 2, 3]))
+
+      try {
+        stubFetch(jsonResponse(uploadResponse), jsonResponse(balanceResponse))
+
+        expect(
+          await client().uploadFile({
+            path,
+            filename: 'a.png',
+            contentType: 'image/png',
+          }),
+        ).toEqual({ url: uploadResponse.url })
+        expect(await client().getBalance()).toEqual({
+          balanceUsd: balanceResponse.balance,
+        })
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('turn the recorded 403 and result 404 into MuapiErrors', async () => {
+      stubFetch(
+        jsonResponse(forbiddenBody, { status: 403 }),
+        jsonResponse(resultNotFoundBody, { status: 404 }),
+      )
+
+      const wrongKey = await caught(client().getResult('r'))
+      const unknown = await caught(client().getResult('nope'))
+
+      expect(wrongKey).toMatchObject({ status: 403, code: 'FORBIDDEN' })
+      expect(unknown).toMatchObject({
+        status: 404,
+        code: 'REQUEST_NOT_FOUND',
       })
     })
   })

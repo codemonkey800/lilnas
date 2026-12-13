@@ -1,0 +1,11 @@
+{
+  "id": "00000000-0000-0000-0000-000000000000",
+  "status": "processing",
+  "outputs": [],
+  "cost": {
+    "amount_usd": 0.0,
+    "amount_credits": 0,
+    "bonus_credits_used": 0,
+    "refunded": false
+  }
+}

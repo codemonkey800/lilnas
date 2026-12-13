@@ -1,0 +1,8 @@
+{
+  "detail": {
+    "error": {
+      "code": "REQUEST_NOT_FOUND",
+      "message": "Request ID not found"
+    }
+  }
+}

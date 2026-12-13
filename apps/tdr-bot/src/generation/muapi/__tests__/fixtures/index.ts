@@ -1,5 +1,9 @@
-// Recorded 2026-12-12 with curl from MuAPI's public endpoints (no key).
-// Later tasks import these to build their own fakes.
+// Recorded 2026-12-12 with curl from MuAPI's public endpoints (no key); the
+// keyed ones (submit, result, upload, balance) on 2026-12-13 with a sandbox
+// key, which returns mock outputs. The balance email is replaced. The
+// `processing` result is synthetic: the sandbox finishes a job before the
+// first poll, so a real one was never observed. Later tasks import these to
+// build their own fakes.
 //
 // The JSON is read from disk rather than imported: tsconfig `include` lists
 // only .ts/.tsx, so a JSON import fails type-check (TS6307).
@@ -15,6 +19,7 @@ export interface RawMuapiModel {
   cost: number
   dynamic_pricing: boolean
   endpoint: string
+  endpoint_url?: string
   input_fields: string[]
   required_fields: string[]
   is_enabled: 0 | 1
@@ -96,3 +101,61 @@ export const costCalcFailedBody = load<RawMuapiErrorBody>(
 
 /** 403 from a keyed endpoint with a missing or bad key. */
 export const forbiddenBody = load<RawMuapiErrorBody>('error-forbidden.json')
+
+export interface RawMuapiCost {
+  amount_usd: number
+  amount_credits: number
+  bonus_credits_used: number
+  refunded: boolean
+}
+
+/** POST /api/v1/flux-schnell-image (the model's `endpoint_url`). */
+export interface RawMuapiSubmit {
+  request_id: string
+  status: string
+  cost: RawMuapiCost
+}
+
+/** GET /api/v1/predictions/{id}/result. Image models also send `images`. */
+export interface RawMuapiResult {
+  id: string
+  status: string
+  outputs: string[]
+  images?: string[]
+  cost: RawMuapiCost
+}
+
+export const submitResponse = load<RawMuapiSubmit>('submit-flux-schnell.json')
+
+/** Synthetic, see the header: the sandbox never answers `processing`. */
+export const resultProcessing = load<RawMuapiResult>(
+  'result-processing.synthetic.json',
+)
+
+/** Sandbox image result: one avif URL on the CloudFront host. */
+export const resultCompletedImage = load<RawMuapiResult>(
+  'result-completed-image.json',
+)
+
+/** Sandbox video result: one mp4 URL on the CloudFront host. */
+export const resultCompletedVideo = load<RawMuapiResult>(
+  'result-completed-video.json',
+)
+
+/** 404 from GET /api/v1/predictions/nope/result. */
+export const resultNotFoundBody = load<RawMuapiErrorBody>(
+  'result-not-found.json',
+)
+
+/** POST /api/v1/upload_file. */
+export const uploadResponse = load<{ url: string }>('upload.json')
+
+/** GET /api/v1/account/balance, email replaced. */
+export const balanceResponse = load<{
+  balance: number
+  bonus_balances: Record<string, number>
+  topup_totals: Record<string, number>
+  currency: string
+  email: string
+  web_safety_forced: boolean
+}>('balance.json')

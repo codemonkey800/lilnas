@@ -1,0 +1,16 @@
+{
+  "id": "1d0ca142-cdc1-4628-9cb8-f08ac92cc181",
+  "status": "completed",
+  "images": [
+    "https://d3adwkbyhxyrtq.cloudfront.net/muapi/homepage/flux-schnell.avif"
+  ],
+  "outputs": [
+    "https://d3adwkbyhxyrtq.cloudfront.net/muapi/homepage/flux-schnell.avif"
+  ],
+  "cost": {
+    "amount_usd": 0.0,
+    "amount_credits": 0,
+    "bonus_credits_used": 0,
+    "refunded": false
+  }
+}

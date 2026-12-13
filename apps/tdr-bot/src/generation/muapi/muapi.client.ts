@@ -24,8 +24,12 @@ export const MUAPI_DEFAULT_BASE_URL = 'https://api.muapi.ai'
 const DEFAULT_TIMEOUT_MS = 15_000
 const DEFAULT_UPLOAD_TIMEOUT_MS = 120_000
 
-/** Run endpoints MuAPI lists, `/api/v1/<slug>`; anything else is refused. */
-const ENDPOINT_PATTERN = /^\/api\/v1\/[A-Za-z0-9._-]+$/
+/**
+ * Run endpoints MuAPI lists, `/api/v1/<slug>`; anything else is refused. Two
+ * models (mmaudio-v2) have one more segment: `/api/v1/mmaudio-v2/text-to-audio`.
+ */
+const SEGMENT = '(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+'
+const ENDPOINT_PATTERN = new RegExp(`^/api/v1/${SEGMENT}(?:/${SEGMENT})?$`)
 
 export interface MuapiClientOptions {
   /** Default https://api.muapi.ai. */
