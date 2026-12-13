@@ -548,21 +548,42 @@ export const jobsCancel = [
 export const jobsChain = [j.runningT2i, j.waitingI2v]
 
 // ── Frames ────────────────────────────────────────────────────────────────
-// Each frame is a section of the page, drawn at both widths. `parts` are the
-// panels it shows, in order; `state` picks the variant. Ids are stable.
+// Each frame is a section of the page, in one of three shapes:
+//   parts   whole panels in the 1280 window; `state` picks the variant
+//   strips  several small states of one panel, each drawn as only the piece
+//           that changes (a Save row, a picker, a list body) at 1280
+//   phones  390 windows side by side, each a whole panel (`parts`) or a strip
+// The phone views are collected into two phone frames instead of sitting under
+// every desktop frame: a 1280 window and a 390 one can't share a row at the
+// 1440 width Nexus lays the page out at, and the page has to stay small enough
+// for Nexus's review canvas to load on a phone. Ids are stable.
 const status = (state, opts) => ({ part: 'status', state, ...opts })
 const access = state => ({ part: 'access', state })
 const limits = state => ({ part: 'limits', state })
 const models = state => ({ part: 'models', state })
 const spendPart = state => ({ part: 'spend', state })
-const jobsPart = (state, opts) => ({ part: 'jobs', state, ...opts })
+const jobsPart = state => ({ part: 'jobs', state })
+// A strip: `narrow` crops the 1280 window to one 640px column (for a piece
+// that sits in half the page, like a picker), `height` fixes the window's
+// height (for a dialog).
+const strip = (label, part, state, opts = {}) => ({
+  label,
+  part: { part, state },
+  ...opts,
+})
+const dialog = { narrow: true, height: { desktop: 260, mobile: 320 } }
+const phone = (label, parts) => ({ label, parts })
+const phoneStrip = (label, part, state, opts) => ({
+  label,
+  strip: strip(label, part, state, opts),
+})
 
 export const frames = [
   {
     key: 'overview',
     label: 'Whole page',
     caption:
-      'Generation is on, three people are on the list, nobody is at a cap, and the newest jobs show first.',
+      'Generation is on, the balance is read from MuAPI and one count shows jobs in flight against the overall limit. Three people are on the list, nobody is at a cap, and the newest jobs show first. Production: no sandbox note.',
     nav: true,
     parts: [
       status('on'),
@@ -576,133 +597,91 @@ export const frames = [
 
   // Status
   {
-    key: 'status-on',
-    label: 'Status · on',
-    caption:
-      'The switch is on, the balance is read from MuAPI and one count shows jobs in flight against the overall limit. Production: no sandbox note.',
-    parts: [status('on')],
-  },
-  {
-    key: 'status-off',
-    label: 'Status · off',
-    caption:
-      'The switch is off. The bot refuses every request; jobs already running still finish.',
-    parts: [status('off')],
-  },
-  {
     key: 'status-balance-unavailable',
     label: 'Status · balance unavailable',
     caption: 'MuAPI didn’t answer, so the balance is blank and says why.',
     parts: [status('balance-unavailable')],
   },
   {
-    key: 'status-sandbox',
-    label: 'Status · sandbox key',
+    key: 'status-off-sandbox',
+    label: 'Status · off, and the sandbox note',
     caption:
-      'Outside production the page says results are mock and nothing is charged. It never appears in production.',
-    parts: [status('on', { sandbox: true, balance: '$100.00' })],
+      'Off: the bot refuses every request; jobs already running still finish. The sandbox note shows only outside production: results are mock and nothing is charged.',
+    strips: [
+      strip('Switch off', 'status-switch', 'off', { narrow: true }),
+      strip('Sandbox key, outside production', 'status-sandbox', null, {
+        narrow: true,
+      }),
+    ],
   },
 
   // Access
   {
-    key: 'access-owner-only',
-    label: 'Access · only the owner',
+    key: 'access-adding',
+    label: 'Access · adding a person, and only the owner',
     caption:
-      'Owners come from the server’s configuration and can’t be removed here.',
-    parts: [access('owner-only')],
-  },
-  {
-    key: 'access-three-people',
-    label: 'Access · three people',
-    caption: 'Remove is one click, with no confirm; a toast says who.',
-    parts: [access('three')],
-  },
-  {
-    key: 'access-picker-open',
-    label: 'Access · picker open',
-    caption:
-      'Adding means picking a guild member by name. The search found four; Sam is already on the list.',
-    parts: [access('picker')],
-  },
-  {
-    key: 'access-already-listed',
-    label: 'Access · member already on the list',
-    caption: 'A member who is already listed can’t be picked twice.',
-    parts: [access('listed')],
+      'Remove is one click, with no confirm; a toast says who. Adding means picking a guild member by name; one already on the list is dimmed and can’t be picked twice. Owners come from the server’s configuration and can’t be removed here.',
+    strips: [
+      strip(
+        'Picker open: the search found four, Sam is listed',
+        'access-picker',
+        'picker',
+        { narrow: true },
+      ),
+      strip('Member already on the list', 'access-picker', 'listed', {
+        narrow: true,
+      }),
+      strip('Only the owner', 'access', 'owner-only', { narrow: true }),
+    ],
   },
 
   // Limits
   {
-    key: 'limits-saved',
-    label: 'Limits · saved',
-    caption: 'The defaults, saved. Save is off until something changes.',
-    parts: [limits('saved')],
-  },
-  {
-    key: 'limits-unsaved',
-    label: 'Limits · unsaved',
-    caption: 'Two fields changed; the status line says so and Save turns on.',
-    parts: [limits('unsaved')],
-  },
-  {
-    key: 'limits-saving',
-    label: 'Limits · saving',
-    caption: 'Fields lock while the save is in flight.',
-    parts: [limits('saving')],
-  },
-  {
-    key: 'limits-just-saved',
-    label: 'Limits · saved just now',
-    caption: 'The status line goes green and names the time.',
-    parts: [limits('just-saved')],
-  },
-  {
     key: 'limits-error',
     label: 'Limits · validation error',
     caption:
-      'Each bad field says what a good value looks like. Nothing is saved.',
+      'Each bad field says what a good value looks like. Nothing is saved. The saved panel is in the whole-page frame.',
     parts: [limits('error')],
+  },
+  {
+    key: 'limits-save-row',
+    label: 'Limits · the Save row',
+    caption:
+      'Save is off until something changes. Changing a field turns it on; while saving, the fields lock too; once saved, the status line goes green and names the time.',
+    strips: [
+      strip('Saved, changed, saving, saved just now', 'limits-save-all'),
+    ],
   },
 
   // Default models
   {
-    key: 'models-normal',
-    label: 'Default models · normal',
-    caption: 'One picker per task, each showing the model and its price.',
-    parts: [models('normal')],
-  },
-  {
-    key: 'models-picker-open',
-    label: 'Default models · picker open',
-    caption: 'Text to video is open, with the cheapest catalog models first.',
-    parts: [models('open')],
-  },
-  {
-    key: 'models-missing',
-    label: 'Default models · saved model left the catalog',
+    key: 'models-t2v',
+    label: 'Default models · the text-to-video picker',
     caption:
-      'The saved text-to-video default is gone from MuAPI’s catalog. The row warns and offers a way to pick another.',
-    parts: [models('missing')],
+      'One picker per task, each showing the model and its price (all five are in the whole-page frame). Open, with the cheapest catalog models first. When the saved default leaves MuAPI’s catalog, the row warns and offers a way to pick another.',
+    strips: [
+      strip('Picker open', 'models-t2v', 'open', { narrow: true }),
+      strip('Saved model left the catalog', 'models-t2v', 'missing', {
+        narrow: true,
+      }),
+    ],
   },
 
   // Spend
   {
-    key: 'spend-nobody',
-    label: 'Spend · nobody has spent',
-    caption: 'Every cap is still full.',
-    parts: [spendPart('nobody')],
-  },
-  {
-    key: 'spend-near-cap',
-    label: 'Spend · one person near the cap',
-    caption: 'The bar goes amber past 80% of the cap.',
-    parts: [spendPart('near')],
-  },
-  {
-    key: 'spend-at-cap',
-    label: 'Spend · one person at the cap',
-    caption: 'The bar goes red at the cap, with when the next job can start.',
-    parts: [spendPart('at-cap')],
+    key: 'spend-states',
+    label: 'Spend · nobody, near the cap, at the cap',
+    caption:
+      'Before anyone spends, a line says every cap is still full. The bar goes amber past 80% of the cap, and red at the cap, with when the next job can start.',
+    strips: [
+      strip('Nobody has spent', 'spend-rows', 'nobody', { narrow: true }),
+      strip('One person near the cap', 'spend-rows', 'near', {
+        narrow: true,
+      }),
+      strip('One person at the cap', 'spend-rows', 'at-cap', {
+        narrow: true,
+      }),
+    ],
   },
 
   // Jobs
@@ -734,55 +713,101 @@ export const frames = [
     parts: [jobsPart('filter')],
   },
   {
-    key: 'jobs-filtered-empty',
-    label: 'Jobs · filters hide everything',
+    key: 'jobs-list-states',
+    label: 'Jobs · empty, filtered, loading and failed lists',
     caption:
-      'Jobs exist but none match. This is a different line from the empty page, and it offers Clear filters.',
-    parts: [jobsPart('filtered')],
+      'What sits under the filters when there are no rows to show. Filters that hide everything get a different line from the empty page, and offer Clear filters. A failed load says what broke and what to do; the rest of the page still works.',
+    strips: [
+      strip('Filters hide everything', 'jobs-body', 'filtered', {
+        narrow: true,
+      }),
+      strip('No job has ever run', 'jobs-body', 'empty', { narrow: true }),
+      strip('Loading the first page', 'jobs-body', 'loading', {
+        narrow: true,
+      }),
+      strip('Load failed', 'jobs-body', 'error', { narrow: true }),
+    ],
   },
   {
-    key: 'jobs-empty',
-    label: 'Jobs · empty',
-    caption: 'No job has ever run.',
-    parts: [jobsPart('empty')],
-  },
-  {
-    key: 'jobs-loading',
-    label: 'Jobs · loading',
-    caption: 'Rows in the shape of the table while the first page loads.',
-    parts: [jobsPart('loading')],
-  },
-  {
-    key: 'jobs-load-error',
-    label: 'Jobs · load failed',
-    caption:
-      'Says what broke and what to do; the rest of the page still works.',
-    parts: [jobsPart('error')],
-  },
-  {
-    key: 'jobs-cancel-confirm',
+    key: 'jobs-cancel',
     label: 'Jobs · cancel confirm',
     caption:
-      'Running, waiting and fetching rows have Cancel. The dialog names the job and what stops.',
-    height: { desktop: 560, mobile: 760 },
-    parts: [jobsPart('cancel')],
+      'Running, waiting and fetching rows have Cancel. The dialog names the job and what stops; cancelling a step that has a step waiting on it says the next step stops too.',
+    strips: [
+      strip('Cancel a job', 'jobs-body', 'cancel', dialog),
+      strip('Cancel a chain step', 'jobs-body', 'cancel-chain', dialog),
+    ],
   },
-  {
-    key: 'jobs-cancel-chain',
-    label: 'Jobs · cancel a chain step',
-    caption:
-      'Cancelling a step that has a step waiting on it says the next step stops too.',
-    height: { desktop: 560, mobile: 760 },
-    parts: [jobsPart('cancel-chain')],
-  },
-
   {
     key: 'toasts',
     label: 'Toasts',
     caption: 'Each action that happens at once says what happened.',
     parts: [{ part: 'toasts' }],
   },
+
+  // Phone
+  {
+    key: 'phone-panels',
+    label: 'Phone · status, access, limits, models and spend',
+    caption:
+      'At 390 the panels stack into one column: figures go under the switch, pickers and fields go full width, buttons grow to touch size and the Save row stacks.',
+    phones: [
+      phone('Status', [status('on')]),
+      phone('Access', [access('three')]),
+      phoneStrip('Access · picker open', 'access-picker', 'picker'),
+      phone('Limits · validation error', [limits('error')]),
+      phone('Default models', [models('normal')]),
+      phone('Spend · near the cap', [spendPart('near')]),
+    ],
+  },
+  {
+    key: 'phone-jobs',
+    label: 'Phone · jobs',
+    caption:
+      'At 390 each job is a card with Details and Cancel buttons; the open card shows the inputs, request and details in one column. The filters stack, and skeletons take the shape of cards.',
+    phones: [
+      phone('A full page, first 2 of 12', [jobsPart('full')]),
+      phone('A failed card opened', [jobsPart('failed')]),
+      phoneStrip('Filters hide everything', 'jobs-body', 'filtered'),
+      phoneStrip('Loading', 'jobs-body', 'loading'),
+      phoneStrip('Cancel a job', 'jobs-body', 'cancel', dialog),
+    ],
+  },
 ]
+
+// The Save row's states, in the order the Save-row strip draws them.
+export const limitSaveRows = [
+  { state: 'saved', label: 'Saved' },
+  { state: 'unsaved', label: 'Two fields changed' },
+  { state: 'saving', label: 'Saving' },
+  { state: 'just-saved', label: 'Saved just now' },
+]
+
+// The Limits panel's values and status line, one entry per state.
+const limitBase = {
+  threshold: '0.25',
+  cap: '10.00',
+  perPerson: '2',
+  overall: '4',
+}
+const limitChanged = { ...limitBase, threshold: '0.50', cap: '15.00' }
+export const limitStates = {
+  saved: { v: limitBase, status: 'clean', at: '12 Dec 2026, 09:12' },
+  unsaved: { v: limitChanged, status: 'dirty', at: '12 Dec 2026, 09:12' },
+  saving: { v: limitChanged, status: 'saving', at: '12 Dec 2026, 09:12' },
+  'just-saved': {
+    v: limitChanged,
+    status: 'saved',
+    at: '12 Dec 2026, 14:31',
+  },
+  error: {
+    v: { ...limitBase, cap: 'ten', perPerson: '5' },
+    status: 'error',
+    at: '12 Dec 2026, 09:12',
+    capError: copy.limits.capError,
+    perPersonError: copy.limits.perPersonError,
+  },
+}
 
 export const toasts = [
   { tone: 'ok', title: 'Generation turned on' },

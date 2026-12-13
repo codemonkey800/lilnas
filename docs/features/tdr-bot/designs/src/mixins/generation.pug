@@ -27,9 +27,7 @@ mixin genStatus(view, o)
   +panel(copy.status.title, copy.status.caption)
     div(class='flex flex-col gap-4')
       div(class=['flex gap-5', phone ? 'flex-col' : 'items-start justify-between'])
-        div(class='flex flex-col gap-1.5')
-          +switch({ label: on ? copy.status.on : copy.status.off, checked: on })(class='font-medium')
-          p(class='pl-[46px] text-cap text-ink-3')= on ? copy.status.onHint : copy.status.offHint
+        +genStatusSwitch(on)
         dl(class=['grid gap-x-10 gap-y-3', phone ? 'grid-cols-2' : 'grid-cols-[auto_auto]'])
           +genStat('MuAPI balance', down ? '—' : o.balance || '$42.18', down ? 'mute' : '')
           +genStat('Jobs in flight', flight + ' of 4')
@@ -42,6 +40,12 @@ mixin genStatus(view, o)
           +btn({ variant: 'outline', size: 'sm', icon: 'refresh', label: 'Try again', touch: phone })
       if o.sandbox
         +note('accent', copy.status.sandbox.lead)= copy.status.sandbox.body
+
+//- The switch and the line under it.
+mixin genStatusSwitch(on)
+  div(class='flex flex-col gap-1.5')&attributes(attributes)
+    +switch({ label: on ? copy.status.on : copy.status.off, checked: on })(class='font-medium')
+    p(class='pl-[46px] text-cap text-ink-3')= on ? copy.status.onHint : copy.status.offHint
 
 //- ── Access ─────────────────────────────────────────────────────────────────
 //- One person on the list. Owners are read-only; everyone else has Remove.
@@ -131,28 +135,12 @@ mixin genAccess(view, state)
 
 //- ── Limits ─────────────────────────────────────────────────────────────────
 //-
-  The four limits and a save row that reads like Settings'. One entry per
-  state: the values, the status line and what's wrong.
+  The four limits and a save row that reads like Settings'. The values, the
+  status line and what's wrong come from `limitStates` in data/generation.mjs.
 mixin genLimits(view, state)
   - const phone = view === 'mobile'
-  -
-    const base = { threshold: '0.25', cap: '10.00', perPerson: '2', overall: '4' }
-    const changed = { threshold: '0.50', cap: '15.00', perPerson: '2', overall: '4' }
-    const s = {
-      saved: { v: base, status: 'clean', at: '12 Dec 2026, 09:12' },
-      unsaved: { v: changed, status: 'dirty', at: '12 Dec 2026, 09:12' },
-      saving: { v: changed, status: 'saving', at: '12 Dec 2026, 09:12' },
-      'just-saved': { v: changed, status: 'saved', at: '12 Dec 2026, 14:31' },
-      error: {
-        v: { threshold: '0.25', cap: 'ten', perPerson: '5', overall: '4' },
-        status: 'error',
-        at: '12 Dec 2026, 09:12',
-        capError: copy.limits.capError,
-        perPersonError: copy.limits.perPersonError,
-      },
-    }[state]
+  - const s = limitStates[state]
   - const busy = s.status === 'saving'
-  - const off = s.status === 'clean' || s.status === 'saved' || busy
   +panel(copy.limits.title, copy.limits.caption)
     div(class='flex flex-col gap-5')
       div(class=['grid gap-4', phone ? 'grid-cols-1' : 'grid-cols-2'])
@@ -164,11 +152,19 @@ mixin genLimits(view, state)
           +input({ value: s.v.perPerson, mono: true, disabled: busy, error: !!s.perPersonError })
         +field(copy.limits.overall.label, copy.limits.overall.hint)
           +input({ value: s.v.overall, mono: true, disabled: busy })
-      div(class=['flex gap-3', phone ? 'flex-col' : 'items-center'])
-        div(class='flex gap-3')
-          +btn({ variant: 'accent', label: busy ? 'Saving…' : 'Save', loading: busy, disabled: off, touch: phone })(class=phone ? 'flex-1' : '')
-          +btn({ variant: 'outline', label: 'Reset to defaults', disabled: busy, touch: phone })(class=phone ? 'flex-1' : '')
-        +settingsStatus(s.status, s.at)(class=phone ? '' : 'ml-auto')
+      +genLimitsSave(view, state)
+
+//- The Limits panel's Save row: Save, Reset and the status line.
+mixin genLimitsSave(view, state)
+  - const phone = view === 'mobile'
+  - const s = limitStates[state]
+  - const busy = s.status === 'saving'
+  - const off = s.status === 'clean' || s.status === 'saved' || busy
+  div(class=['flex gap-3', phone ? 'flex-col' : 'items-center'])&attributes(attributes)
+    div(class='flex gap-3')
+      +btn({ variant: 'accent', label: busy ? 'Saving…' : 'Save', loading: busy, disabled: off, touch: phone })(class=phone ? 'flex-1' : '')
+      +btn({ variant: 'outline', label: 'Reset to defaults', disabled: busy, touch: phone })(class=phone ? 'flex-1' : '')
+    +settingsStatus(s.status, s.at)(class=phone ? '' : 'ml-auto')
 
 //- ── Default models ─────────────────────────────────────────────────────────
 //- A model's price, in mono: the base price and what it's per.
@@ -247,22 +243,26 @@ mixin genSpend(view, rows, nobody)
     div(class='flex flex-col gap-4')
       if nobody
         p(class='text-sm text-ink-3')= copy.spend.nobody
-      ul(class='flex flex-col gap-4')
-        each r in rows
-          li(class='flex items-start gap-3')
-            +avatar(r.initials, { size: 32 })
-            div(class='flex min-w-0 flex-1 flex-col gap-1.5')
-              +meter(r.name, '$' + r.spent.toFixed(2) + ' of $' + r.cap.toFixed(2), r.pct)
-              if r.atCap
-                p(class='flex flex-wrap items-center gap-x-2 gap-y-1 text-cap text-bad')
-                  +icon('alert', 12)
-                  | #{copy.spend.atCap}
-                  span(class='font-mono text-mono-sm') #{r.frees}
+      +genSpendRows(rows)
       div(class='flex flex-col gap-1 border-t border-line-soft pt-3')
         p(class='flex items-baseline justify-between text-sm')
           span(class='font-medium text-ink-2') Everyone, last 24 hours
           span(class='font-mono text-mono font-semibold tabular-nums') $#{total.toFixed(2)}
         p(class='text-cap text-ink-3')= copy.spend.footnote
+
+//- Each person's meter; one at the cap says when the next job can start.
+mixin genSpendRows(rows)
+  ul(class='flex flex-col gap-4')&attributes(attributes)
+    each r in rows
+      li(class='flex items-start gap-3')
+        +avatar(r.initials, { size: 32 })
+        div(class='flex min-w-0 flex-1 flex-col gap-1.5')
+          +meter(r.name, '$' + r.spent.toFixed(2) + ' of $' + r.cap.toFixed(2), r.pct)
+          if r.atCap
+            p(class='flex flex-wrap items-center gap-x-2 gap-y-1 text-cap text-bad')
+              +icon('alert', 12)
+              | #{copy.spend.atCap}
+              span(class='font-mono text-mono-sm') #{r.frees}
 
 //- ── Jobs ───────────────────────────────────────────────────────────────────
 //- Where a job ended up: the result link, the error, or the note on why it never ran.
@@ -477,62 +477,75 @@ mixin genLoadMore(view, shown)
 
 //-
   Jobs, newest first. Not a card: the table is the card.
-    state  'overview' | 'full' | 'chain' | 'failed' | 'filter' | 'filtered' |
-           'empty' | 'loading' | 'error' | 'cancel' | 'cancel-chain'
+    state  'overview' | 'full' | 'chain' | 'failed' | 'filter'
 mixin genJobs(view, state)
-  - const phone = view === 'mobile'
   section(class='flex flex-col gap-4' aria-label=copy.jobs.title)
     header(class='flex flex-col gap-0.5')
       h2(class='text-h3')= copy.jobs.title
       p(class='text-cap text-ink-3')= copy.jobs.caption
-    case state
-      when 'overview'
-        +genJobToolbar(view, { count: '4 of 47' })
-        +genJobList(view, jobsOverview)
-        +genLoadMore(view, 4)
-      when 'full'
-        +genJobToolbar(view, { count: '12 of 47' })
-        +genJobList(view, jobsFull)
-        +genLoadMore(view, 12)
-      when 'chain'
-        +genJobToolbar(view, { count: '2 of 47' })
-        +genJobList(view, jobsChain, jobs.waitingI2v.id)
-      when 'failed'
-        +genJobToolbar(view, { count: '3 of 47' })
-        +genJobList(view, [jobs.done, jobs.failed, jobs.cancelled], jobs.failed.id)
-      when 'filter'
-        +genJobToolbar(view, { statusOpen: true, count: '12 of 47' })
-        +genJobList(view, jobsFull.slice(0, 3))
-      when 'filtered'
-        +genJobToolbar(view, { status: 'Failed', person: 'Maya Ortiz', count: '0 of 47' })
-        +listShell
-          +emptyState(copy.jobs.filtered.title, copy.jobs.filtered.body, copy.jobs.filtered.action)
-      when 'empty'
+    +genJobsBody(view, state)
+
+//-
+  Everything under the section header: the filters, then the rows or what
+  stands in for them. A strip draws the empty, loading and error states
+  without the filters, and the cancel dialogs without the rows behind them.
+    state  as genJobs, plus 'filtered' | 'empty' | 'loading' | 'error' |
+           'cancel' | 'cancel-chain'
+mixin genJobsBody(view, state, inStrip)
+  - const phone = view === 'mobile'
+  case state
+    when 'overview'
+      +genJobToolbar(view, { count: '4 of 47' })
+      +genJobList(view, jobsOverview)
+      +genLoadMore(view, 4)
+    when 'full'
+      +genJobToolbar(view, { count: '12 of 47' })
+      +genJobList(view, phone ? jobsFull.slice(0, 2) : jobsFull)
+      +genLoadMore(view, 12)
+    when 'chain'
+      +genJobToolbar(view, { count: '2 of 47' })
+      +genJobList(view, phone ? [jobs.waitingI2v] : jobsChain, jobs.waitingI2v.id)
+    when 'failed'
+      +genJobToolbar(view, { count: '3 of 47' })
+      +genJobList(view, phone ? [jobs.failed] : [jobs.done, jobs.failed, jobs.cancelled], jobs.failed.id)
+    when 'filter'
+      +genJobToolbar(view, { statusOpen: true, count: '12 of 47' })
+      +genJobList(view, jobsFull.slice(0, 1))
+    when 'filtered'
+      +genJobToolbar(view, { status: 'Failed', person: 'Maya Ortiz', count: '0 of 47' })
+      +listShell
+        +emptyState(copy.jobs.filtered.title, copy.jobs.filtered.body, copy.jobs.filtered.action)
+    when 'empty'
+      unless inStrip
         +genJobToolbar(view, { count: '0 jobs' })
-        +listShell
-          +emptyState(copy.jobs.empty.title, copy.jobs.empty.body)
-      when 'loading'
+      +listShell
+        +emptyState(copy.jobs.empty.title, copy.jobs.empty.body)
+    when 'loading'
+      unless inStrip
         +genJobToolbar(view)
-        p(class='flex items-center gap-2 text-sm text-ink-3')
-          span(class='size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent' aria-hidden='true')
-          = copy.jobs.loading
-        +genJobSkeleton(view)
-      when 'error'
+      p(class='flex items-center gap-2 text-sm text-ink-3')
+        span(class='size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent' aria-hidden='true')
+        = copy.jobs.loading
+      +genJobSkeleton(view)
+    when 'error'
+      unless inStrip
         +genJobToolbar(view)
-        div(class='flex flex-col items-start gap-3')
-          +note('bad', copy.jobs.error.lead)
-            = copy.jobs.error.body
-            |  #{' '}
-            +code(copy.jobs.error.code)
-          +btn({ variant: 'accent', icon: 'refresh', label: copy.jobs.error.action, touch: phone })
-      when 'cancel'
+      div(class='flex flex-col items-start gap-3')
+        +note('bad', copy.jobs.error.lead)
+          = copy.jobs.error.body
+          |  #{' '}
+          +code(copy.jobs.error.code)
+        +btn({ variant: 'accent', icon: 'refresh', label: copy.jobs.error.action, touch: phone })
+    when 'cancel'
+      unless inStrip
         +genJobList(view, jobsCancel)
-        +dialog({ title: copy.jobs.cancel.title, confirm: copy.jobs.cancel.confirm, cancel: copy.jobs.cancel.dismiss, destructive: true })
-          = copy.jobs.cancel.body
-      when 'cancel-chain'
+      +dialog({ title: copy.jobs.cancel.title, confirm: copy.jobs.cancel.confirm, cancel: copy.jobs.cancel.dismiss, destructive: true })
+        = copy.jobs.cancel.body
+    when 'cancel-chain'
+      unless inStrip
         +genJobList(view, jobsChain)
-        +dialog({ title: copy.jobs.cancel.chainTitle, confirm: copy.jobs.cancel.confirm, cancel: copy.jobs.cancel.dismiss, destructive: true })
-          = copy.jobs.cancel.chainBody
+      +dialog({ title: copy.jobs.cancel.chainTitle, confirm: copy.jobs.cancel.confirm, cancel: copy.jobs.cancel.dismiss, destructive: true })
+        = copy.jobs.cancel.chainBody
 
 //- ── Frames ─────────────────────────────────────────────────────────────────
 mixin genPart(view, p)
@@ -553,6 +566,46 @@ mixin genPart(view, p)
       div(class='flex flex-col items-start gap-3')
         each t in toasts
           +toast(t.tone, t.title)
+    when 'status-switch'
+      +genStatusSwitch(p.state !== 'off')
+    when 'status-sandbox'
+      +note('accent', copy.status.sandbox.lead)= copy.status.sandbox.body
+    when 'access-picker'
+      if p.state === 'listed'
+        +genMemberPicker([pickerMembers[3]], 'sam', copy.access.listedNote)(class='max-w-[560px]')
+      else
+        +genMemberPicker(pickerMembers, 'sa')(class='max-w-[560px]')
+    when 'limits-save-all'
+      div(class='flex flex-col')
+        each r in limitSaveRows
+          div(class='flex flex-col gap-2 border-b border-line-soft py-4 first:pt-0 last:border-b-0 last:pb-0')
+            span(class='text-label text-ink-3 uppercase')= r.label
+            +genLimitsSave(view, r.state)
+    when 'models-t2v'
+      - const t2v = tasks.find(t => t.key === 't2v')
+      if p.state === 'open'
+        +genModelPicker(view, t2v, { open: true, options: t2vOptions })(class='max-w-[560px]')
+      else
+        +genModelPicker(view, t2v, { missing: true })(class='max-w-[560px]')
+    when 'spend-rows'
+      if p.state === 'nobody'
+        p(class='text-sm text-ink-3')= copy.spend.nobody
+        +genSpendRows(spend.nobody.slice(0, 1))
+      else
+        +genSpendRows(spend[p.state === 'at-cap' ? 'atCap' : p.state].slice(0, 1))
+    when 'jobs-body'
+      +genJobsBody(view, p.state, true)
+
+//-
+  One strip at one width: a bare window holding just the piece that changes.
+  A narrow strip's desktop window is one 640px column of the 1280 page.
+mixin genStrip(view, st)
+  - const phone = view === 'mobile'
+  - const w = !phone && st.narrow ? 'width: 640px;' : ''
+  - const h = st.height ? `height: ${st.height[view]}px;` : ''
+  +appFrame(view)(style=w + h || undefined)
+    div(class=['flex w-full flex-1 flex-col gap-6', phone ? 'px-4 py-5' : 'px-8 py-8'])
+      +genPart(view, st.part)
 
 //- One frame at one width: the admin window, with the panels the frame shows.
 mixin genScreen(view, fr)
