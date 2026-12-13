@@ -152,6 +152,149 @@ To rotate the key, run
 check with `pnpm lilnas secrets verify`, then commit and push. The deploy
 re-decrypts it on the host. Never print or commit a key value.
 
+### Storage setup
+
+Production storage (`storage` in `infra/shared.yml`, container
+`lilnas-storage-1`) has no init step, and `infra/init-minio.sh` runs only for
+the dev stack. The generation bucket and the bot's access to it were set up by
+hand with `mc`. A deploy does not create them, so if production storage is
+rebuilt or migrated, they must be recreated or the bot's deliveries fail.
+
+What exists:
+
+- Bucket `generations`.
+- Anonymous `s3:GetObject` on its objects only. There is no anonymous listing
+  and no anonymous write.
+- A lifecycle rule that expires objects after 30 days.
+- Objects are served at `https://storage.lilnas.io/generations/<key>`.
+- The service account `lilnas-tdr-bot` (parent user `jeremy`), whose access key
+  is the access key in `MINIO_ACCESS_KEY`, has a policy that adds read, write
+  and delete on `generations` to its read access to `videos`.
+
+To recreate it, run this on the host from the repo root. It needs
+`apps/tdr-bot/.env.prod.decrypted` (`pnpm lilnas secrets decrypt`), and the
+`lilnas-tdr-bot` service account must already exist. If the account has to be
+recreated too, create it under user `jeremy` with
+`mc admin user svcacct add` and put the new key into `MINIO_ACCESS_KEY` and
+`MINIO_SECRET_KEY` before running the last step. `svcacct edit --policy`
+replaces the account's policy, so the file must hold the whole policy below.
+
+```bash
+AK=$(grep '^MINIO_ACCESS_KEY=' apps/tdr-bot/.env.prod.decrypted | cut -d= -f2-)
+
+docker exec -i -e AK lilnas-storage-1 sh -s <<'SH'
+set -e
+export MC_HOST_r="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@localhost:9000"
+
+# 1. the bucket
+mc mb --ignore-existing r/generations
+
+# 2. anonymous read of objects (no listing, no write)
+cat > /tmp/generations-anon.json <<'JSON'
+{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["*"]},"Action":["s3:GetObject"],"Resource":["arn:aws:s3:::generations/*"]}]}
+JSON
+mc anonymous set-json /tmp/generations-anon.json r/generations
+
+# 3. expire objects after 30 days
+mc ilm rule add --expire-days 30 r/generations
+
+# 4. tdr-bot's key: videos (as before) plus generations
+cat > /tmp/tdr-bot-policy.json <<'JSON'
+{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetBucketLocation","s3:ListBucket","s3:ListBucketMultipartUploads"],"Resource":["arn:aws:s3:::videos"]},{"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::videos/*"]},{"Effect":"Allow","Action":["s3:GetBucketLocation","s3:ListBucket","s3:ListBucketMultipartUploads"],"Resource":["arn:aws:s3:::generations"]},{"Effect":"Allow","Action":["s3:AbortMultipartUpload","s3:DeleteObject","s3:GetObject","s3:ListMultipartUploadParts","s3:PutObject"],"Resource":["arn:aws:s3:::generations/*"]}]}
+JSON
+mc admin user svcacct edit r "$AK" --policy /tmp/tdr-bot-policy.json
+
+rm -f /tmp/generations-anon.json /tmp/tdr-bot-policy.json
+SH
+```
+
+`mc ilm rule add` appends a rule, so on a bucket that already has the 30-day
+rule, skip step 3 (check with `mc ilm rule ls r/generations`).
+
+The anonymous policy, as `mc anonymous get-json r/generations` returns it:
+
+```json
+{
+  "Statement": [
+    {
+      "Action": ["s3:GetObject"],
+      "Effect": "Allow",
+      "Principal": { "AWS": ["*"] },
+      "Resource": ["arn:aws:s3:::generations/*"]
+    }
+  ],
+  "Version": "2012-10-17"
+}
+```
+
+The policy of the `lilnas-tdr-bot` service account, as
+`mc admin user svcacct info` returns it:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListBucketMultipartUploads"
+      ],
+      "Resource": ["arn:aws:s3:::videos"]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetObject"],
+      "Resource": ["arn:aws:s3:::videos/*"]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListBucketMultipartUploads"
+      ],
+      "Resource": ["arn:aws:s3:::generations"]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:AbortMultipartUpload",
+        "s3:DeleteObject",
+        "s3:GetObject",
+        "s3:ListMultipartUploadParts",
+        "s3:PutObject"
+      ],
+      "Resource": ["arn:aws:s3:::generations/*"]
+    }
+  ]
+}
+```
+
+To check it, with the bot's key a write to `generations` must work and a write
+to `videos` must be refused. Without credentials an object URL answers 200 and
+the bucket URL answers 403:
+
+```bash
+AK=$(grep '^MINIO_ACCESS_KEY=' apps/tdr-bot/.env.prod.decrypted | cut -d= -f2-)
+SK=$(grep '^MINIO_SECRET_KEY=' apps/tdr-bot/.env.prod.decrypted | cut -d= -f2-)
+
+docker exec -i -e AK -e SK lilnas-storage-1 sh -s <<'SH'
+export MC_HOST_b="http://$AK:$SK@localhost:9000"
+echo probe > /tmp/probe.txt
+mc cp /tmp/probe.txt b/generations/probe/check.txt   # works
+mc cp /tmp/probe.txt b/videos/probe-check.txt        # refused: Insufficient permissions
+rm -f /tmp/probe.txt
+SH
+
+curl -s -o /dev/null -w '%{http_code}\n' https://storage.lilnas.io/generations/probe/check.txt  # 200
+curl -s -o /dev/null -w '%{http_code}\n' https://storage.lilnas.io/generations/                 # 403
+
+docker exec -i -e AK -e SK lilnas-storage-1 sh -c \
+  'MC_HOST_b="http://$AK:$SK@localhost:9000" mc rm b/generations/probe/check.txt'
+```
+
 ## Emoji dictionary
 
 The `emoji_dictionary` table (`src/db/schema.ts`) is the source of truth for
