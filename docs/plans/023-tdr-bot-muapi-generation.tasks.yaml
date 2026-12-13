@@ -1270,6 +1270,68 @@ phases:
           Provides: the finding above (whether Instagram links resolve through the download
           service, with the failure text if not).
           Proven by: the job ids, statuses and error texts in the notes.
+      - id: T35
+        title: Document how to recreate the generations bucket and tdr-bot's storage policy
+        after:
+          - T4
+          - T5
+        files:
+          - apps/tdr-bot/README.md
+        status: todo
+        body: |-
+          An earlier task created the public-read bucket `generations` on production storage by
+          hand and widened the policy of tdr-bot's storage key so the bot can write to it. None
+          of that is in code: production storage (`storage` in `infra/shared.yml`, container
+          `lilnas-storage-1`) has no init step, and `infra/init-minio.sh` runs only for the dev
+          stack (`storage-init` in `infra/shared.dev.yml`). If production storage is ever
+          rebuilt or migrated, the bucket, its policy, its expiry rule and the key's policy are
+          gone and the bot's deliveries fail. Write the recreate steps into the README so the
+          owner can restore them. Documentation only: edit nothing but
+          `apps/tdr-bot/README.md`, and do not edit `infra/init-minio.sh` or any compose file.
+
+          Read the live state so the document is exact. These calls are read-only; change
+          nothing on production storage. Use `mc` inside the container with an alias from the
+          environment, and pipe output through tools on the host (the container has no `grep`
+          or `awk`):
+          `docker exec lilnas-storage-1 sh -c 'export MC_HOST_r="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@localhost:9000"; mc anonymous get-json r/generations'`
+          - `mc anonymous get-json r/generations`: the anonymous policy
+          - `mc ilm rule ls r/generations`: the expiry rule (expected: one rule, 30 days)
+          - `mc admin user svcacct info r <access key> --json`: the policy of tdr-bot's key, a
+            service account named `lilnas-tdr-bot` under user `jeremy`. Its access key ID is
+            `MINIO_ACCESS_KEY` in `/home/jeremy/lilnas/apps/tdr-bot/.env.prod.decrypted`; read
+            it into a shell variable.
+          Never print the root credentials or a secret key. Compare what you read with the
+          result of the bucket task you were given; if they differ, document the live state and
+          say so under `defects:`.
+
+          In `apps/tdr-bot/README.md`, find the section "Image and video generation (MuAPI)"
+          (if it is missing, add it with one sentence saying what the feature is) and add a
+          subsection "Storage setup" with:
+          - what exists: bucket `generations`, anonymous `s3:GetObject` on its objects only (no
+            listing, no anonymous write), objects expire after 30 days, served at
+            `https://storage.lilnas.io/generations/<key>`; and that this was set up by hand and
+            is not created by a deploy or by `infra/init-minio.sh`
+          - the commands to recreate it, in order, as one fenced `bash` block that can be pasted
+            on the host: the `MC_HOST_r` alias line above, `mc mb --ignore-existing`, the
+            anonymous policy written to a file in the container's `/tmp` and applied with
+            `mc anonymous set-json`, the `mc ilm rule add` call with the flag the bucket task
+            used, and `mc admin user svcacct edit` with the policy file
+          - both policy documents in full, as fenced `json` blocks: the anonymous policy and the
+            service account policy as read above. They hold no secrets
+          - how to check it: with the bot's key a write to `generations` works and a write to
+            `videos` is refused; without credentials an object URL answers 200 and
+            `https://storage.lilnas.io/generations/` answers 403
+
+          Refer to the key as "the access key in `MINIO_ACCESS_KEY`": the README must not hold
+          the access key ID, a secret key or the root credentials, and the commands must read
+          them from the environment or a placeholder such as `<access key>`.
+
+          Finish with `pnpm exec prettier -w apps/tdr-bot/README.md` from the repo root, then
+          `pnpm exec prettier -c apps/tdr-bot/README.md` must exit 0. There is no code to test.
+
+          Provides: the "Storage setup" subsection in `apps/tdr-bot/README.md`.
+          Proven by: the two policy blocks matching what `mc` returned, and prettier passing on
+          the file.
   - key: '2'
     name: Text generation, model listing, delivery
     tasks:
