@@ -482,3 +482,15 @@ Decisions I made:
 
 ### 2026-12-12 · H1 · approved
 Approved as written: key (T4), generations bucket (T5), paid probe up to $0.25 (T7). Seed GENERATION_ALLOWED_USER_IDS with the user's Discord user ID: 218579527041941507
+
+### 2026-12-12 · T5 · done
+H1 approved as written (bucket `generations`, 30-day expiry); applied to production storage (lilnas-storage-1) with mc via MC_HOST env aliases, nothing written to mc config.
+- Bucket `r/generations` created (did not exist). Anonymous policy: s3:GetObject only on arn:aws:s3:::generations/* for principal *.
+- Lifecycle: no prior config; one rule dcf4bm08hnrkrvnd863g, 30 days, enabled.
+- Service account `lilnas-tdr-bot` (access key WMRW…, parent user jeremy): policy replaced with old statements plus ListBucket/GetBucketLocation/ListBucketMultipartUploads on arn:aws:s3:::generations and GetObject/PutObject/DeleteObject/AbortMultipartUpload/ListMultipartUploadParts on arn:aws:s3:::generations/*.
+- OLD POLICY (rollback): {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetBucketLocation","s3:ListBucket","s3:ListBucketMultipartUploads"],"Resource":["arn:aws:s3:::videos"]},{"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::videos/*"]}]}
+- Verified with tdr-bot's own key: PUT generations/probe/e8934134c5c7.txt OK, read back matched, PUT to videos refused (Insufficient permissions). Anonymous GET of probe = 200, anonymous GET https://storage.lilnas.io/generations/ = 403, anonymous PUT = 403. Probe deleted (public URL then 404); bucket empty; no temp files left in the container or on the host.
+- Rollback: restore old policy via `mc admin user svcacct edit r <key> --policy <file with old JSON>`; remove bucket via `mc rb --force r/generations`.
+- Public object URLs are https://storage.lilnas.io/generations/<key>; tdr-bot should use endpoint/credentials it already has (MINIO_ACCESS_KEY / MINIO_SECRET_KEY), bucket name `generations`.
+
+No commits: nothing to integrate.
