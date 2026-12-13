@@ -583,7 +583,8 @@ phases:
           - T4
           - T5
         files: []
-        status: todo
+        status: done
+        commit: 844afba50156f5caec3c3c55364de76a71c4013a
         body: |-
           A human approved real spending for this task in H1: at most **$0.25 in total** (use a
           different limit only if H1's verdict note gives one). Answer one question the sandbox
