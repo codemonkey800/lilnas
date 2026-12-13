@@ -518,3 +518,11 @@ This is not a merge conflict: the run worktree `/home/jeremy/.nexus-code/worktre
 The run worktree `/home/jeremy/.nexus-code/worktrees/lilnas/feat-tdr-bot-muapi-generation` was cleaned up by hand.
 
 The four mockup files are now committed on the run branch (62d778bd, slimming the generation mockup for phone review); the run worktree is clean apart from the runner's plan files.
+
+### 2026-12-12 · T4 · done
+Ran: step 1 (key was not yet in .env.prod; read from the GPU box, balance 200, dotenvx set), step 2 (no sandbox key existed; created via POST /api/v1/keys, written to /home/jeremy/lilnas/apps/tdr-bot/.env.dev, balance 200), step 3 (allowlist set from H1's ID), step 4 (secrets verify rc=0, commit with only encrypted: values), step 5 (README section).
+Skipped as already done: nothing.
+A first sandbox-key create call lost its secret (my mistake); that key (id 361465) was deleted via DELETE /api/v1/keys/361465 (200) and recreated. Keys on the account now: content, lilnas, tdr-bot-dev.
+The GPU box is awake now (woken for this task).
+MuAPI key endpoints observed: POST /api/v1/keys returns JSON with api_key, id, name, is_test, message; GET /api/v1/keys lists keys without secrets; DELETE /api/v1/keys/{id} works.
+No key value appears in the diff or in these notes.
