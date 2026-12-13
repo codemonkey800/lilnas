@@ -531,3 +531,25 @@ No key value appears in the diff or in these notes.
 Added "### Storage setup" under "Image and video generation (MuAPI)" in apps/tdr-bot/README.md: what exists, one pasteable bash block to recreate the bucket, anonymous policy, 30-day expiry rule (`mc ilm rule add --expire-days 30`) and the lilnas-tdr-bot service account policy, both policy documents as json blocks, and a verification block.
 Live state read from lilnas-storage-1 matches T5's result: anonymous policy is only s3:GetObject on arn:aws:s3:::generations/*; one enabled rule, 30 days; the service account policy is the old videos statements plus generations bucket-level (GetBucketLocation, ListBucket, ListBucketMultipartUploads) and object-level (AbortMultipartUpload, DeleteObject, GetObject, ListMultipartUploadParts, PutObject) statements. No differences, so no defects.
 I changed nothing on production storage, and the verify block was not run against it (its probe writes would change storage). The README holds no key ID, secret key or root credentials; the commands read them from the container environment and apps/tdr-bot/.env.prod.decrypted. Prettier -c exits 0; secrets verify and mockups:lint pass. lint, type-check and jest were not run because only a README changed.
+
+### 2026-12-12 · T7 · done
+Paid probe finished. No defects; balance delta 0.0956 USD against the 0.25 limit.
+Balance before 60.892608, after 60.797008. Sum of the five estimates 0.1112; the four completed jobs charged 0.0956 (2 x 0.0078 image, 2 x 0.04 video); the failed job was refunded.
+Request ids and results:
+- image, storage link: 8012d84a-ac47-4421-b6fb-e6742ff18533, completed, 7.4 s
+- image, Discord link: 2ed5de11-1da9-4804-b5db-a21713390d0a, completed, 6.8 s
+- video, storage link: e5519ac7-0753-4f81-b0a2-a091a7d85090, completed, 14.1 s
+- video, Discord link: f703e5f0-158d-4b66-8407-8c5db351dea7, completed, 13.5 s
+- missing link: 634e7924-193c-41d2-9507-226d2aac3047, failed in 3.5 s.
+Findings later tasks branch on:
+- storage.lilnas.io links work as image and video inputs.
+- Discord CDN links, with the signed ?ex=&is=&hm= query string, work as image and video inputs.
+- Estimate-cost response key is `cost` (not estimated_cost) and runs above the charge for the image model: 0.0104 vs 0.0078 charged. For video-background-remover the estimate and the charge were both 0.04 (the catalog lists 0.01).
+- Submit response: {request_id, status: processing, cost: {amount_usd, amount_credits, bonus_credits_used, refunded}}.
+- Completed result: id, model, inputs, outputs[] (URLs), urls.get, has_nsfw_contents[], status, created_at, expires_at (30 days), error (""), executionTime and timings.inference (both look like milliseconds), cost {amount_usd, amount_credits, bonus_credits_used, refunded}. The result model field read "unknown" for the video model.
+- A bad input link is accepted at submit (200, status processing). GET /predictions/{id}/result then returns HTTP 400 with body {"detail":{"id","status":"failed","error":"Invalid value for 'referenceImages[0]' parameter. Failed to transfer the provided image. ..."}}. The client must parse detail.status and detail.error from the 400 body. Response headers x-muapi-cost-refunded: true, x-muapi-cost-usd: 0.000000, x-muapi-cost-credits: 0; balance did not move for that job.
+- Outputs are on https://cdn.muapi.ai/outputs/generated/<id>_<hash>.<ext>: image/png (about 3.1 MB for a 1:1 edit) and video/mp4 (requested webm_vp9 but the URL ends in .mp4 and the server serves video/mp4).
+- GET /account/balance returns {balance, bonus_balances, topup_totals, currency, email, web_safety_forced}; responses also carry an x-account-balance header.
+Cleanup: probe objects removed from generations/probe/, Discord message deleted (204), temp dir removed, worktree clean. No key value was printed or stored.
+
+No commits: nothing to integrate.
