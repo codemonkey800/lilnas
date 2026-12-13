@@ -525,7 +525,8 @@ phases:
           - T4
         files:
           - apps/tdr-bot/src/generation/muapi/
-        status: todo
+        status: done
+        commit: 2cff466cbf37f33881948deea54b08054c39181e
         body: |-
           The MuAPI client in `apps/tdr-bot/src/generation/muapi/muapi.client.ts` was written
           from documentation for four calls (submit, result, upload, balance) and unit-tested

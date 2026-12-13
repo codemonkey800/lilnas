@@ -553,3 +553,24 @@ Findings later tasks branch on:
 Cleanup: probe objects removed from generations/probe/, Discord message deleted (204), temp dir removed, worktree clean. No key value was printed or stored.
 
 No commits: nothing to integrate.
+
+### 2026-12-12 · T6 · done
+Live test result: Tests: 13 passed, 13 total (MUAPI_LIVE=1, sandbox key, --runInBand).
+Checks: lint and type-check clean; jest on src/generation src/llm src/messages src/api src/app src/components src/commands/__tests__ gave Tests: 1086 passed, 1086 total; secrets verify and mockups:lint pass.
+
+Client fix: MuapiModel.endpoint is now built as /api/v1/<endpoint_url> when the catalog gives endpoint_url, else the catalog `endpoint`. 48 of 921 models list an `endpoint` that 404s (flux-schnell: /api/v1/flux-schnell 404, /api/v1/flux-schnell-image works). endpoint_url routes exist for every model; 15 models also answer on the catalog endpoint. The mmaudio-v2 models (2) have a slash in endpoint_url, so ENDPOINT_PATTERN now allows one extra segment, still refusing "." and ".." segments. Class, method names, parameter lists and result types are unchanged. Tasks must submit to detail.endpoint / model.endpoint from the client, never to a path built from the model name.
+
+Findings:
+- Submit: 200 {"request_id","status":"processing","cost":{amount_usd,amount_credits,bonus_credits_used,refunded}}. Headers include x-sandbox-key: true, x-account-balance, x-account-plan, x-muapi-cost-usd.
+- Result: 200 {"id","status":"completed","outputs":[url],"cost":{...}}; image models also send "images" (copy of outputs). Unknown id: 404 {"detail":{"error":{"code":"REQUEST_NOT_FOUND"}}}. No error field was observed on any result.
+- Validation: none. flux-schnell-image without prompt, or with {}, returns a normal 200 job.
+- Timing: zero. The first poll (~0.23 s after a ~0.3 s submit) is already completed. "processing" was never observed, so result-processing.synthetic.json is documented-shape, not recorded.
+- Output URLs: https://d3adwkbyhxyrtq.cloudfront.net/...; images always muapi/homepage/flux-schnell.avif; the video model (wan2.2-5b-fast-t2v) always the same .mp4 under webassets/videomodels/; happywan-prime-video-edit returned an .avif, not a video.
+- Upload: POST /api/v1/upload_file multipart "file" gives {"url":"https://cdn.muapi.ai/outputs/generated/<hex>.png"}.
+- Balance: {"balance":<number>,"bonus_balances":{},"topup_totals":{},"currency":"USD","email":"...","web_safety_forced":true}. The email is replaced in the fixture.
+- Wrong or missing key: 403 {"detail":"Not authorized: missing or invalid credentials","error":{"code":"FORBIDDEN","message":"..."}} on every keyed call.
+- 429: polling one job 30 times at 1 s intervals returned 200 every time.
+- Sandbox vs real: keyed responses carry x-sandbox-key: true. Nothing else in the body distinguishes them. The client does not read headers.
+- Balance is account-wide: it moved from about 60.89 to 60.80 during the session although sandbox calls cost 0, and T4 recorded 200, so something else (probably the real key) spends from it.
+- Estimates: happywan-prime-video-edit with video_url and duration 5 gives 0.75, duration 30 gives 4.5; without duration it gives 0.75.
+- The live test lives in the file the task named and is skipped unless MUAPI_LIVE=1 and MUAPI_SANDBOX_API_KEY are set. `pnpm test:live` does not set MUAPI_LIVE, so it skips this file.
