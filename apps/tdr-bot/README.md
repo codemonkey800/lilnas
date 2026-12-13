@@ -133,6 +133,25 @@ default (`src/main.ts`). Conversations are lost on restart.
   files skip. A run fails if it spends more than `MAX_RUN_COST_USD`
   ($0.50, in `src/llm/testing/live/live-env.ts`).
 
+## Image and video generation (MuAPI)
+
+The bot can generate images and videos on request through MuAPI
+(`https://api.muapi.ai`). Results are copied to the public `generations`
+bucket on `storage.lilnas.io` and kept for 30 days.
+
+| Variable                      | Where                          | Purpose                                                                                                                |
+| ----------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `MUAPI_API_KEY`               | `.env.prod` (encrypted)        | Real key, read only by the production process. Generations cost real money.                                            |
+| `MUAPI_SANDBOX_API_KEY`       | `.env.dev` (gitignored)        | Test key for dev and live tests. Returns mock results and is not charged.                                              |
+| `MUAPI_USE_LIVE_KEY`          | any non-production env         | Set to `true` to make a non-production process use the real key instead of the sandbox key. It then spends real money. |
+| `GENERATION_ALLOWED_USER_IDS` | `.env.prod` (encrypted)        | Comma-separated Discord user IDs allowed to generate. Nobody can generate while it is unset.                           |
+| `GENERATION_BUCKET`           | env, defaults to `generations` | Bucket the results are copied to.                                                                                      |
+
+To rotate the key, run
+`pnpm exec dotenvx set MUAPI_API_KEY "<new key>" -fk .env.keys -f apps/tdr-bot/.env.prod`,
+check with `pnpm lilnas secrets verify`, then commit and push. The deploy
+re-decrypts it on the host. Never print or commit a key value.
+
 ## Emoji dictionary
 
 The `emoji_dictionary` table (`src/db/schema.ts`) is the source of truth for
