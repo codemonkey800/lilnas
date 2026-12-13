@@ -574,3 +574,6 @@ Findings:
 - Balance is account-wide: it moved from about 60.89 to 60.80 during the session although sandbox calls cost 0, and T4 recorded 200, so something else (probably the real key) spends from it.
 - Estimates: happywan-prime-video-edit with video_url and duration 5 gives 0.75, duration 30 gives 4.5; without duration it gives 0.75.
 - The live test lives in the file the task named and is skipped unless MUAPI_LIVE=1 and MUAPI_SANDBOX_API_KEY are set. `pnpm test:live` does not set MUAPI_LIVE, so it skips this file.
+
+### 2026-12-13 · H2 · approved
+Approved.

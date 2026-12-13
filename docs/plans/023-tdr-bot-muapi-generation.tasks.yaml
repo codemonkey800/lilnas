@@ -389,7 +389,7 @@ phases:
           - T3
         files:
           - docs/features/tdr-bot/designs/generation.html
-        status: todo
+        status: approved
         body: |-
           Look at the mockup of `tdr.lilnas.io/generation`: status, access list, limits, default
           models, spend and the job history. Check that the page shows what you want to see
