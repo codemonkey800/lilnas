@@ -273,6 +273,13 @@ before Start. If he changes one, these are the tasks to edit:
   and non-production read different variables.
 - **Changing `infra/init-minio.sh`** for the dev MinIO: it would widen what push 1 touches, and
   the dev bot uses production storage anyway.
+- **C1 (from T5, 2026-12-12): add `generations` to `infra/init-minio.sh`.** Not done. The
+  script is mounted only by `storage-init` in `infra/shared.dev.yml` (data dir
+  `/storage/app-data/minio-dev`); production's `infra/shared.yml` has no init step, so the
+  change would not protect production storage. The script also holds no expiry rule or service
+  account policy for the existing buckets: production storage is set up by hand throughout.
+  Answered with T35 (phase 1, after T4 and T5), which writes the recreate commands and both
+  policy documents into `apps/tdr-bot/README.md`. The dev MinIO bucket stays a follow-up.
 - **Verifying per-second billing with a paid call:** the cheapest case costs more than the whole
   probe budget. The estimate is trusted; see residual risk above.
 - **Sending Discord identity headers in the Instagram probe (T16):** they would register a fake
@@ -504,3 +511,10 @@ This is not a merge conflict. T4 is done and verified, but its integration could
 - `docs/features/tdr-bot/designs/src/pages/generation.pug`
 
 Integration waits until they are gone. Commit them onto the run branch (**Commit to run branch**), discard them (**Discard changes**), or clean them up yourself and press **I cleaned it up**; then the integration is retried. Skipping the task is also an option, but these changes would still block the next one.
+
+### 2026-12-12 · T4 · conflict: manual_resolved
+This is not a merge conflict: the run worktree `/home/jeremy/.nexus-code/worktrees/lilnas/feat-tdr-bot-muapi-generation` had uncommitted changes to `docs/features/tdr-bot/designs/generation.html`, `docs/features/tdr-bot/designs/src/data/generation.mjs`, `docs/features/tdr-bot/designs/src/mixins/generation.pug`, `docs/features/tdr-bot/designs/src/pages/generation.pug`, so the integration couldn’t start.
+
+The run worktree `/home/jeremy/.nexus-code/worktrees/lilnas/feat-tdr-bot-muapi-generation` was cleaned up by hand.
+
+The four mockup files are now committed on the run branch (62d778bd, slimming the generation mockup for phone review); the run worktree is clean apart from the runner's plan files.
