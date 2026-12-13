@@ -479,3 +479,6 @@ Decisions I made:
 - Decision beyond the spec: `price` leaves a positive `duration` already in the body alone in every case, including when the length is `'unknown'` (one estimate, `lengthUnknown: false`). That duration is what MuAPI bills, so probing 5 and 10 seconds would overwrite the user's value.
 - A known length is `max(1, ceil(sec))`, then clamped to `maxDuration`. In the unknown, per-second case the 60-second cost is clamped to `maxDuration` too. The note states the clamped seconds, and the estimate reuses the 5- or 10-second probe when the clamp lands on one.
 - Costs and `perSecondUsd` go through `roundUsd`. Message text is lower case, amounts go through `formatUsd`, and the cap message is "that would take you over today's $10.00 limit ($7.40 used). you have $2.60 left." (`formatUsd` gives `$10.00`, not `$10`.) The not_allowed message names nobody.
+
+### 2026-12-12 · H1 · approved
+Approved as written: key (T4), generations bucket (T5), paid probe up to $0.25 (T7). Seed GENERATION_ALLOWED_USER_IDS with the user's Discord user ID: 218579527041941507

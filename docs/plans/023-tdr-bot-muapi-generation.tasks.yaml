@@ -356,7 +356,7 @@ phases:
         title: 'Go-ahead: MuAPI key, sandbox key, production bucket and a paid probe'
         after: []
         files: []
-        status: todo
+        status: approved
         body: |-
           Approving lets three task agents do the following. Nothing is deployed and nothing
           reaches users yet.
