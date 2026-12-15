@@ -913,3 +913,18 @@ Checked:
 - Other consumers of CHARGED_STATUSES that miss the cancelled rule — apps/tdr-bot/src/generation: Only the repository's chargedCondition uses it; the guard goes through spentSince.
 - A 429 during the delivery retry failing an old row — apps/tdr-bot/src/generation/poller/generation-poller.service.ts:266: The isPaused check returns before the timeout branch; a test covers it.
 - startDelivery and retry stamping disagreeing — apps/tdr-bot/src/generation/poller/generation-poller.service.ts:322: Both set lastDeliveryAt to now; deliveringNow still blocks a concurrent retry.
+
+### 2026-12-15 · T24 · done
+Full suite (jest --maxWorkers=2, run alone): Test Suites: 139 passed, 139 total; Tests: 2680 passed, 2680 total. No failing suites.
+Trial checkout: /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi, detached at 7a12a3b6c84296a92b37ac8a8d7f997e2755b4cc, clean tree. The trial's .env.dev has no DOWNLOAD_API_URL/DOWNLOAD_URL lines and holds only MUAPI_SANDBOX_API_KEY (no MUAPI_API_KEY). The trial's apps/tdr-bot/.env.prod.decrypted is a copy of the decrypted prod env, which deploy.dev.yml mounts. The *.decrypted files are removed from the T24 worktree, which is clean.
+Stack: lilnas-tdr-dev healthy and left running (lilnas-tdr-dev-db too). Health: {"configured":true,"sandbox":true,"enabled":true,"catalogModels":639,"pollerRunning":true,"activeJobs":0}.
+Logs: "TDR bot initialized", the Discord ready event, MinIO connected, generation poller started, no error-level lines. They never print an explicit "logged in" line, so the login is inferred from the ready event.
+The admin UI (:8080) still fails to compile with "Can't resolve '@lilnas/ui'". This is T23's known non-blocking defect: scripts/dev-container.sh does not build @lilnas/ui. It does not affect the bot or the generation API.
+Restart (idle dev stacks are auto-stopped): docker compose -p lilnas-dev -f /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi/apps/tdr-bot/deploy.dev.yml up -d
+
+Defects:
+
+- not blocking · Dev container does not build @lilnas/ui, so the admin UI fails to compile · apps/tdr-bot/scripts/dev-container.sh (builds only utils and media)
+  docker logs lilnas-tdr-dev: Module not found: Can't resolve '@lilnas/ui' in src/components/AppShell.tsx and Provider.tsx
+
+No commits: nothing to integrate.
