@@ -52,6 +52,7 @@ export const OPERATIONS = [
   'media.parseTvSelection',
   'media.topicSwitch',
   'media.wrongPick',
+  'generation.plan',
 ] as const
 
 // Registered at module scope against the default registry; module caching
