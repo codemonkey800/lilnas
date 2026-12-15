@@ -165,11 +165,22 @@ export class GenerationPollerService implements OnModuleInit {
       return
     }
     if (!job.muapiRequestId) {
-      await this.jobs.transition(job.id, 'submitted', {
+      const failed = await this.jobs.transition(job.id, 'submitted', {
         status: 'failed',
         error: 'the job has no MuAPI request id',
       })
+      if (!failed) return
+
+      // The bot went down between counting the job and hearing from MuAPI.
       this.logger.error({ jobId: job.id }, 'Submitted job has no request id')
+      try {
+        await this.delivery.notify(
+          failed,
+          `<@${job.userId}> that one didn't start: i lost it while it was being sent to MuAPI. nothing should have been charged, try again.`,
+        )
+      } catch (err) {
+        this.logger.warn({ err, jobId: job.id }, 'Could not tell the user')
+      }
       return
     }
 

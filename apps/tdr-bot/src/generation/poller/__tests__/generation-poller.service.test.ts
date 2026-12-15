@@ -482,6 +482,48 @@ describe('GenerationPollerService', () => {
     })
   })
 
+  describe('a job stranded before its submit returned', () => {
+    it('fails a job with no MuAPI request id and tells the user', async () => {
+      repo.listDuePolls.mockResolvedValue([
+        makeJob({ muapiRequestId: null, submittedAt: null }),
+      ])
+      const failed = makeJob({ status: 'failed', muapiRequestId: null })
+      repo.transition.mockResolvedValue(failed)
+
+      await tick()
+
+      expect(repo.transition).toHaveBeenCalledWith('gen_a', 'submitted', {
+        status: 'failed',
+        error: 'the job has no MuAPI request id',
+      })
+      expect(muapi.getResult).not.toHaveBeenCalled()
+      expect(delivery.notify).toHaveBeenCalledWith(
+        failed,
+        expect.stringMatching(/<@u1>.*didn't start/),
+      )
+    })
+
+    it('does not tell the user when someone else already moved the job', async () => {
+      repo.listDuePolls.mockResolvedValue([makeJob({ muapiRequestId: null })])
+      repo.transition.mockResolvedValue(null)
+
+      await tick()
+
+      expect(delivery.notify).not.toHaveBeenCalled()
+    })
+
+    it('still fails the job when the user cannot be told', async () => {
+      repo.listDuePolls.mockResolvedValue([makeJob({ muapiRequestId: null })])
+      delivery.notify.mockRejectedValue(new Error('channel gone'))
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation()
+      jest.spyOn(Logger.prototype, 'error').mockImplementation()
+
+      await tick()
+
+      expect(repo.transition).toHaveBeenCalledTimes(1)
+    })
+  })
+
   describe('timeout', () => {
     it('fails a job older than the limit and tells the user MuAPI may have charged', async () => {
       repo.listDuePolls.mockResolvedValue([

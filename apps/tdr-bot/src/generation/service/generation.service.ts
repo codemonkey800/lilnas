@@ -73,6 +73,15 @@ const CANCELLABLE: GenerationJob['status'][] = [
 
 const DEFAULT_RECENT_LIMIT = 5
 
+/**
+ * How long a row counted as 'submitted' may go without a MuAPI request id
+ * before the poller looks at it. The row gets this poll time when it is
+ * counted, so a bot that dies during the submit (whose own timeout is 15 s)
+ * leaves a row the poller fails and tells the user about, not one that holds a
+ * job slot for good.
+ */
+export const SUBMIT_GRACE_MS = 60 * 1000
+
 const NOT_FOUND_MESSAGE =
   "i can't find a generation waiting for your yes. it may have expired or already started."
 
@@ -235,9 +244,14 @@ export class GenerationService {
       }
 
       // 'run': the row is inserted already counted against the cap (status
-      // 'submitted', no poll time yet) so the next request under this lock sees it.
+      // 'submitted') so the next request under this lock sees it. Its poll time
+      // is the grace period, so the poller reaches it if the submit never lands.
       return {
-        send: await this.jobs.insert({ ...row, status: 'submitted' }),
+        send: await this.jobs.insert({
+          ...row,
+          status: 'submitted',
+          nextPollAt: this.submitGraceEnd(),
+        }),
       }
     })
     return 'result' in locked ? locked.result : this.submit(locked.send)
@@ -273,7 +287,7 @@ export class GenerationService {
       const claimed = await this.jobs.transition(
         found.id,
         'awaiting_confirmation',
-        { status: 'submitted' },
+        { status: 'submitted', nextPollAt: this.submitGraceEnd() },
       )
       return claimed
         ? { send: claimed }
@@ -342,6 +356,11 @@ export class GenerationService {
       nextPollAt: at,
     })
     return { kind: 'submitted', job: updated ?? job }
+  }
+
+  /** The poll time of a row counted as submitted before MuAPI has answered. */
+  private submitGraceEnd(): Date {
+    return new Date(this.now() + SUBMIT_GRACE_MS)
   }
 
   /** Seconds of the source video, 'unknown' when it has none, undefined without one. */

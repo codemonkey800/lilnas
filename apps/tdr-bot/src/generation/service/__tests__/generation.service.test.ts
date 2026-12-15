@@ -26,6 +26,7 @@ import {
 import {
   GenerationDraft,
   GenerationService,
+  SUBMIT_GRACE_MS,
 } from 'src/generation/service/generation.service'
 
 const USER = '111111111111111111'
@@ -168,7 +169,7 @@ class FakeJobs {
       deliveryMessageId: null,
       chainId: null,
       stepIndex: 0,
-      nextPollAt: null,
+      nextPollAt: row.nextPollAt ?? null,
       pollCount: 0,
       deliveryAttempts: 0,
       createdAt: new Date(NOW.getTime() + this.seq++),
@@ -412,6 +413,23 @@ describe('GenerationService', () => {
       if (result.kind === 'submitted') {
         expect(result.job.muapiRequestId).toBe('req-1')
       }
+    })
+
+    it('gives the row a poll time before the submit returns, so a restart cannot strand it', async () => {
+      const { service, jobs, submit } = setup()
+      // the bot dies while MuAPI is still answering: the submit never returns
+      submit.mockReturnValue(new Promise(() => undefined))
+
+      void service.request(draft())
+      for (let i = 0; i < 20; i += 1) await tick()
+
+      expect(submit).toHaveBeenCalledTimes(1)
+      const row = jobs.only()
+      expect(row.status).toBe('submitted')
+      expect(row.muapiRequestId).toBeNull()
+      // the poller only reaches rows with a poll time; past the submit timeout
+      expect(row.nextPollAt).toEqual(new Date(NOW.getTime() + SUBMIT_GRACE_MS))
+      expect(SUBMIT_GRACE_MS).toBeGreaterThan(15_000)
     })
 
     it('uses the username when the user has no display name', async () => {
@@ -825,6 +843,19 @@ describe('GenerationService', () => {
         submittedAt: NOW,
         nextPollAt: NOW,
       })
+    })
+
+    it('gives the claimed row a poll time before the submit returns', async () => {
+      const { service, jobs, submit, job } = await awaiting()
+      submit.mockReturnValue(new Promise(() => undefined))
+
+      void service.confirm(job.id, USER)
+      for (let i = 0; i < 20; i += 1) await tick()
+
+      const row = jobs.only()
+      expect(row.status).toBe('submitted')
+      expect(row.muapiRequestId).toBeNull()
+      expect(row.nextPollAt).toEqual(new Date(NOW.getTime() + SUBMIT_GRACE_MS))
     })
 
     it('refuses with not_found for a different user', async () => {
