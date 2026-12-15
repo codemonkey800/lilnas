@@ -785,3 +785,16 @@ GenerationController injects (MuapiClient, MuapiCatalogService, GenerationJobsRe
 No constructor needed changing: the @Optional() options parameters (typed as interfaces, so emitted as Object) resolve to undefined under DI.
 Router golden data now has 8 generation cases (the fixture test requires at least 6 per skill).
 The DI tests replace LLMModule with a fake module in the generation test (its real tree needs the graph and Postgres), and give the skills test placeholder RADARR/SONARR/EQUATIONS env vars because those client factories read env at build time.
+
+### 2026-12-15 · T23 · done
+Live test result: Tests: 4 passed, 4 total (MUAPI_LIVE=1, sandbox key, --runInBand, run in lilnas-tdr-dev). Checks: lint and type-check clean; scoped jest Tests: 1370 passed, 1370 total; secrets verify and mockups:lint pass.
+Decision: the test works in a scratch Postgres database (created on tdr-dev-db, migrated with apps/tdr-bot/drizzle, dropped in afterAll) instead of the dev app's own tdr_bot database. The running dev app has its own poller on the same database. It would deliver or fail the test's rows against real Discord (fake channel IDs are Unknown Channel), which makes the test racy, and it would also change the dev generation_settings allowlist. The test needs POSTGRES_USER set (true in tdr-dev) and the tdr_bot role may create databases (true: it is the container's superuser). Dev DB was left as found (3 databases before and after, 0 generation_jobs rows, allowlist []).
+The test unmocks 'nanoid' and 'minio' (the shared jest setup stubs both) and builds MuapiClient directly with MUAPI_SANDBOX_API_KEY and sandbox: true; MUAPI_API_KEY is never read. Objects the test wrote to production bucket `generations` are removed in afterAll; all three public URLs returned 404 afterwards.
+Observed: sandbox jobs complete on the first poll; z-image-turbo returns a .jpeg, kling-v2.1-master-t2v returns an .mp4, both delivered. Discord's attachment file existed at send time (checked by the fake channel). Kling 10 s is estimated at 2.4 USD, so it goes through awaiting_confirmation with the default 0.25 threshold.
+Health observed: {"configured":true,"sandbox":true,"enabled":true,"catalogModels":639,"pollerRunning":true,"activeJobs":0}.
+Cleanup done: lilnas-tdr-dev stopped, apps/tdr-bot/.env.dev and all *.decrypted removed from the worktree, lilnas-tdr-dev-db left running.
+
+Defects:
+
+- not blocking · Dev container does not build @lilnas/ui, so the admin UI 500s in a fresh worktree · apps/tdr-bot/scripts/dev-container.sh (builds only utils and media)
+  GET / 500 in 486ms; next dev: Module not found: Can't resolve '@lilnas/ui' (./apps/tdr-bot/src/components/Provider.tsx); packages/ui/dist did not exist in the worktree until built for the checks. Backend and generation unaffected.
