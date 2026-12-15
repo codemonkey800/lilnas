@@ -662,3 +662,23 @@ readMvhdSeconds now returns null for duration 0 or all ones (0xFFFFFFFF v0, 2^64
 
 ### 2026-12-15 · R2 · done
 README recreate and check blocks now `export AK` / `export SK` before `docker exec -e`, with an empty-variable guard inside the container scripts. The regression test runs the README's bash blocks against a fake docker that mimics `-e NAME` semantics (fails on an unexported variable) and a fake curl; it failed on the old README and passes now.
+
+### 2026-12-15 · Phase 1 · review cycle 2
+Re-review of the cycle 1 remediation. R1 makes readMvhdSeconds return null for a duration of 0 or all ones in both mvhd versions, with four regression tests. R2 exports AK and SK in both README blocks, adds empty-variable guards and adds a test that runs the blocks against a fake docker with the real -e NAME behaviour. The remediation diff adds no new defects.
+
+Earlier findings: F1 fixed, F2 fixed.
+
+Spec check:
+- unverifiable: T35: the commands to recreate it, in order, as one fenced bash block that can be pasted on the host (apps/tdr-bot/README.md) — The test checks the blocks against a fake docker only. Nobody has run them against a real rebuilt storage container, which would need a scratch MinIO.
+
+Declined to judge:
+- export AK=$(grep ...) hides grep's exit status (ShellCheck SC2155) — The new guard inside the container script catches an empty AK or SK, so the failure still shows.
+- storage-readme.test.ts spawns bash with a PATH shim for docker and curl only — Every command the blocks run today is either shimmed or local (grep, cut). The test touches no network or MinIO.
+- Optional mvex/mehd fragment_duration fallback in R1 — The finding marked it optional. Callers are told null means unknown length, and the guard then asks the user to confirm.
+
+Checked:
+- R2 regression test would pass on the old README — apps/tdr-bot/src/generation/__tests__/storage-readme.test.ts: The fake docker reads ${!name} from its own environment. An unexported AK is not in it, so the old blocks fail. Node's spawnSync skips env entries whose value is undefined, so AK and SK really are unset in the test.
+- README path resolution in the test — apps/tdr-bot/src/generation/__tests__/storage-readme.test.ts: From src/generation/__tests__, '../../..' resolves to apps/tdr-bot/README.md. The test also asserts it finds exactly two docker exec blocks.
+- R2 README blocks still pass no secret on a command line — apps/tdr-bot/README.md: AK and SK go through -e NAME from the exported environment. The root credentials are read inside the container.
+- v1 all-ones detection loses precision through Number() — apps/tdr-bot/src/generation/media/media-duration.ts: The check runs on the BigInt (duration64 === 0xffffffffffffffffn) before the conversion, so it is exact.
+- R1 regression tests compute the expectation with the code under test — apps/tdr-bot/src/generation/media/__tests__/media-duration.test.ts: No. The tests build the bytes by hand and assert toBeNull. They would fail if the zero or all-ones guard were removed.
