@@ -1812,7 +1812,8 @@ phases:
           - apps/tdr-bot/src/api/api.types.ts
           - apps/tdr-bot/src/api/__tests__/generation.controller.test.ts
           - apps/tdr-bot/src/llm/testing/golden/
-        status: todo
+        status: done
+        commit: 56e391c950e5d4c1a03bf244ce44ec7a90548c7a
         body: |-
           The generation feature's classes exist and are unit-tested, but nothing provides them
           to Nest and the skill is not registered. Wire them.

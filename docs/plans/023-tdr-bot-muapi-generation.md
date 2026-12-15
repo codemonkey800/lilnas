@@ -778,3 +778,10 @@ Decisions:
 - Status: service.recent(userId, channelId), one line per job as "model: state — about $cost — link". The link shows only for completed jobs and comes from outputs[].publicUrl.
 - A pick_model for a model since removed from the catalog replies "i couldn't find a model called …".
 - The draft's user is { ...input.discord, userId: input.userId }.
+
+### 2026-12-15 · T22 · done
+GenerationHealth is exported from apps/tdr-bot/src/api/generation.controller.ts, not api.types.ts; move it if the admin UI should import it from there.
+GenerationController injects (MuapiClient, MuapiCatalogService, GenerationJobsRepository, GenerationSettingsService, GenerationPollerService). ApiModule imports GenerationModule and GenerationWorkerModule for them; GenerationWorkerModule exports GenerationDeliveryService and GenerationPollerService. A later task adding admin routes to the controller can inject GenerationService / settings from the same modules.
+No constructor needed changing: the @Optional() options parameters (typed as interfaces, so emitted as Object) resolve to undefined under DI.
+Router golden data now has 8 generation cases (the fixture test requires at least 6 per skill).
+The DI tests replace LLMModule with a fake module in the generation test (its real tree needs the graph and Postgres), and give the skills test placeholder RADARR/SONARR/EQUATIONS env vars because those client factories read env at build time.
