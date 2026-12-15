@@ -885,3 +885,31 @@ A stranded row is then polled, hits the existing no-request-id branch and is fai
 The test fake's insert now honors row.nextPollAt.
 Existing stranded rows with a null nextPollAt are not covered. The feature is not deployed yet, so there should be none.
 All four plan checks ran. Lint, type-check and the scoped jest run (501 tests in src/generation, plus the plan's other paths) pass. secrets verify printed ok lines in the part I read, and mockups:lint passed prettier.
+
+### 2026-12-15 · Phase 2 · review cycle 2
+The remediation fixes F14 (a cancelled job MuAPI accepted stays in the 24-hour spend), F15 (a row counted as submitted gets a 60 s grace poll time, so a stranded row is polled, failed and the user told) and F16 (retry fetches are stamped, so each runs at most every 30 s, with a 2-hour fail and notify). No new P0 or P1; two P2 notes on recovery paths that understate MuAPI charges.
+
+Earlier findings: F14 fixed, F15 fixed, F16 fixed.
+
+Notes:
+- F22 · P2 · Stranded-job notice claims no charge and drops the row from spend — apps/tdr-bot/src/generation/poller/generation-poller.service.ts:178
+- F23 · P2 · A delivering row that times out leaves the daily spend though MuAPI billed it — apps/tdr-bot/src/generation/poller/generation-poller.service.ts:271
+
+Suspicions:
+- Submit's unconditional update can revert a poller-failed row — apps/tdr-bot/src/generation/service/generation.service.ts:351 · submit() writes status 'submitted' with update, not transition. If the submit ever took longer than SUBMIT_GRACE_MS (60 s), the poller would already have failed the row, and the late update would bring it back. The client's 15 s AbortSignal timeout should prevent this. · confirm by: Check that no MuapiClient caller passes a timeoutMs over 60 s for submit, or switch the post-submit write to transition('submitted', …).
+
+Spec check:
+- extra: R4: insert or confirm with nextPollAt = now + grace (apps/tdr-bot/src/generation/poller/generation-poller.service.ts) — Also adds a user notify to the no-request-id branch, which was silent before; a reasonable extension.
+- unverifiable: R4: existing stranded rows with a null nextPollAt (generation_jobs table) — Not covered by the fix; R4 says the feature isn't deployed, so there should be none. A person can check that production has no such rows before the push.
+
+Declined to judge:
+- F17: a cancel during an in-flight submit is overwritten back to submitted — Prior P2 note, not changed by the remediation; R3's notes say it is not wrong for spend.
+- lastDeliveryAt map pruning — Lines the diff didn't touch; already pruned against the current rows.
+- The `if (!charged) throw` guard in chargedCondition — drizzle's or() is typed SQL | undefined; with constant arguments the guard can't fire. Not a hidden error.
+
+Checked:
+- Grace period shorter than the submit timeout — apps/tdr-bot/src/generation/muapi/muapi.client.ts: DEFAULT_TIMEOUT_MS is 15 s and SUBMIT_GRACE_MS is 60 s, so a live submit finishes before the poller looks.
+- listDuePolls reaching grace rows — apps/tdr-bot/src/generation/jobs/generation-jobs.repository.ts:133: status 'submitted' with nextPollAt <= now, so grace rows come due after 60 s.
+- Other consumers of CHARGED_STATUSES that miss the cancelled rule — apps/tdr-bot/src/generation: Only the repository's chargedCondition uses it; the guard goes through spentSince.
+- A 429 during the delivery retry failing an old row — apps/tdr-bot/src/generation/poller/generation-poller.service.ts:266: The isPaused check returns before the timeout branch; a test covers it.
+- startDelivery and retry stamping disagreeing — apps/tdr-bot/src/generation/poller/generation-poller.service.ts:322: Both set lastDeliveryAt to now; deliveringNow still blocks a concurrent retry.
