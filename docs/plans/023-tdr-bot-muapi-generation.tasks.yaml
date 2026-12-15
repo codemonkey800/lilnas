@@ -1613,7 +1613,8 @@ phases:
           - T13
         files:
           - apps/tdr-bot/src/llm/skills/generation/
-        status: todo
+        status: done
+        commit: b726b41c33f1031f0e0f382a138e3a872b878735
         body: |-
           Create the `generation` skill in `apps/tdr-bot/src/llm/skills/generation/` (`skill.ts`,
           `prompts.ts`, `schemas.ts`, `format.ts`), following

@@ -699,3 +699,27 @@ Decisions:
 - **Page links.** The `kind: 'page'` check in step 3 is the seam where the later `preparing` path goes. `RequestResult` already has the `preparing` kind.
 - **Row names.** `userName` is `displayName ?? username`. `costNote` is `price.note ?? null`.
 - **Test setup.** `nanoid` is mocked to a constant in the test setup, so the fake jobs table makes its ids unique.
+
+### 2026-12-15 · T20 · done
+Checks: lint and type-check pass. The scoped jest run passed 75 suites and 1160 tests. `pnpm lilnas secrets verify` and `pnpm mockups:lint` pass.
+- **Not registered:** `GenerationSkill` is not in `skills.module.ts`, as the task says. The constructor takes `MuapiCatalogService`, so the wiring task must provide that service and import whatever module holds it.
+- **Metrics file:** I added `'generation.plan'` to `OPERATIONS` in `llm-metrics.service.ts`. This is a file outside the task's list, but the LlmMetrics test failed without it. Later tasks that add LLM operations need the same entry.
+- **Plan step:**
+  - One call, `generation.plan` with role `generation` and a 30 s timeout. It carries the system prompt, the last 4 non-system history messages with orphaned tool messages dropped, and the message.
+  - A code-built line names the media (via `describeMedia`) and a reply, with a quote of the replied-to text cut to 200 characters. The quote is whitespace-collapsed and sits in the system prompt.
+  - The skill does not read `followUp` yet, so the next task has to add that.
+- **`other`:** returns `{ messages: [], followUp: null, reroute: true }`.
+- **Placeholders:** `generate`, `confirm`, `cancel` and `status` are private methods with no parameters. Each returns "…isn't built yet…". The next task replaces them and adds the parameters it needs.
+- **`match()`:**
+  - It matches `muapi`, or a question that starts with what/which/list/show/tell me/any and says image, video or animation followed by up to two words and then "model(s)".
+  - It does not match "the image you sent earlier was pretty funny lol" or "what is the best image format for photos". Both cases are tests.
+- **Listings:**
+  - The listing code is in `skill.ts` and `format.ts`; no LLM writes the answer.
+  - The query is `listQuery ?? modelQuery` with price and quality words dropped (cheap, best, price, model…). If nothing is left, it counts as no query.
+  - A query that is exactly a family's name only narrows to that family when the plain query returns more than 15 models. That way "ask for a family" followed by "flux" doesn't loop back to the family list.
+  - With no task type and more than 15 results, the reply groups them by task type, using the overview formatter.
+  - Every formatter caps its output at 1900 characters by dropping trailing items and adding "and N more".
+  - User text echoed in a reply goes through `cleanForReply`, which strips mentions, backticks and angle brackets and cuts it to 40 characters.
+  - "Nothing matches" ranks families by bigram similarity to the query and falls back to the biggest ones.
+  - If the catalog fails to load, the reply is an apology, and the error is logged as `warn`.
+- **Fixture shape:** every fixture model has `dynamicPricing` true, so fixture lines all read "from $X". The fixture has no task type with more than 15 models, so the family-list and over-15 tests use a synthetic 40-model catalog.
