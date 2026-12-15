@@ -1454,7 +1454,8 @@ phases:
           - T14
         files:
           - apps/tdr-bot/src/generation/delivery/
-        status: todo
+        status: done
+        commit: 789dc06ac34b82ba7c752e0574da4a99246377c3
         body: |-
           When MuAPI finishes a job, deliver it: copy every output to our own bucket, post it in
           the Discord channel that asked, and record it in the channel's conversation history.

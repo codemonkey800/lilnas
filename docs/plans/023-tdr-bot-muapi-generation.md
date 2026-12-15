@@ -723,3 +723,18 @@ Checks: lint and type-check pass. The scoped jest run passed 75 suites and 1160 
   - "Nothing matches" ranks families by bigram similarity to the query and falls back to the biggest ones.
   - If the catalog fails to load, the reply is an apology, and the error is logged as `warn`.
 - **Fixture shape:** every fixture model has `dynamicPricing` true, so fixture lines all read "from $X". The fixture has no task type with more than 15 models, so the family-list and over-15 tests use a synthetic 40-model catalog.
+
+### 2026-12-15 · T18 · done
+Constructor: (GenerationJobsRepository, discord.js Client, LLMOrchestrationService, @Inject(MINIO_CONNECTION) minio Client). The wiring task has to provide all four. No module wiring was done here, since that is outside this task's files.
+Decisions:
+- Output numbering: `<n>` in `<nanoid(21)>/<job id>-<n>.<ext>` is the 0-based index in `result.outputs`. The extension comes from the URL path when known, else the response content type, else png or mp4.
+- Permanent failures (no retry, row marked failed, user told "that one finished but i couldn't deliver it: ..."): non-https URL or redirect hop, a redirect chain over 5, a declared or streamed size over MAX_OUTPUT_BYTES, and a completed result with no outputs. A gone channel (null, not sendable, or Discord 10003/50001) also fails the job without retrying but sends no message.
+- Redirects are followed by hand, and every hop must be https. The 5-minute timeout covers the whole download.
+- Transient failures: `deliveryAttempts` is incremented through `repo.update`, the error is rethrown, and the row stays 'delivering'. At MAX_DELIVERY_ATTEMPTS the row goes 'failed' with "delivery failed after N attempts: <reason>", the user is told once on a best-effort basis, and `deliver` returns without throwing. The caller must therefore treat a normal return as "done with this job", and read the row to see the outcome.
+- Resume: outputs already on the row are matched by `sourceUrl`. If the message must be sent but the temp file is gone, the file is fetched back from our own bucket with `fGetObject`, so the resent message still has attachments. If the crash fell between send and complete, the thread message is appended again, because there is no way to tell whether the first append happened. The failed-result message does not store `deliveryMessageId`, so a crash between send and transition can post it twice.
+- The "you weren't charged" text is only on MuAPI failed/cancelled results. Delivery-side failures don't say it, since MuAPI did finish those.
+- Mentions: sends use `allowedMentions: { users: [userId] }` so MuAPI error text can't ping anyone else. Content is cut at Discord's 2000 characters.
+- `notify` throws if the channel send fails. It ignores thread-append errors.
+- Env is read at delivery time: `GENERATION_BUCKET` (default `generations`) and `MINIO_PUBLIC_URL` (required, trailing slash trimmed). A missing `MINIO_PUBLIC_URL` counts as a retryable delivery failure.
+- Temp directory: `/tmp/tdr-generations/<job id>/` is removed in a finally block for completed results.
+- Tests write real temp files under `/tmp/tdr-generations` (the fs mock in setup only covers fs-extra) and assert the directory is gone afterwards.
