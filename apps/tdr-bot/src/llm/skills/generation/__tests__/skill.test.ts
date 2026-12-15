@@ -14,6 +14,8 @@ import {
   MuapiModel,
   muapiModelListSchema,
 } from 'src/generation/muapi/muapi.schemas'
+import { GenerationService } from 'src/generation/service/generation.service'
+import { GenerationSettingsService } from 'src/generation/settings/generation-settings.service'
 import { MAX_REPLY_CHARS } from 'src/llm/skills/generation/format'
 import { Plan } from 'src/llm/skills/generation/schemas'
 import { GenerationSkill } from 'src/llm/skills/generation/skill'
@@ -66,7 +68,11 @@ const setup = (models: MuapiModel[] | Error = recorded) => {
   const catalog = new MuapiCatalogService(client as unknown as MuapiClient)
   const llm = new FakeLlmClient()
   const logger = new Logger('test')
-  const skill = new GenerationSkill(catalog)
+  const skill = new GenerationSkill(
+    catalog,
+    {} as unknown as GenerationService,
+    {} as unknown as GenerationSettingsService,
+  )
 
   return {
     llm,
@@ -203,22 +209,6 @@ describe('GenerationSkill', () => {
         reroute: true,
       })
     })
-  })
-
-  describe('intents that are not built yet', () => {
-    it.each(['generate', 'confirm', 'cancel', 'status'] as const)(
-      'answers %s with a short not-built-yet reply',
-      async intent => {
-        const { plan, run } = setup()
-        plan({ intent })
-
-        const result = await run('go')
-
-        expect(textOf(result)).toContain("isn't built yet")
-        expect(result.followUp).toBeNull()
-        expect(result.reroute).toBeUndefined()
-      },
-    )
   })
 
   describe('listings', () => {

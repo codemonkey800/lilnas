@@ -53,6 +53,7 @@ export const OPERATIONS = [
   'media.topicSwitch',
   'media.wrongPick',
   'generation.plan',
+  'generation.fill',
 ] as const
 
 // Registered at module scope against the default registry; module caching

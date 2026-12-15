@@ -1,4 +1,6 @@
+import type { JobStatus } from 'src/generation/generation.types'
 import { TASK_TYPES, TaskType } from 'src/generation/generation.types'
+import type { GenerationJob } from 'src/generation/jobs/generation-jobs.repository'
 import { formatUsd } from 'src/generation/money'
 
 /** Discord's limit is 2000; stay under it with room for a mention. */
@@ -218,4 +220,113 @@ export function formatNoMatch(
   return closest.length > 0
     ? `i couldn't find any ${what}${narrowed}. the closest families are ${names}. ask for one by name and i'll list its models.`
     : `i couldn't find any ${what}${narrowed}.`
+}
+
+// ── making things ───────────────────────────────────────────────────────────
+
+export const EDITING_UNAVAILABLE_TEXT =
+  "i can only make images and videos from text for now. editing, animating and working from attachments or links isn't available yet."
+
+export const NOTHING_WAITING_TEXT =
+  "there's nothing waiting for a yes right now."
+
+export const NO_JOBS_TEXT = "you haven't made anything in this channel yet."
+
+export const CANCELLED_TEXT = 'ok, cancelled. nothing was charged.'
+
+export const NOT_CANCELLABLE_TEXT =
+  "that one can't be cancelled any more. it may have already finished."
+
+export const NO_MODELS_TEXT =
+  "i couldn't find a model for that right now. try again in a bit."
+
+export const GIVE_UP_TEXT = (model: string) =>
+  `i couldn't work out valid settings for ${model} from that. try rewording it, or ask for a different model.`
+
+export const DETAILS_UNAVAILABLE_TEXT = (model: string) =>
+  `i couldn't load the details for ${model}. try again in a bit.`
+
+const numbered = (models: ListedModel[]) =>
+  models
+    .map(
+      (model, index) => `${index + 1}. ${model.name} (${formatPrice(model)})`,
+    )
+    .join('\n')
+
+/** "which one?" over the models a name could mean. */
+export const formatAmbiguous = (candidates: ListedModel[]) =>
+  `which one?\n${numbered(candidates)}`
+
+/** The model was not found; offers what is closest. */
+export function formatModelNotFound(
+  query: string,
+  suggestions: ListedModel[],
+): string {
+  const head = `i couldn't find a model called "${cleanForReply(query)}".`
+  return suggestions.length > 0
+    ? `${head} did you want one of these?\n${numbered(suggestions)}`
+    : head
+}
+
+export const formatSubmitted = (model: string, costUsd: number | null) =>
+  `on it: ${model}${costUsd === null ? '' : `, about ${formatUsd(costUsd)}`}. i'll post it here when it's done.`
+
+export const formatNeedsConfirmation = (
+  model: string,
+  costUsd: number,
+  note?: string,
+) =>
+  `that'll cost about ${formatUsd(costUsd)} with ${model}.${note ? ` ${note}` : ''} reply **yes** to run it or **no** to cancel.`
+
+export const formatPreparing = (model: string) =>
+  `getting the inputs ready for ${model}. i'll post it here when it's done.`
+
+/** Why the model cannot do it, and what could. */
+export function formatIncapable(
+  reasons: string[],
+  alternatives: ListedModel[],
+): string {
+  const why = reasons.join(' ')
+  return alternatives.length > 0
+    ? `${why}\nthese could do it, reply with a number:\n${numbered(alternatives)}`
+    : why
+}
+
+/** The default model is gone; says which one stands in. */
+export const formatDefaultFallback = (missing: string, used: string) =>
+  `the default model ${missing} isn't available any more, so i'm using the cheapest one, ${used}.`
+
+const STATE_TEXT: Record<JobStatus, string> = {
+  awaiting_confirmation: 'waiting for your yes',
+  preparing: 'getting the inputs ready',
+  waiting: 'queued',
+  submitted: 'being made',
+  delivering: 'almost done',
+  completed: 'done',
+  failed: 'failed',
+  cancelled: 'cancelled',
+  expired: 'expired, never confirmed',
+}
+
+/** The user's recent jobs, newest first, one line each. */
+export function formatJobs(jobs: GenerationJob[]): string {
+  const lines = jobs.map(job => {
+    const parts = [`${job.model}: ${STATE_TEXT[job.status]}`]
+    if (job.estimatedCostUsd !== null) {
+      parts.push(`about ${formatUsd(job.estimatedCostUsd)}`)
+    }
+    const links = job.outputs.map(output => output.publicUrl)
+    if (job.status === 'completed' && links.length > 0) {
+      parts.push(links.join(' '))
+    }
+    return `- ${parts.join(' — ')}`
+  })
+
+  return fit(
+    'your recent generations here:\n',
+    lines,
+    '\n',
+    hidden => `\nand ${hidden} more`,
+    '',
+  )
 }

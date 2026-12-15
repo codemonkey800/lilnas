@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { TASK_TYPES } from 'src/generation/generation.types'
+import { TASK_TYPES, TaskType } from 'src/generation/generation.types'
 
 export const PLAN_INTENTS = [
   'generate',
@@ -35,3 +35,56 @@ export const PlanSchema = z.object({
 
 export type Plan = z.infer<typeof PlanSchema>
 export type PlanIntent = Plan['intent']
+
+export type PlanOptions = Plan['options']
+
+/**
+ * What the fill step returns: one entry per model field it sets. A list of
+ * name and value pairs rather than a record, since the field names differ per
+ * model and strict output needs a fixed shape.
+ */
+export const FillSchema = z.object({
+  values: z.array(
+    z.object({
+      name: z.string(),
+      value: z.union([z.string(), z.number(), z.boolean()]).nullable(),
+    }),
+  ),
+})
+
+export type Fill = z.infer<typeof FillSchema>
+
+/** A request waiting on the user's choice of model. */
+export interface PendingGeneration {
+  taskType: TaskType
+  prompt: string
+  options: PlanOptions
+}
+
+/** What a generation turn waits on; kept for the next message in the channel. */
+export type GenerationFollowUp =
+  | { stage: 'confirm'; jobId: string }
+  | { stage: 'pick_model'; candidates: string[]; pending: PendingGeneration }
+
+/** Narrows the untyped `SkillInput.followUp` to ours. */
+export function isGenerationFollowUp(
+  value: unknown,
+): value is GenerationFollowUp {
+  if (typeof value !== 'object' || value === null || !('stage' in value)) {
+    return false
+  }
+  if (value.stage === 'confirm') {
+    return 'jobId' in value && typeof value.jobId === 'string'
+  }
+  if (value.stage === 'pick_model') {
+    return (
+      'candidates' in value &&
+      Array.isArray(value.candidates) &&
+      value.candidates.every(name => typeof name === 'string') &&
+      'pending' in value &&
+      typeof value.pending === 'object' &&
+      value.pending !== null
+    )
+  }
+  return false
+}
