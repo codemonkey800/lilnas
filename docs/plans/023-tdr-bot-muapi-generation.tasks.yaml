@@ -2879,7 +2879,8 @@ phases:
         after: []
         files:
           - apps/tdr-bot/src/generation/service/generation.service.ts
-        status: todo
+        status: done
+        commit: 601c114cac2c7a79fb38407fe105e9d0267a2e62
         body: |-
           Finding: F14 (P1)
 

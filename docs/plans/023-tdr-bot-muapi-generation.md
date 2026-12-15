@@ -871,3 +871,9 @@ Checked:
 ### 2026-12-15 · R5 · done
 Retry fetches in retryDelivering now stamp lastDeliveryAt every attempt (success, failure or non-terminal), so each 'delivering' row is fetched at most every 30 s.
 A 'delivering' row whose fetch fails or is non-terminal and whose age (submittedAt ?? createdAt) exceeds JOB_TIMEOUT_MS is transitioned delivering -> failed (error 'timed out waiting for MuAPI') and the user is notified; timeOut() now takes the from-status. 429 never fails a row.
+
+### 2026-12-15 · R3 · done
+F14 reproduced, then fixed. spentSince and spentSinceByUser now count CHARGED_STATUSES rows plus rows with status 'cancelled' and a non-null muapi_request_id (private chargedCondition() in GenerationJobsRepository). Cancelled jobs without a request id (never sent to MuAPI) still drop out of the spend. No schema or migration change; CHARGED_STATUSES is unchanged, and only its comment in generation.types.ts was updated.
+Tests: the old 'stops a job already in flight…' test is replaced by three service tests (spend unchanged after cancel, confirm-then-cancel cannot dodge the cap, never-sent cancel is not counted), and the two repository SQL-shape tests assert the new condition. The fake FakeJobs.spent() in the service test mirrors the rule.
+All four plan checks pass (lint and type-check, jest 82 suites / 1372 tests, secrets verify, mockups lint).
+One thing the fix does not cover: submit() sets status 'submitted' unconditionally after the MuAPI call returns, so a cancel that lands while a submit is in flight is overwritten back to 'submitted'. That is pre-existing, not part of F14, and is not wrong for spend.
