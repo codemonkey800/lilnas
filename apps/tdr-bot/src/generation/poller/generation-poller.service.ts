@@ -70,7 +70,7 @@ export class GenerationPollerService implements OnModuleInit {
 
   /** Jobs whose delivery is running in this process. */
   private readonly deliveringNow = new Set<string>()
-  /** When each 'delivering' job was last handed to delivery. */
+  /** When each 'delivering' job was last fetched from MuAPI for a retry. */
   private readonly lastDeliveryAt = new Map<string, number>()
 
   constructor(
@@ -161,7 +161,7 @@ export class GenerationPollerService implements OnModuleInit {
     const ageMs = now.getTime() - (job.submittedAt ?? job.createdAt).getTime()
 
     if (ageMs > JOB_TIMEOUT_MS) {
-      await this.timeOut(job)
+      await this.timeOut(job, 'submitted')
       return
     }
     if (!job.muapiRequestId) {
@@ -209,8 +209,11 @@ export class GenerationPollerService implements OnModuleInit {
     })
   }
 
-  private async timeOut(job: GenerationJob): Promise<void> {
-    const failed = await this.jobs.transition(job.id, 'submitted', {
+  private async timeOut(
+    job: GenerationJob,
+    from: 'submitted' | 'delivering',
+  ): Promise<void> {
+    const failed = await this.jobs.transition(job.id, from, {
       status: 'failed',
       error: TIMEOUT_ERROR,
     })
@@ -245,9 +248,18 @@ export class GenerationPollerService implements OnModuleInit {
         continue
       }
 
+      // Stamp every attempt, so a failing fetch is not repeated every tick.
+      this.lastDeliveryAt.set(job.id, now.getTime())
+
       try {
         const result = await this.fetchResult(job.id, job.muapiRequestId, now)
-        if (!result || !isTerminal(result)) continue
+        if (this.isPaused(now)) return
+        if (!result || !isTerminal(result)) {
+          const ageMs =
+            now.getTime() - (job.submittedAt ?? job.createdAt).getTime()
+          if (ageMs > JOB_TIMEOUT_MS) await this.timeOut(job, 'delivering')
+          continue
+        }
         this.startDelivery(job, result, now)
       } catch (err) {
         this.logger.error({ err, jobId: job.id }, 'Delivery retry failed')

@@ -619,6 +619,76 @@ describe('GenerationPollerService', () => {
       expect(repo.transition).not.toHaveBeenCalled()
     })
 
+    it('fetches a row at most once every 30 seconds when the fetch fails', async () => {
+      repo.listByStatus.mockResolvedValue([stuck()])
+      muapi.getResult.mockRejectedValue(
+        new MuapiError('not found', { status: 404 }),
+      )
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation()
+
+      await tick(at(0))
+      await tick(at(1000))
+      expect(muapi.getResult).toHaveBeenCalledTimes(1)
+
+      await tick(at(30_000))
+      expect(muapi.getResult).toHaveBeenCalledTimes(2)
+    })
+
+    it('fetches a row at most once every 30 seconds when the result is not terminal', async () => {
+      repo.listByStatus.mockResolvedValue([stuck()])
+      muapi.getResult.mockResolvedValue(result('processing'))
+
+      await tick(at(0))
+      await tick(at(1000))
+      expect(muapi.getResult).toHaveBeenCalledTimes(1)
+
+      await tick(at(30_000))
+      expect(muapi.getResult).toHaveBeenCalledTimes(2)
+    })
+
+    it('fails a row and tells the user once retries keep failing past the timeout', async () => {
+      const old = makeJob({
+        id: 'gen_d',
+        status: 'delivering',
+        submittedAt: at(-JOB_TIMEOUT_MS - 1),
+      })
+      const failed = makeJob({ id: 'gen_d', status: 'failed' })
+      repo.listByStatus.mockResolvedValue([old])
+      repo.transition.mockResolvedValue(failed)
+      muapi.getResult.mockRejectedValue(
+        new MuapiError('not found', { status: 404 }),
+      )
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation()
+
+      await tick()
+
+      expect(repo.transition).toHaveBeenCalledWith('gen_d', 'delivering', {
+        status: 'failed',
+        error: 'timed out waiting for MuAPI',
+      })
+      expect(delivery.notify).toHaveBeenCalledWith(
+        failed,
+        expect.stringMatching(/<@u1>/),
+      )
+      expect(delivery.deliver).not.toHaveBeenCalled()
+    })
+
+    it('does not fail an old row on a 429', async () => {
+      repo.listByStatus.mockResolvedValue([
+        makeJob({
+          id: 'gen_d',
+          status: 'delivering',
+          submittedAt: at(-JOB_TIMEOUT_MS - 1),
+        }),
+      ])
+      muapi.getResult.mockRejectedValue(rateLimited(30_000))
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation()
+
+      await tick()
+
+      expect(repo.transition).not.toHaveBeenCalled()
+    })
+
     it('pauses on a 429 during a retry', async () => {
       repo.listByStatus.mockResolvedValue([stuck()])
       muapi.getResult.mockRejectedValue(rateLimited(30_000))
