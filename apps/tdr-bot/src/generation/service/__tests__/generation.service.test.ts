@@ -231,7 +231,12 @@ class FakeJobs {
 
   spent(userId: string): number {
     return [...this.rows.values()]
-      .filter(r => r.userId === userId && CHARGED_STATUSES.includes(r.status))
+      .filter(
+        r =>
+          r.userId === userId &&
+          (CHARGED_STATUSES.includes(r.status) ||
+            (r.status === 'cancelled' && r.muapiRequestId !== null)),
+      )
       .reduce((sum, r) => sum + (r.estimatedCostUsd ?? 0), 0)
   }
 
@@ -980,9 +985,45 @@ describe('GenerationService', () => {
       await expect(service.cancel('gen_missing', USER)).resolves.toBeNull()
     })
 
-    it('stops a job already in flight from being counted as charged', async () => {
-      const { service, jobs, job } = await jobIn('submitted')
-      await service.cancel(job.id, USER)
+    it('keeps a job MuAPI already accepted in the daily spend after a cancel', async () => {
+      const { service, guard, jobs } = setup()
+      pricey(guard, 4.5)
+      const asked = await service.request(draft())
+      if (asked.kind !== 'needs_confirmation') throw new Error('setup')
+      await service.confirm(asked.job.id, USER)
+      expect(jobs.spent(USER)).toBe(4.5)
+
+      await service.cancel(asked.job.id, USER)
+
+      expect(jobs.rows.get(asked.job.id)?.status).toBe('cancelled')
+      expect(jobs.spent(USER)).toBe(4.5)
+    })
+
+    it('does not let confirm-then-cancel dodge the daily cap', async () => {
+      const { service, guard } = setup()
+      pricey(guard, 4.5)
+      const kinds: string[] = []
+      for (let i = 0; i < 3; i += 1) {
+        const asked = await service.request(draft())
+        if (asked.kind !== 'needs_confirmation') {
+          kinds.push(asked.kind)
+          continue
+        }
+        const confirmed = await service.confirm(asked.job.id, USER)
+        kinds.push(confirmed.kind)
+        await service.cancel(asked.job.id, USER)
+      }
+      expect(kinds).toEqual(['submitted', 'submitted', 'refused'])
+    })
+
+    it('stops counting a cancelled job MuAPI never received', async () => {
+      const { service, guard, jobs } = setup()
+      pricey(guard, 4.5)
+      const asked = await service.request(draft())
+      if (asked.kind !== 'needs_confirmation') throw new Error('setup')
+
+      await service.cancel(asked.job.id, USER)
+
       expect(jobs.spent(USER)).toBe(0)
     })
   })

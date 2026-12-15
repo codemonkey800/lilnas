@@ -7,9 +7,11 @@ import {
   eq,
   gte,
   inArray,
+  isNotNull,
   lt,
   lte,
   max,
+  or,
   SQL,
   sum,
 } from 'drizzle-orm'
@@ -170,7 +172,23 @@ export class GenerationJobsRepository {
     return Number(row?.value ?? 0)
   }
 
-  /** Sum of the user's CHARGED_STATUSES estimates created since `since`. */
+  /**
+   * Rows that count toward the 24-hour spend: CHARGED_STATUSES, plus cancelled
+   * jobs MuAPI had already accepted (cancelling stops our polling, not the bill).
+   */
+  private chargedCondition(): SQL {
+    const charged = or(
+      inArray(generationJobs.status, [...CHARGED_STATUSES]),
+      and(
+        eq(generationJobs.status, 'cancelled'),
+        isNotNull(generationJobs.muapiRequestId),
+      ),
+    )
+    if (!charged) throw new Error('charged condition is empty')
+    return charged
+  }
+
+  /** Sum of the user's charged estimates created since `since`; see chargedCondition. */
   async spentSince(userId: string, since: Date): Promise<number> {
     const [row] = await this.drizzle.db
       .select({ total: sum(generationJobs.estimatedCostUsd) })
@@ -178,7 +196,7 @@ export class GenerationJobsRepository {
       .where(
         and(
           eq(generationJobs.userId, userId),
-          inArray(generationJobs.status, [...CHARGED_STATUSES]),
+          this.chargedCondition(),
           gte(generationJobs.createdAt, since),
         ),
       )
@@ -197,12 +215,7 @@ export class GenerationJobsRepository {
         total,
       })
       .from(generationJobs)
-      .where(
-        and(
-          inArray(generationJobs.status, [...CHARGED_STATUSES]),
-          gte(generationJobs.createdAt, since),
-        ),
-      )
+      .where(and(this.chargedCondition(), gte(generationJobs.createdAt, since)))
       .groupBy(generationJobs.userId)
       .orderBy(desc(total))
     return rows.map(row => ({

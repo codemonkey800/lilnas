@@ -53,7 +53,7 @@ export const ACTIVE_STATUSES: readonly JobStatus[] = [
   'delivering',
 ]
 
-/** Counts toward the 24-hour spend. Failed jobs are not charged by MuAPI. */
+/** Counts toward the 24-hour spend. Failed jobs are not charged by MuAPI; cancelled ones are when MuAPI had accepted them (a muapiRequestId). */
 export const CHARGED_STATUSES: readonly JobStatus[] = [
   'waiting',
   'submitted',

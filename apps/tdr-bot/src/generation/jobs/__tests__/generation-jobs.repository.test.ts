@@ -221,10 +221,14 @@ describe('GenerationJobsRepository', () => {
     const where = sqlOf(argOf(calls, 'where'))
     expect(where.sql).toContain('"user_id" = $1')
     expect(where.sql).toContain('"status" in ($2, $3, $4, $5)')
-    expect(where.sql).toContain('"created_at" >= $6')
+    expect(where.sql).toContain(
+      '("generation_jobs"."status" = $6 and "generation_jobs"."muapi_request_id" is not null)',
+    )
+    expect(where.sql).toContain('"created_at" >= $7')
     expect(where.params).toEqual([
       'u1',
       ...CHARGED_STATUSES,
+      'cancelled',
       since.toISOString(),
     ])
   })
@@ -246,8 +250,15 @@ describe('GenerationJobsRepository', () => {
     ])
     const where = sqlOf(argOf(calls, 'where'))
     expect(where.sql).toContain('"status" in ($1, $2, $3, $4)')
-    expect(where.sql).toContain('"created_at" >= $5')
-    expect(where.params).toEqual([...CHARGED_STATUSES, since.toISOString()])
+    expect(where.sql).toContain(
+      '("generation_jobs"."status" = $5 and "generation_jobs"."muapi_request_id" is not null)',
+    )
+    expect(where.sql).toContain('"created_at" >= $6')
+    expect(where.params).toEqual([
+      ...CHARGED_STATUSES,
+      'cancelled',
+      since.toISOString(),
+    ])
     expect(has(calls, 'groupBy')).toBe(true)
     expect(orderSql(calls)).toMatch(/desc/)
   })
