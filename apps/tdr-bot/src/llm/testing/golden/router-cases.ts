@@ -1,4 +1,4 @@
-export type RouterSkill = 'chat' | 'math' | 'media' | 'reminder'
+export type RouterSkill = 'chat' | 'generation' | 'math' | 'media' | 'reminder'
 
 export interface RouterCase {
   input: string
@@ -8,6 +8,7 @@ export interface RouterCase {
 
 export const ROUTER_SKILLS: readonly RouterSkill[] = [
   'chat',
+  'generation',
   'math',
   'media',
   'reminder',
@@ -52,8 +53,42 @@ export const ROUTER_CASES: readonly RouterCase[] = [
     note: 'adversarial: "image" as a noun in a question',
   },
   {
+    input: "what's a good prompt for midjourney?",
+    expected: 'chat',
+    note: 'adversarial: asks about prompts for an image tool, not for an image from us',
+  },
+  {
     input: 'thanks, that was helpful',
     expected: 'chat',
+  },
+
+  // generation
+  {
+    input: 'generate an image of a red fox in the snow',
+    expected: 'generation',
+  },
+  {
+    input: 'make a 5 second video of waves crashing',
+    expected: 'generation',
+  },
+  { input: 'what image models are available?', expected: 'generation' },
+  { input: 'what muapi video edit models are there?', expected: 'generation' },
+  {
+    input: 'draw me a watercolor lighthouse at dusk',
+    expected: 'generation',
+  },
+  {
+    input: 'how much would a 10 second video of a dragon cost?',
+    expected: 'generation',
+  },
+  {
+    input: 'what is the status of my generation?',
+    expected: 'generation',
+  },
+  {
+    input: 'yes, go ahead and generate it',
+    expected: 'generation',
+    note: 'confirms a pending generation',
   },
 
   // math
@@ -81,6 +116,11 @@ export const ROUTER_CASES: readonly RouterCase[] = [
 
   // media
   { input: 'download the movie Inception', expected: 'media' },
+  {
+    input: 'download the movie Her',
+    expected: 'media',
+    note: 'adversarial: a title that is a pronoun, not a generation request',
+  },
   { input: 'do I have Dune in 4k?', expected: 'media' },
   { input: 'delete the show Breaking Bad', expected: 'media' },
   { input: "what's downloading right now?", expected: 'media' },

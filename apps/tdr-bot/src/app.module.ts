@@ -14,6 +14,7 @@ import { AppEventsService } from './app-events.service'
 import { CommandsModule } from './commands/commands.module'
 import { EmojisModule } from './emojis/emojis.module'
 import { EnvKeys } from './env'
+import { GenerationWorkerModule } from './generation/generation-worker.module'
 import { requestContextMixin } from './llm/observability/request-context'
 import { MediaModule } from './media/media.module'
 import { MessagesModule } from './messages/messages.module'
@@ -25,6 +26,7 @@ import { ServicesModule } from './services/services.module'
     ApiModule,
     CommandsModule,
     EmojisModule,
+    GenerationWorkerModule,
     MediaModule,
     PrometheusModule.register({ defaultMetrics: { enabled: true } }),
     LoggerModule.forRoot(
