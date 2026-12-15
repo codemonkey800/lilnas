@@ -2871,3 +2871,93 @@ phases:
              tree clean, commit nothing, and report `status: done` with `commits: []`.
              Open `notes` with `Not reproduced:` and say where the behaviour is covered.
              The runner drops the finding on your word.
+  - key: R2
+    name: Review remediation
+    tasks:
+      - id: R3
+        title: P1 Cancelling a submitted job removes its cost from the daily cap though MuAPI still bills it
+        after: []
+        files:
+          - apps/tdr-bot/src/generation/service/generation.service.ts
+        status: todo
+        body: |-
+          Finding: F14 (P1)
+
+          From the review of phase 2 (cycle 1): a P1 finding.
+
+          Where: apps/tdr-bot/src/generation/service/generation.service.ts:286
+
+          Why: cancel lets a 'submitted' job become 'cancelled'. CHARGED_STATUSES (waiting/submitted/delivering/completed) leaves out cancelled, so spentSince stops counting it, yet nothing is cancelled at MuAPI and the job is still billed. The test 'stops a job already in flight from being counted as charged' asserts this, which defeats the $10 per-user 24-hour cap in the Goal.
+
+          Failure scenario: A user with a $10 cap confirms a $4.50 video edit. It is submitted and they cancel it, three times over. guard.decide sees $0 spent each time, so $13.50 is billed against a $10 cap.
+
+          Suggested fix: Keep a cancelled-after-submit job in the 24-hour spend: keep it in a charged state with a flag that stops polling, or count cancelled rows that have a muapiRequestId in spentSince. Change the test to assert the spend is unchanged after the cancel.
+
+          How to fix it:
+          1. First write a test that reproduces the failure scenario and fails on the
+             current code, in the package's test style, beside the tests the file
+             already has. Keep it: it is the regression test.
+          2. Then change the code so it passes, and run the plan's checks.
+          3. If you cannot make the scenario fail — the guard, type, or test that
+             already covers it — change nothing: delete the attempted test, leave the
+             tree clean, commit nothing, and report `status: done` with `commits: []`.
+             Open `notes` with `Not reproduced:` and say where the behaviour is covered.
+             The runner drops the finding on your word.
+      - id: R4
+        title: P1 A job stranded between insert and submit is never polled and holds a job slot forever
+        after: []
+        files:
+          - apps/tdr-bot/src/generation/service/generation.service.ts
+        status: todo
+        body: |-
+          Finding: F15 (P1)
+
+          From the review of phase 2 (cycle 1): a P1 finding.
+
+          Where: apps/tdr-bot/src/generation/service/generation.service.ts:240
+
+          Why: The run path inserts the row (and confirm moves a row) as 'submitted' with nextPollAt null, and sets nextPollAt only after client.submit returns. The poller reaches rows only through listDuePolls, which needs lte(nextPollAt, now), and a null never matches. So the poller's 'no MuAPI request id' branch and the 2 h timeout never run for this row, against the Goal 'a restart of the bot loses no job'.
+
+          Failure scenario: The bot restarts during a deploy while client.submit is in flight. The row stays 'submitted' with no muapiRequestId or nextPollAt for good. It counts in ACTIVE_STATUSES, so that user hits maxConcurrentPerUser (or everyone hits maxConcurrentTotal) and is never told.
+
+          Suggested fix: Insert or confirm with nextPollAt = now + a grace period (the submit timeout), or add an isNull(nextPollAt) branch for old rows to listDuePolls, so the existing no-request-id and timeout branches fail the row and notify the user. Add a poller test for that row.
+
+          How to fix it:
+          1. First write a test that reproduces the failure scenario and fails on the
+             current code, in the package's test style, beside the tests the file
+             already has. Keep it: it is the regression test.
+          2. Then change the code so it passes, and run the plan's checks.
+          3. If you cannot make the scenario fail — the guard, type, or test that
+             already covers it — change nothing: delete the attempted test, leave the
+             tree clean, commit nothing, and report `status: done` with `commits: []`.
+             Open `notes` with `Not reproduced:` and say where the behaviour is covered.
+             The runner drops the finding on your word.
+      - id: R5
+        title: P1 Delivery retry re-polls MuAPI every tick when the fetch fails or is not terminal
+        after: []
+        files:
+          - apps/tdr-bot/src/generation/poller/generation-poller.service.ts
+        status: todo
+        body: |-
+          Finding: F16 (P1)
+
+          From the review of phase 2 (cycle 1): a P1 finding.
+
+          Where: apps/tdr-bot/src/generation/poller/generation-poller.service.ts:253
+
+          Why: The task says to retry rows in 'delivering' 'each at most once every 30 s', but lastDeliveryAt is set only in startDelivery. When fetchResult returns null (any non-429 error) or a non-terminal result, the loop moves on, so the next 1 s tick fetches again. Such a row has no timeout and stays 'delivering', which is in ACTIVE_STATUSES.
+
+          Failure scenario: A 'delivering' row left by a crash mid-delivery, whose MuAPI request now returns 404, is fetched about once a second forever. It never fails, the user is never told, it holds one of the user's slots for good, and several such rows use up MuAPI's rate limit so 429 pauses stop all polling.
+
+          Suggested fix: Set lastDeliveryAt (or a separate lastRetryAt) on every retry fetch, whatever the result, so each row is tried at most every 30 s. Fail the row ('delivering' to 'failed' transition plus notify) once retries keep failing past a bound such as JOB_TIMEOUT_MS since submittedAt. Add tests ticking at 0 s and 1 s after a failed and a non-terminal retry fetch that expect one getResult call.
+
+          How to fix it:
+          1. First write a test that reproduces the failure scenario and fails on the
+             current code, in the package's test style, beside the tests the file
+             already has. Keep it: it is the regression test.
+          2. Then change the code so it passes, and run the plan's checks.
+          3. If you cannot make the scenario fail — the guard, type, or test that
+             already covers it — change nothing: delete the attempted test, leave the
+             tree clean, commit nothing, and report `status: done` with `commits: []`.
+             Open `notes` with `Not reproduced:` and say where the behaviour is covered.
+             The runner drops the finding on your word.
