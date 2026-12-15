@@ -1,0 +1,1015 @@
+import { Logger } from '@nestjs/common'
+
+import { CatalogModel } from 'src/generation/catalog/muapi-catalog.service'
+import {
+  CHARGED_STATUSES,
+  GenerationInput,
+  JobStatus,
+  TaskType,
+} from 'src/generation/generation.types'
+import {
+  DecideArgs,
+  GuardDecision,
+  GuardRefusal,
+  Price,
+  PriceOptions,
+} from 'src/generation/guard/generation-guard.service'
+import {
+  GenerationJob,
+  NewGenerationJob,
+} from 'src/generation/jobs/generation-jobs.repository'
+import { MuapiError } from 'src/generation/muapi/muapi.errors'
+import {
+  MuapiModel,
+  MuapiModelDetail,
+} from 'src/generation/muapi/muapi.schemas'
+import {
+  GenerationDraft,
+  GenerationService,
+} from 'src/generation/service/generation.service'
+
+const USER = '111111111111111111'
+const OTHER = '222222222222222222'
+const CHANNEL = '333333333333333333'
+const NOW = new Date('2026-12-15T12:00:00Z')
+
+/* -------------------------------------------------------------------------- */
+/* Fixtures                                                                   */
+/* -------------------------------------------------------------------------- */
+
+function listEntry(name: string, over: Partial<MuapiModel> = {}): MuapiModel {
+  return {
+    name,
+    description: '',
+    category: 'Text to Image',
+    family: 'fam',
+    costUsd: 0.1,
+    dynamicPricing: false,
+    endpoint: `/api/v1/${name}`,
+    inputFields: [],
+    requiredFields: [],
+    enabled: true,
+    comingSoon: false,
+    ...over,
+  }
+}
+
+function detailOf(
+  name: string,
+  properties: Record<string, Record<string, unknown>>,
+  required: string[],
+  over: Partial<MuapiModel> = {},
+): MuapiModelDetail {
+  return {
+    ...listEntry(name, over),
+    inputFields: Object.keys(properties),
+    requiredFields: required,
+    properties,
+    required,
+  }
+}
+
+const IMAGE_MODEL = detailOf(
+  'flux-test',
+  {
+    prompt: { type: 'string' },
+    aspect_ratio: { type: 'string', enum: ['1:1', '16:9'], default: '1:1' },
+  },
+  ['prompt'],
+)
+
+const VIDEO_EDIT = detailOf(
+  'edit-test',
+  {
+    prompt: { type: 'string' },
+    video_url: { type: 'string', field: 'video' },
+    duration: { type: 'integer', minValue: 1, maxValue: 8 },
+  },
+  ['prompt', 'video_url'],
+  { category: 'Video to Video' },
+)
+
+const IMAGE_ONLY_VIDEO = detailOf(
+  'i2v-test',
+  {
+    prompt: { type: 'string' },
+    image_url: { type: 'string', field: 'image' },
+  },
+  ['prompt', 'image_url'],
+  { category: 'Image to Video' },
+)
+
+const DETAILS: Record<string, MuapiModelDetail> = {
+  [IMAGE_MODEL.name]: IMAGE_MODEL,
+  [VIDEO_EDIT.name]: VIDEO_EDIT,
+  [IMAGE_ONLY_VIDEO.name]: IMAGE_ONLY_VIDEO,
+}
+
+function draft(over: Partial<GenerationDraft> = {}): GenerationDraft {
+  return {
+    user: { userId: USER, username: 'jeremy', displayName: 'Jeremy' },
+    guildId: 'g1',
+    channelId: CHANNEL,
+    requestMessageId: 'm1',
+    taskType: 'text-to-image' as TaskType,
+    model: IMAGE_MODEL.name,
+    values: { prompt: 'a red fox', aspect_ratio: '16:9' },
+    inputs: [],
+    promptSummary: 'a red fox',
+    ...over,
+  }
+}
+
+function video(over: Partial<GenerationInput> = {}): GenerationInput {
+  return {
+    ref: 'A1',
+    kind: 'video',
+    source: 'attachment',
+    use: 'source',
+    url: 'https://cdn.discordapp.com/a/clip.mp4',
+    ...over,
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Fakes                                                                      */
+/* -------------------------------------------------------------------------- */
+
+const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+
+class FakeJobs {
+  rows = new Map<string, GenerationJob>()
+  insertCalls = 0
+  private seq = 0
+
+  insert = jest.fn(async (row: NewGenerationJob): Promise<GenerationJob> => {
+    this.insertCalls += 1
+    await tick()
+    const created = {
+      // `nanoid` is mocked to a constant in the test setup
+      id: `${row.id}-${this.seq}`,
+      userId: row.userId,
+      userName: row.userName,
+      guildId: row.guildId,
+      channelId: row.channelId,
+      requestMessageId: row.requestMessageId ?? null,
+      status: row.status,
+      taskType: row.taskType,
+      model: row.model,
+      endpoint: row.endpoint,
+      body: row.body ?? null,
+      inputs: row.inputs ?? [],
+      promptSummary: row.promptSummary ?? '',
+      estimatedCostUsd: row.estimatedCostUsd ?? null,
+      costNote: row.costNote ?? null,
+      muapiRequestId: null,
+      outputs: [],
+      error: null,
+      deliveryMessageId: null,
+      chainId: null,
+      stepIndex: 0,
+      nextPollAt: null,
+      pollCount: 0,
+      deliveryAttempts: 0,
+      createdAt: new Date(NOW.getTime() + this.seq++),
+      updatedAt: NOW,
+      submittedAt: null,
+      completedAt: null,
+    } satisfies GenerationJob
+    this.rows.set(created.id, created)
+    return { ...created }
+  })
+
+  findById = jest.fn(async (id: string) => {
+    await tick()
+    const row = this.rows.get(id)
+    return row ? { ...row } : null
+  })
+
+  update = jest.fn(async (id: string, patch: Partial<NewGenerationJob>) => {
+    await tick()
+    const row = this.rows.get(id)
+    if (!row) return null
+    Object.assign(row, patch)
+    return { ...row }
+  })
+
+  transition = jest.fn(
+    async (
+      id: string,
+      from: JobStatus | JobStatus[],
+      patch: Partial<NewGenerationJob>,
+    ) => {
+      await tick()
+      const row = this.rows.get(id)
+      const allowed = Array.isArray(from) ? from : [from]
+      if (!row || !allowed.includes(row.status)) return null
+      Object.assign(row, patch)
+      return { ...row }
+    },
+  )
+
+  latestAwaitingConfirmation = jest.fn(
+    async (userId: string, channelId: string) =>
+      [...this.rows.values()]
+        .filter(
+          r =>
+            r.userId === userId &&
+            r.channelId === channelId &&
+            r.status === 'awaiting_confirmation',
+        )
+        .pop() ?? null,
+  )
+
+  recentForUser = jest.fn(
+    async (userId: string, channelId: string, limit: number) =>
+      [...this.rows.values()]
+        .filter(r => r.userId === userId && r.channelId === channelId)
+        .slice(-limit)
+        .reverse(),
+  )
+
+  spent(userId: string): number {
+    return [...this.rows.values()]
+      .filter(r => r.userId === userId && CHARGED_STATUSES.includes(r.status))
+      .reduce((sum, r) => sum + (r.estimatedCostUsd ?? 0), 0)
+  }
+
+  only(): GenerationJob {
+    expect(this.rows.size).toBe(1)
+    return [...this.rows.values()][0]
+  }
+}
+
+interface GuardConfig {
+  precheck: GuardRefusal | null
+  price: Price | Error
+  autoRunMaxUsd: number
+  dailyCapUsd: number
+  refuseDecide: GuardRefusal | null
+}
+
+/** A guard with the real rules in miniature, reading spend from the fake jobs. */
+class FakeGuard {
+  config: GuardConfig = {
+    precheck: null,
+    price: { costUsd: 0.1, lengthUnknown: false },
+    autoRunMaxUsd: 0.25,
+    dailyCapUsd: 10,
+    refuseDecide: null,
+  }
+
+  constructor(private readonly jobs: FakeJobs) {}
+
+  precheck = jest.fn(async (): Promise<GuardRefusal | null> => {
+    await tick()
+    return this.config.precheck
+  })
+
+  price = jest.fn<
+    Promise<Price>,
+    [string, Record<string, unknown>, PriceOptions?]
+  >(async () => {
+    await tick()
+    if (this.config.price instanceof Error) throw this.config.price
+    return this.config.price
+  })
+
+  decide = jest.fn(async (args: DecideArgs): Promise<GuardDecision> => {
+    await tick()
+    if (this.config.refuseDecide) return this.config.refuseDecide
+    const spent = this.jobs.spent(args.userId)
+    if (spent + args.costUsd > this.config.dailyCapUsd) {
+      return {
+        action: 'refuse',
+        reason: 'daily_cap',
+        message: 'over the limit',
+      }
+    }
+    if (
+      !args.confirmed &&
+      (args.lengthUnknown || args.costUsd >= this.config.autoRunMaxUsd)
+    ) {
+      return args.note
+        ? { action: 'confirm', costUsd: args.costUsd, note: args.note }
+        : { action: 'confirm', costUsd: args.costUsd }
+    }
+    return { action: 'run', costUsd: args.costUsd }
+  })
+}
+
+function setup() {
+  const jobs = new FakeJobs()
+  const guard = new FakeGuard(jobs)
+  const submit = jest.fn<
+    Promise<{ requestId: string; status: string }>,
+    [string, Record<string, unknown>]
+  >(async () => ({ requestId: 'req-1', status: 'pending' }))
+  const client = { configured: true, submit }
+  const catalogList: CatalogModel[] = [
+    {
+      ...listEntry('i2v-test', { category: 'Image to Video' }),
+      taskType: 'image-to-video',
+    },
+  ]
+  const catalog = {
+    detail: jest.fn(async (name: string) => {
+      const found = DETAILS[name]
+      if (!found) throw new MuapiError('not found', { status: 404 })
+      return found
+    }),
+    get: jest.fn(async (name: string) => {
+      const found = DETAILS[name]
+      return found
+        ? { ...listEntry(name, found), taskType: 'text-to-image' as TaskType }
+        : null
+    }),
+    list: jest.fn(async () => catalogList),
+  }
+  const service = new GenerationService(
+    client as never,
+    catalog as never,
+    guard as never,
+    jobs as never,
+    { now: () => NOW.getTime() },
+  )
+  return { service, jobs, guard, client, submit, catalog, catalogList }
+}
+
+/** Put the guard in the "ask first" band. */
+function pricey(guard: FakeGuard, costUsd = 1) {
+  guard.config.price = { costUsd, lengthUnknown: false }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Tests                                                                      */
+/* -------------------------------------------------------------------------- */
+
+describe('GenerationService', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined)
+  })
+  afterEach(() => jest.restoreAllMocks())
+
+  describe('precheck', () => {
+    it('passes the guard refusal through as reason and message', async () => {
+      const { service, guard } = setup()
+      guard.config.precheck = {
+        action: 'refuse',
+        reason: 'disabled',
+        message: 'off',
+      }
+      await expect(service.precheck(USER)).resolves.toEqual({
+        reason: 'disabled',
+        message: 'off',
+      })
+    })
+
+    it('returns null when the guard lets the user through', async () => {
+      const { service } = setup()
+      await expect(service.precheck(USER)).resolves.toBeNull()
+    })
+  })
+
+  describe('request: running', () => {
+    it('submits a cheap request and records the submitted row', async () => {
+      const { service, jobs, submit } = setup()
+
+      const result = await service.request(draft())
+
+      expect(result.kind).toBe('submitted')
+      expect(submit).toHaveBeenCalledTimes(1)
+      expect(submit).toHaveBeenCalledWith(IMAGE_MODEL.endpoint, {
+        prompt: 'a red fox',
+        aspect_ratio: '16:9',
+      })
+      const row = jobs.only()
+      expect(row).toMatchObject({
+        status: 'submitted',
+        userId: USER,
+        userName: 'Jeremy',
+        guildId: 'g1',
+        channelId: CHANNEL,
+        requestMessageId: 'm1',
+        taskType: 'text-to-image',
+        model: 'flux-test',
+        endpoint: IMAGE_MODEL.endpoint,
+        promptSummary: 'a red fox',
+        estimatedCostUsd: 0.1,
+        costNote: null,
+        muapiRequestId: 'req-1',
+        submittedAt: NOW,
+        nextPollAt: NOW,
+        error: null,
+      })
+      expect(row.id).toMatch(/^gen_/)
+      if (result.kind === 'submitted') {
+        expect(result.job.muapiRequestId).toBe('req-1')
+      }
+    })
+
+    it('uses the username when the user has no display name', async () => {
+      const { service, jobs } = setup()
+      await service.request(
+        draft({ user: { userId: USER, username: 'jeremy' } }),
+      )
+      expect(jobs.only().userName).toBe('jeremy')
+    })
+  })
+
+  describe('request: confirmation', () => {
+    it('stores an awaiting_confirmation row and does not submit', async () => {
+      const { service, jobs, guard, submit } = setup()
+      guard.config.price = {
+        costUsd: 1.5,
+        lengthUnknown: true,
+        note: 'could not read the length',
+      }
+
+      const result = await service.request(draft())
+
+      expect(result).toMatchObject({
+        kind: 'needs_confirmation',
+        costUsd: 1.5,
+        note: 'could not read the length',
+      })
+      expect(submit).not.toHaveBeenCalled()
+      expect(jobs.only()).toMatchObject({
+        status: 'awaiting_confirmation',
+        estimatedCostUsd: 1.5,
+        costNote: 'could not read the length',
+        muapiRequestId: null,
+        submittedAt: null,
+        nextPollAt: null,
+        body: { prompt: 'a red fox', aspect_ratio: '16:9' },
+        endpoint: IMAGE_MODEL.endpoint,
+      })
+    })
+
+    it('leaves the note off when there is none', async () => {
+      const { service, guard } = setup()
+      pricey(guard)
+      const result = await service.request(draft())
+      expect(result).not.toHaveProperty('note')
+    })
+
+    it('keeps the inputs on the row', async () => {
+      const { service, jobs, guard } = setup()
+      pricey(guard)
+      const input = video({ durationSec: 4 })
+      await service.request(
+        draft({
+          taskType: 'video-to-video',
+          model: VIDEO_EDIT.name,
+          values: { prompt: 'make it rain' },
+          inputs: [input],
+        }),
+      )
+      expect(jobs.only().inputs).toEqual([input])
+    })
+  })
+
+  describe('request: refusals write no row and never submit', () => {
+    it('refuses on the precheck before loading anything', async () => {
+      const { service, jobs, guard, submit, catalog } = setup()
+      guard.config.precheck = {
+        action: 'refuse',
+        reason: 'not_allowed',
+        message: 'no',
+      }
+
+      await expect(service.request(draft())).resolves.toEqual({
+        kind: 'refused',
+        reason: 'not_allowed',
+        message: 'no',
+      })
+      expect(catalog.detail).not.toHaveBeenCalled()
+      expect(jobs.insertCalls).toBe(0)
+      expect(submit).not.toHaveBeenCalled()
+    })
+
+    it('refuses a link to a video page as unsupported', async () => {
+      const { service, jobs, submit } = setup()
+      const page: GenerationInput = {
+        ref: 'L1',
+        kind: 'page',
+        source: 'page',
+        use: 'source',
+      }
+
+      await expect(
+        service.request(
+          draft({
+            taskType: 'video-to-video',
+            model: VIDEO_EDIT.name,
+            values: { prompt: 'x' },
+            inputs: [page],
+          }),
+        ),
+      ).resolves.toEqual({
+        kind: 'refused',
+        reason: 'unsupported',
+        message: "links to video pages aren't supported yet",
+      })
+      expect(jobs.insertCalls).toBe(0)
+      expect(submit).not.toHaveBeenCalled()
+    })
+
+    it('returns incapable with reasons and alternatives when media does not fit', async () => {
+      const { service, jobs, submit, catalog, catalogList } = setup()
+
+      const result = await service.request(
+        draft({
+          taskType: 'image-to-video',
+          model: IMAGE_ONLY_VIDEO.name,
+          values: { prompt: 'x' },
+          inputs: [video()],
+        }),
+      )
+
+      expect(result.kind).toBe('incapable')
+      if (result.kind === 'incapable') {
+        expect(result.reasons).toContain('i2v-test takes no source video')
+        expect(result.reasons).toContain('this model needs a source image')
+        expect(Array.isArray(result.alternatives)).toBe(true)
+      }
+      expect(catalog.list).toHaveBeenCalledWith({
+        taskType: 'image-to-video',
+      })
+      expect(catalogList).toHaveLength(1)
+      expect(jobs.insertCalls).toBe(0)
+      expect(submit).not.toHaveBeenCalled()
+    })
+
+    it('offers models that can take the media as alternatives', async () => {
+      const { service, catalogList } = setup()
+      catalogList.push({
+        ...listEntry('v2v-ok', {
+          category: 'Image to Video',
+          inputFields: ['prompt', 'video_url'],
+          requiredFields: ['prompt'],
+        }),
+        taskType: 'image-to-video',
+      })
+
+      const result = await service.request(
+        draft({
+          taskType: 'image-to-video',
+          model: IMAGE_ONLY_VIDEO.name,
+          values: { prompt: 'x' },
+          inputs: [video()],
+        }),
+      )
+
+      expect(result.kind).toBe('incapable')
+      if (result.kind === 'incapable') {
+        expect(result.alternatives.map(m => m.name)).toEqual(['v2v-ok'])
+      }
+    })
+
+    it('returns invalid when a value breaks the schema', async () => {
+      const { service, jobs, submit } = setup()
+
+      const result = await service.request(
+        draft({ values: { aspect_ratio: '16:9' } }),
+      )
+
+      expect(result).toEqual({
+        kind: 'invalid',
+        issues: [{ field: 'prompt', message: 'prompt is required' }],
+      })
+      expect(jobs.insertCalls).toBe(0)
+      expect(submit).not.toHaveBeenCalled()
+    })
+
+    it('refuses with estimate_failed when pricing throws', async () => {
+      const { service, jobs, guard, submit } = setup()
+      guard.config.price = new Error('estimate down')
+
+      const result = await service.request(draft())
+
+      expect(result).toMatchObject({
+        kind: 'refused',
+        reason: 'estimate_failed',
+      })
+      expect(guard.decide).not.toHaveBeenCalled()
+      expect(jobs.insertCalls).toBe(0)
+      expect(submit).not.toHaveBeenCalled()
+    })
+
+    it('returns the guard refusal from decide', async () => {
+      const { service, jobs, guard, submit } = setup()
+      guard.config.refuseDecide = {
+        action: 'refuse',
+        reason: 'daily_cap',
+        message: 'over the limit',
+      }
+
+      await expect(service.request(draft())).resolves.toEqual({
+        kind: 'refused',
+        reason: 'daily_cap',
+        message: 'over the limit',
+      })
+      expect(guard.decide).toHaveBeenCalledWith(
+        expect.objectContaining({ confirmed: false }),
+      )
+      expect(jobs.insertCalls).toBe(0)
+      expect(submit).not.toHaveBeenCalled()
+    })
+
+    it('returns an error when the model schema cannot be loaded', async () => {
+      const { service, jobs, submit } = setup()
+
+      const result = await service.request(draft({ model: 'no-such-model' }))
+
+      expect(result.kind).toBe('error')
+      expect(jobs.insertCalls).toBe(0)
+      expect(submit).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('request: pricing arguments', () => {
+    const edit = (inputs: GenerationInput[], values = {}) =>
+      draft({
+        taskType: 'video-to-video',
+        model: VIDEO_EDIT.name,
+        values: { prompt: 'make it rain', ...values },
+        inputs,
+      })
+
+    it("passes the source video's length and the model's duration maximum", async () => {
+      const { service, guard } = setup()
+
+      await service.request(edit([video({ durationSec: 4.2 })]))
+
+      expect(guard.price).toHaveBeenCalledWith(
+        'edit-test',
+        { prompt: 'make it rain', video_url: video().url },
+        { sourceVideoSec: 4.2, maxDuration: 8 },
+      )
+    })
+
+    it("passes 'unknown' when the source video has no length", async () => {
+      const { service, guard } = setup()
+
+      await service.request(edit([video()]))
+
+      expect(guard.price.mock.calls[0][2]).toEqual({
+        sourceVideoSec: 'unknown',
+        maxDuration: 8,
+      })
+    })
+
+    it('passes no length when there is no source video', async () => {
+      const { service, guard } = setup()
+
+      await service.request(draft())
+
+      expect(guard.price.mock.calls[0][2]).toEqual({
+        sourceVideoSec: undefined,
+        maxDuration: undefined,
+      })
+    })
+  })
+
+  describe('request: a duration the model has no field for', () => {
+    it('never reaches the submitted body', async () => {
+      const { service, guard, submit } = setup()
+
+      await service.request(
+        draft({ values: { prompt: 'a red fox', duration: 8 } }),
+      )
+
+      const [, body] = submit.mock.calls[0]
+      expect(body).not.toHaveProperty('duration')
+      expect(guard.price.mock.calls[0][1]).not.toHaveProperty('duration')
+    })
+
+    it('keeps a duration the model does take', async () => {
+      const { service, submit } = setup()
+
+      await service.request(
+        draft({
+          taskType: 'video-to-video',
+          model: VIDEO_EDIT.name,
+          values: { prompt: 'x', duration: 6 },
+          inputs: [video({ durationSec: 6 })],
+        }),
+      )
+
+      expect(submit.mock.calls[0][1]).toMatchObject({ duration: 6 })
+    })
+  })
+
+  describe('request: a failed submit', () => {
+    it('marks the row failed, tells the user and does not retry', async () => {
+      const { service, jobs, submit } = setup()
+      submit.mockRejectedValue(
+        new MuapiError('MuAPI submit failed with 402: not enough credit', {
+          status: 402,
+        }),
+      )
+
+      const result = await service.request(draft())
+
+      expect(result).toEqual({
+        kind: 'error',
+        message:
+          "i couldn't start that generation: MuAPI submit failed with 402: not enough credit",
+      })
+      expect(submit).toHaveBeenCalledTimes(1)
+      expect(jobs.only()).toMatchObject({
+        status: 'failed',
+        error: 'MuAPI submit failed with 402: not enough credit',
+        muapiRequestId: null,
+        submittedAt: null,
+      })
+    })
+
+    it('gives a plain message for an error that is not MuAPI’s', async () => {
+      const { service, jobs, submit } = setup()
+      submit.mockRejectedValue(new Error('socket hang up'))
+
+      const result = await service.request(draft())
+
+      expect(result.kind).toBe('error')
+      if (result.kind === 'error') {
+        expect(result.message).not.toContain('socket')
+      }
+      expect(jobs.only()).toMatchObject({
+        status: 'failed',
+        error: 'socket hang up',
+      })
+    })
+
+    it('does not count a failed job against the cap', async () => {
+      const { service, jobs, submit } = setup()
+      submit.mockRejectedValue(new Error('boom'))
+
+      await service.request(draft())
+
+      expect(jobs.spent(USER)).toBe(0)
+    })
+  })
+
+  describe('request: one user near the cap', () => {
+    it('lets only one of two concurrent requests run', async () => {
+      const { service, jobs, guard, submit } = setup()
+      guard.config.dailyCapUsd = 1
+      guard.config.autoRunMaxUsd = 10
+      guard.config.price = { costUsd: 0.6, lengthUnknown: false }
+
+      const results = await Promise.all([
+        service.request(draft()),
+        service.request(draft()),
+      ])
+
+      expect(results.map(r => r.kind).sort()).toEqual(['refused', 'submitted'])
+      expect(submit).toHaveBeenCalledTimes(1)
+      expect(jobs.rows.size).toBe(1)
+    })
+
+    it('does not make different users wait for each other', async () => {
+      const { service, guard, submit } = setup()
+      guard.config.dailyCapUsd = 1
+      guard.config.autoRunMaxUsd = 10
+      guard.config.price = { costUsd: 0.6, lengthUnknown: false }
+
+      const results = await Promise.all([
+        service.request(draft()),
+        service.request(draft({ user: { userId: OTHER, username: 'other' } })),
+      ])
+
+      expect(results.map(r => r.kind)).toEqual(['submitted', 'submitted'])
+      expect(submit).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  describe('confirm', () => {
+    async function awaiting() {
+      const ctx = setup()
+      pricey(ctx.guard, 1.5)
+      const asked = await ctx.service.request(draft())
+      if (asked.kind !== 'needs_confirmation') throw new Error('setup')
+      ctx.guard.decide.mockClear()
+      ctx.guard.precheck.mockClear()
+      return { ...ctx, job: asked.job }
+    }
+
+    it('submits the stored body and records the submit', async () => {
+      const { service, jobs, guard, submit, job } = await awaiting()
+
+      const result = await service.confirm(job.id, USER)
+
+      expect(result.kind).toBe('submitted')
+      expect(guard.decide).toHaveBeenCalledWith({
+        userId: USER,
+        costUsd: 1.5,
+        lengthUnknown: false,
+        confirmed: true,
+      })
+      expect(submit).toHaveBeenCalledTimes(1)
+      expect(submit).toHaveBeenCalledWith(IMAGE_MODEL.endpoint, {
+        prompt: 'a red fox',
+        aspect_ratio: '16:9',
+      })
+      expect(jobs.only()).toMatchObject({
+        status: 'submitted',
+        muapiRequestId: 'req-1',
+        submittedAt: NOW,
+        nextPollAt: NOW,
+      })
+    })
+
+    it('refuses with not_found for a different user', async () => {
+      const { service, jobs, submit, job } = await awaiting()
+
+      const result = await service.confirm(job.id, OTHER)
+
+      expect(result).toMatchObject({ kind: 'refused', reason: 'not_found' })
+      expect(submit).not.toHaveBeenCalled()
+      expect(jobs.only().status).toBe('awaiting_confirmation')
+    })
+
+    it('refuses with not_found for an unknown id', async () => {
+      const { service, submit } = await awaiting()
+
+      const result = await service.confirm('gen_missing', USER)
+
+      expect(result).toMatchObject({ kind: 'refused', reason: 'not_found' })
+      expect(submit).not.toHaveBeenCalled()
+    })
+
+    it('refuses with not_found for a job already submitted', async () => {
+      const { service, submit, job } = await awaiting()
+      await service.confirm(job.id, USER)
+      submit.mockClear()
+
+      const result = await service.confirm(job.id, USER)
+
+      expect(result).toMatchObject({ kind: 'refused', reason: 'not_found' })
+      expect(submit).not.toHaveBeenCalled()
+    })
+
+    it('refuses when the cap was reached since, leaving the job waiting', async () => {
+      const { service, jobs, guard, submit, job } = await awaiting()
+      guard.config.refuseDecide = {
+        action: 'refuse',
+        reason: 'daily_cap',
+        message: 'over the limit',
+      }
+
+      const result = await service.confirm(job.id, USER)
+
+      expect(result).toEqual({
+        kind: 'refused',
+        reason: 'daily_cap',
+        message: 'over the limit',
+      })
+      expect(submit).not.toHaveBeenCalled()
+      expect(jobs.only().status).toBe('awaiting_confirmation')
+    })
+
+    it('refuses when the precheck now says no', async () => {
+      const { service, guard, submit, job } = await awaiting()
+      guard.config.precheck = {
+        action: 'refuse',
+        reason: 'user_concurrency',
+        message: 'busy',
+      }
+
+      await expect(service.confirm(job.id, USER)).resolves.toMatchObject({
+        kind: 'refused',
+        reason: 'user_concurrency',
+      })
+      expect(submit).not.toHaveBeenCalled()
+    })
+
+    it('submits once when two yeses arrive together', async () => {
+      const { service, submit, job } = await awaiting()
+
+      const results = await Promise.all([
+        service.confirm(job.id, USER),
+        service.confirm(job.id, USER),
+      ])
+
+      expect(results.map(r => r.kind).sort()).toEqual(['refused', 'submitted'])
+      expect(submit).toHaveBeenCalledTimes(1)
+    })
+
+    it('submits once even if the lock is bypassed (compare-and-set)', async () => {
+      const { service, jobs, submit, job } = await awaiting()
+      // A second process: the row moves on between the read and the claim.
+      jobs.findById.mockImplementation(async (id: string) => {
+        const row = jobs.rows.get(id)
+        return row ? { ...row, status: 'awaiting_confirmation' as const } : null
+      })
+
+      const results = await Promise.all([
+        service.confirm(job.id, USER),
+        service.confirm(job.id, USER),
+      ])
+
+      expect(results.map(r => r.kind).sort()).toEqual(['refused', 'submitted'])
+      expect(submit).toHaveBeenCalledTimes(1)
+    })
+
+    it('marks the job failed when the submit throws, without a retry', async () => {
+      const { service, jobs, submit, job } = await awaiting()
+      submit.mockRejectedValue(new Error('boom'))
+
+      const result = await service.confirm(job.id, USER)
+
+      expect(result.kind).toBe('error')
+      expect(submit).toHaveBeenCalledTimes(1)
+      expect(jobs.only()).toMatchObject({ status: 'failed', error: 'boom' })
+    })
+  })
+
+  describe('cancel', () => {
+    async function jobIn(status: JobStatus, userId = USER) {
+      const ctx = setup()
+      const created = await ctx.jobs.insert({
+        id: `gen_${status}`,
+        userId,
+        userName: 'x',
+        guildId: 'g',
+        channelId: CHANNEL,
+        status,
+        taskType: 'text-to-image',
+        model: 'flux-test',
+        endpoint: '/api/v1/flux-test',
+      })
+      return { ...ctx, job: created }
+    }
+
+    it.each<JobStatus>([
+      'awaiting_confirmation',
+      'preparing',
+      'waiting',
+      'submitted',
+    ])('cancels a %s job of the same user', async status => {
+      const { service, jobs, job } = await jobIn(status)
+
+      const result = await service.cancel(job.id, USER)
+
+      expect(result?.status).toBe('cancelled')
+      expect(jobs.rows.get(job.id)?.status).toBe('cancelled')
+    })
+
+    it('returns null for someone else’s job and leaves it alone', async () => {
+      const { service, jobs, job } = await jobIn('submitted')
+
+      await expect(service.cancel(job.id, OTHER)).resolves.toBeNull()
+      expect(jobs.rows.get(job.id)?.status).toBe('submitted')
+    })
+
+    it.each<JobStatus>(['delivering', 'completed', 'failed', 'cancelled'])(
+      'returns null for a %s job',
+      async status => {
+        const { service, jobs, job } = await jobIn(status)
+
+        await expect(service.cancel(job.id, USER)).resolves.toBeNull()
+        expect(jobs.rows.get(job.id)?.status).toBe(status)
+      },
+    )
+
+    it('returns null for an unknown id', async () => {
+      const { service } = setup()
+      await expect(service.cancel('gen_missing', USER)).resolves.toBeNull()
+    })
+
+    it('stops a job already in flight from being counted as charged', async () => {
+      const { service, jobs, job } = await jobIn('submitted')
+      await service.cancel(job.id, USER)
+      expect(jobs.spent(USER)).toBe(0)
+    })
+  })
+
+  describe('pendingConfirmation and recent', () => {
+    it('finds the user’s waiting confirmation in the channel', async () => {
+      const { service, guard } = setup()
+      pricey(guard)
+      const asked = await service.request(draft())
+      if (asked.kind !== 'needs_confirmation') throw new Error('setup')
+
+      await expect(
+        service.pendingConfirmation(USER, CHANNEL),
+      ).resolves.toMatchObject({ id: asked.job.id })
+      await expect(service.pendingConfirmation(OTHER, CHANNEL)).resolves.toBe(
+        null,
+      )
+    })
+
+    it('lists the user’s recent jobs with a default limit', async () => {
+      const { service, jobs } = setup()
+
+      await service.recent(USER, CHANNEL)
+      await service.recent(USER, CHANNEL, 2)
+
+      expect(jobs.recentForUser).toHaveBeenNthCalledWith(1, USER, CHANNEL, 5)
+      expect(jobs.recentForUser).toHaveBeenNthCalledWith(2, USER, CHANNEL, 2)
+    })
+  })
+})

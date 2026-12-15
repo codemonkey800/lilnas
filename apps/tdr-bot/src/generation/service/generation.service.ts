@@ -1,0 +1,395 @@
+import { Injectable, Logger, Optional } from '@nestjs/common'
+import { Mutex } from 'async-mutex'
+
+import {
+  CatalogModel,
+  MuapiCatalogService,
+} from 'src/generation/catalog/muapi-catalog.service'
+import {
+  GenerationInput,
+  MediaKind,
+  TaskType,
+} from 'src/generation/generation.types'
+import {
+  GenerationGuardService,
+  Price,
+} from 'src/generation/guard/generation-guard.service'
+import {
+  GenerationJob,
+  GenerationJobsRepository,
+  newJobId,
+} from 'src/generation/jobs/generation-jobs.repository'
+import { MuapiClient } from 'src/generation/muapi/muapi.client'
+import { MuapiError } from 'src/generation/muapi/muapi.errors'
+import {
+  buildBody,
+  findAlternatives,
+  ModelInputSpec,
+  parseInputSpec,
+  placeMedia,
+  SuppliedMedia,
+} from 'src/generation/request/request-builder'
+import { DiscordIdentity } from 'src/media-operations/request-handling/types/request-context.type'
+
+export interface GenerationDraft {
+  user: DiscordIdentity
+  guildId: string
+  channelId: string
+  requestMessageId?: string
+  taskType: TaskType
+  /** A catalog name, already resolved. */
+  model: string
+  /** Non-media fields: prompt, aspect_ratio, … */
+  values: Record<string, unknown>
+  /** Each with `use` set. */
+  inputs: GenerationInput[]
+  promptSummary: string
+}
+
+export type RequestResult =
+  | { kind: 'submitted'; job: GenerationJob }
+  | {
+      kind: 'needs_confirmation'
+      job: GenerationJob
+      costUsd: number
+      note?: string
+    }
+  | { kind: 'preparing'; job: GenerationJob }
+  | { kind: 'refused'; reason: string; message: string }
+  | { kind: 'invalid'; issues: { field: string; message: string }[] }
+  | { kind: 'incapable'; reasons: string[]; alternatives: CatalogModel[] }
+  | { kind: 'error'; message: string }
+
+/** What the locked part of a request decided: an answer, or a counted job to send. */
+type Locked = { result: RequestResult } | { send: GenerationJob }
+
+/** Statuses a user may still cancel; a submitted job is no longer polled once cancelled. */
+const CANCELLABLE: GenerationJob['status'][] = [
+  'awaiting_confirmation',
+  'preparing',
+  'waiting',
+  'submitted',
+]
+
+const DEFAULT_RECENT_LIMIT = 5
+
+const NOT_FOUND_MESSAGE =
+  "i can't find a generation waiting for your yes. it may have expired or already started."
+
+/** The message a user sees when MuAPI's price estimate fails. */
+const ESTIMATE_FAILED_MESSAGE =
+  "i couldn't work out what that would cost, so i didn't start it. try again in a bit."
+
+function refused(reason: string, message: string): RequestResult {
+  return { kind: 'refused', reason, message }
+}
+
+/** The largest value the model's own `duration` field allows, when it has one. */
+function maxDurationOf(spec: ModelInputSpec): number | undefined {
+  const field = spec.fields.find(f => f.name === 'duration')
+  if (!field) return undefined
+  if (field.max !== undefined) return field.max
+  const options = (field.enum ?? [])
+    .map(Number)
+    .filter(value => Number.isFinite(value) && value > 0)
+  return options.length > 0 ? Math.max(...options) : undefined
+}
+
+/**
+ * Turns a planned request into a job row and, when the guard allows it, a
+ * MuAPI submit. Makes no LLM call and sends nothing to Discord: the skill calls
+ * it during a chat turn and a background worker calls it for jobs that waited.
+ */
+@Injectable()
+export class GenerationService {
+  private readonly logger = new Logger(GenerationService.name)
+  private readonly locks = new Map<string, Mutex>()
+  private readonly now: () => number
+
+  constructor(
+    private readonly client: MuapiClient,
+    private readonly catalog: MuapiCatalogService,
+    private readonly guard: GenerationGuardService,
+    private readonly jobs: GenerationJobsRepository,
+    @Optional() options?: { now?: () => number },
+  ) {
+    this.now = options?.now ?? Date.now
+  }
+
+  /** The guard's precheck, for callers that want to refuse before doing any work. Null means go on. */
+  async precheck(
+    userId: string,
+  ): Promise<{ reason: string; message: string } | null> {
+    const refusal = await this.guard.precheck(userId)
+    return refusal ? { reason: refusal.reason, message: refusal.message } : null
+  }
+
+  async request(draft: GenerationDraft): Promise<RequestResult> {
+    const userId = draft.user.userId
+
+    // 1. the guard's precheck: a refusal writes no row
+    const refusal = await this.guard.precheck(userId)
+    if (refusal) return refused(refusal.reason, refusal.message)
+
+    // 2. the model's schema
+    let spec: ModelInputSpec
+    try {
+      spec = parseInputSpec(await this.catalog.detail(draft.model))
+    } catch (err) {
+      this.logger.warn(
+        { err, model: draft.model },
+        'could not load the model schema',
+      )
+      return {
+        kind: 'error',
+        message: `i couldn't load the details for ${draft.model}. try again in a bit.`,
+      }
+    }
+
+    // 3. SEAM: a link to a video page has to be downloaded first. A later task
+    // replaces this refusal with the `preparing` path.
+    if (draft.inputs.some(input => input.kind === 'page')) {
+      return refused('unsupported', "links to video pages aren't supported yet")
+    }
+
+    // 4. put each input with a URL where the model takes it
+    const supplied: SuppliedMedia[] = []
+    for (const input of draft.inputs) {
+      if (input.url && input.kind !== 'page') {
+        supplied.push({
+          kind: input.kind,
+          use: input.use ?? 'source',
+          url: input.url,
+        })
+      }
+    }
+    const placement = placeMedia(spec, supplied)
+    if (!placement.ok) {
+      return {
+        kind: 'incapable',
+        reasons: placement.reasons,
+        alternatives: await this.alternatives(draft, supplied),
+      }
+    }
+
+    // 5. the request body
+    const built = buildBody(spec, draft.values, placement.media)
+    if (!built.ok) return { kind: 'invalid', issues: built.issues }
+    const body = built.body
+
+    // 6 and 7, under the user's lock so two requests cannot both pass the cap.
+    // The lock is let go before the submit: a slow MuAPI call blocks nobody.
+    const locked = await this.withUserLock<Locked>(userId, async () => {
+      let price: Price
+      try {
+        price = await this.guard.price(draft.model, body, {
+          sourceVideoSec: this.sourceVideoSec(draft.inputs),
+          maxDuration: maxDurationOf(spec),
+        })
+      } catch (err) {
+        this.logger.warn({ err, model: draft.model }, 'price estimate failed')
+        return { result: refused('estimate_failed', ESTIMATE_FAILED_MESSAGE) }
+      }
+
+      const decision = await this.guard.decide({
+        userId,
+        costUsd: price.costUsd,
+        lengthUnknown: price.lengthUnknown,
+        note: price.note,
+        confirmed: false,
+      })
+      if (decision.action === 'refuse') {
+        return { result: refused(decision.reason, decision.message) }
+      }
+
+      const row = {
+        id: newJobId(),
+        userId,
+        userName: draft.user.displayName ?? draft.user.username,
+        guildId: draft.guildId,
+        channelId: draft.channelId,
+        requestMessageId: draft.requestMessageId ?? null,
+        taskType: draft.taskType,
+        model: draft.model,
+        endpoint: spec.endpoint,
+        body,
+        inputs: draft.inputs,
+        promptSummary: draft.promptSummary,
+        estimatedCostUsd: decision.costUsd,
+        costNote: price.note ?? null,
+      }
+
+      if (decision.action === 'confirm') {
+        const job = await this.jobs.insert({
+          ...row,
+          status: 'awaiting_confirmation',
+        })
+        return {
+          result: {
+            kind: 'needs_confirmation',
+            job,
+            costUsd: decision.costUsd,
+            ...(decision.note ? { note: decision.note } : {}),
+          },
+        }
+      }
+
+      // 'run': the row is inserted already counted against the cap (status
+      // 'submitted', no poll time yet) so the next request under this lock sees it.
+      return {
+        send: await this.jobs.insert({ ...row, status: 'submitted' }),
+      }
+    })
+    return 'result' in locked ? locked.result : this.submit(locked.send)
+  }
+
+  /** The user said yes to an awaiting_confirmation job. */
+  async confirm(jobId: string, userId: string): Promise<RequestResult> {
+    const refusal = await this.guard.precheck(userId)
+    if (refusal) return refused(refusal.reason, refusal.message)
+
+    const locked = await this.withUserLock<Locked>(userId, async () => {
+      const found = await this.jobs.findById(jobId)
+      if (
+        !found ||
+        found.userId !== userId ||
+        found.status !== 'awaiting_confirmation'
+      ) {
+        return { result: refused('not_found', NOT_FOUND_MESSAGE) }
+      }
+
+      // allowlist, cap and concurrency may have changed since the question
+      const decision = await this.guard.decide({
+        userId,
+        costUsd: found.estimatedCostUsd ?? 0,
+        lengthUnknown: false,
+        confirmed: true,
+      })
+      if (decision.action === 'refuse') {
+        return { result: refused(decision.reason, decision.message) }
+      }
+
+      // compare-and-set: of two yeses only one gets the job
+      const claimed = await this.jobs.transition(
+        found.id,
+        'awaiting_confirmation',
+        { status: 'submitted' },
+      )
+      return claimed
+        ? { send: claimed }
+        : { result: refused('not_found', NOT_FOUND_MESSAGE) }
+    })
+    return 'result' in locked ? locked.result : this.submit(locked.send)
+  }
+
+  /** awaiting_confirmation, preparing or waiting become cancelled; a submitted job is marked cancelled and no longer polled. */
+  async cancel(jobId: string, userId: string): Promise<GenerationJob | null> {
+    const found = await this.jobs.findById(jobId)
+    if (!found || found.userId !== userId) return null
+    if (!CANCELLABLE.includes(found.status)) return null
+    return this.jobs.transition(found.id, CANCELLABLE, { status: 'cancelled' })
+  }
+
+  pendingConfirmation(
+    userId: string,
+    channelId: string,
+  ): Promise<GenerationJob | null> {
+    return this.jobs.latestAwaitingConfirmation(userId, channelId)
+  }
+
+  recent(
+    userId: string,
+    channelId: string,
+    limit = DEFAULT_RECENT_LIMIT,
+  ): Promise<GenerationJob[]> {
+    return this.jobs.recentForUser(userId, channelId, limit)
+  }
+
+  /**
+   * Sends the job to MuAPI. Called once per job, with the row already counted
+   * as submitted. A failure marks it failed and is never retried: a retry
+   * could pay twice.
+   */
+  private async submit(job: GenerationJob): Promise<RequestResult> {
+    let requestId: string
+    try {
+      const sent = await this.client.submit(
+        job.endpoint,
+        (job.body ?? {}) as Record<string, unknown>,
+      )
+      requestId = sent.requestId
+    } catch (err) {
+      const text = err instanceof Error ? err.message : String(err)
+      this.logger.error(
+        { err, jobId: job.id, model: job.model },
+        'submit to MuAPI failed',
+      )
+      await this.jobs.update(job.id, { status: 'failed', error: text })
+      return {
+        kind: 'error',
+        message:
+          err instanceof MuapiError && err.message
+            ? `i couldn't start that generation: ${err.message}`
+            : "i couldn't start that generation. nothing was charged, try again in a bit.",
+      }
+    }
+
+    const at = new Date(this.now())
+    const updated = await this.jobs.update(job.id, {
+      status: 'submitted',
+      muapiRequestId: requestId,
+      submittedAt: at,
+      nextPollAt: at,
+    })
+    return { kind: 'submitted', job: updated ?? job }
+  }
+
+  /** Seconds of the source video, 'unknown' when it has none, undefined without one. */
+  private sourceVideoSec(
+    inputs: GenerationInput[],
+  ): number | 'unknown' | undefined {
+    const video = inputs.find(
+      input => input.kind === 'video' && (input.use ?? 'source') === 'source',
+    )
+    if (!video) return undefined
+    return video.durationSec !== undefined && video.durationSec > 0
+      ? video.durationSec
+      : 'unknown'
+  }
+
+  private async alternatives(
+    draft: GenerationDraft,
+    supplied: SuppliedMedia[],
+  ): Promise<CatalogModel[]> {
+    try {
+      const near = await this.catalog.get(draft.model)
+      if (!near) return []
+      const need: Record<MediaKind, number> = { image: 0, video: 0 }
+      for (const media of supplied) need[media.kind] += 1
+      return findAlternatives(
+        await this.catalog.list({ taskType: draft.taskType }),
+        near,
+        need,
+      )
+    } catch (err) {
+      this.logger.warn({ err, model: draft.model }, 'alternatives unavailable')
+      return []
+    }
+  }
+
+  private async withUserLock<T>(
+    userId: string,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    let mutex = this.locks.get(userId)
+    if (!mutex) {
+      mutex = new Mutex()
+      this.locks.set(userId, mutex)
+    }
+    try {
+      return await mutex.runExclusive(work)
+    } finally {
+      if (!mutex.isLocked()) this.locks.delete(userId)
+    }
+  }
+}
