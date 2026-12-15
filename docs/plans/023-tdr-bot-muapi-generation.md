@@ -877,3 +877,11 @@ F14 reproduced, then fixed. spentSince and spentSinceByUser now count CHARGED_ST
 Tests: the old 'stops a job already in flight…' test is replaced by three service tests (spend unchanged after cancel, confirm-then-cancel cannot dodge the cap, never-sent cancel is not counted), and the two repository SQL-shape tests assert the new condition. The fake FakeJobs.spent() in the service test mirrors the rule.
 All four plan checks pass (lint and type-check, jest 82 suites / 1372 tests, secrets verify, mockups lint).
 One thing the fix does not cover: submit() sets status 'submitted' unconditionally after the MuAPI call returns, so a cancel that lands while a submit is in flight is overwritten back to 'submitted'. That is pre-existing, not part of F14, and is not wrong for spend.
+
+### 2026-12-15 · R4 · done
+Chose the grace-period fix over an isNull branch in listDuePolls, because an isNull branch would fail rows that are legitimately mid-submit.
+run() inserts the 'submitted' row, and confirm() moves the row to 'submitted', both with nextPollAt = now + SUBMIT_GRACE_MS (60 s, above the 15 s MuAPI client timeout).
+A stranded row is then polled, hits the existing no-request-id branch and is failed. That branch now also calls delivery.notify (it used to fail silently), guarded by the compare-and-set and by try/catch.
+The test fake's insert now honors row.nextPollAt.
+Existing stranded rows with a null nextPollAt are not covered. The feature is not deployed yet, so there should be none.
+All four plan checks ran. Lint, type-check and the scoped jest run (501 tests in src/generation, plus the plan's other paths) pass. secrets verify printed ok lines in the part I read, and mockups:lint passed prettier.
