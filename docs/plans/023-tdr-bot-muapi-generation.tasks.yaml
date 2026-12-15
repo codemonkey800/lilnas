@@ -1348,7 +1348,8 @@ phases:
           - T11
         files:
           - apps/tdr-bot/src/generation/service/
-        status: todo
+        status: done
+        commit: dafde460be94a3f4cc671b73c99fa01dd988ed47
         body: |-
           Write `apps/tdr-bot/src/generation/service/generation.service.ts`: the one place that
           turns a planned request into a job row and, when allowed, a MuAPI submit. The skill

@@ -682,3 +682,20 @@ Checked:
 - R2 README blocks still pass no secret on a command line — apps/tdr-bot/README.md: AK and SK go through -e NAME from the exported environment. The root credentials are read inside the container.
 - v1 all-ones detection loses precision through Number() — apps/tdr-bot/src/generation/media/media-duration.ts: The check runs on the BigInt (duration64 === 0xffffffffffffffffn) before the conversion, so it is exact.
 - R1 regression tests compute the expectation with the code under test — apps/tdr-bot/src/generation/media/__tests__/media-duration.test.ts: No. The tests build the bytes by hand and assert toBeNull. They would fail if the zero or all-ones guard were removed.
+
+### 2026-12-15 · T17 · done
+Wiring: the service is not in `app.module.ts`, which is outside this task. The module task must provide `GenerationService`. Its constructor is `(MuapiClient, MuapiCatalogService, GenerationGuardService, GenerationJobsRepository, @Optional() { now? })`. The last argument is for tests only, as in the guard.
+
+Decisions:
+- **Charged row before the submit.** A `run` is inserted already as `submitted`, with `nextPollAt` and `muapiRequestId` empty, and only then sent to MuAPI. The 24-hour cap counts only charged statuses, so an `awaiting_confirmation` row would not stop a second request under the same user lock. `listDuePolls` ignores a null `nextPollAt`, so the poller won't pick the row up early.
+- **After the send.** Success sets `muapiRequestId`, `submittedAt` and `nextPollAt` to now. A failure sets the row to `failed` with the error text, and the submit is never retried.
+- **Stranded rows.** If the process dies between the insert and the submit result, a `submitted` row with no request id and no poll time is left behind. A later sweeper task may want to handle those.
+- **Lock scope.** The per-user `async-mutex` lock covers price, decide and the insert (for confirm, decide and the compare-and-set claim). It is released before the MuAPI submit, so a slow call blocks nobody.
+- **Confirm.** It runs `guard.precheck` first (allowlist, concurrency) and then `guard.decide` with `confirmed: true`. It claims the row with `transition('awaiting_confirmation' → 'submitted')`. A wrong user, an unknown id, a job no longer awaiting and a lost claim all return `refused` with reason `not_found`. A cap or precheck refusal returns `refused` with the guard's reason and leaves the job awaiting.
+- **Cancel.** Allowed from `awaiting_confirmation`, `preparing`, `waiting` and `submitted`, and only for the job's own user. It uses a compare-and-set. It returns null for other users, unknown ids and other statuses (including `delivering`).
+- **Input `use`.** An input with no `use` is treated as `'source'` for placement and as the source video for pricing.
+- **Duration.** `maxDuration` is the model's `duration` field `max`, or the largest numeric enum value when there is no `max`. `buildBody` already drops any `duration` the model has no field for, and a test checks that.
+- **Catalog errors.** A throw from `catalog.detail` returns `{ kind: 'error' }`, and `alternatives` falls back to `[]` if the catalog throws.
+- **Page links.** The `kind: 'page'` check in step 3 is the seam where the later `preparing` path goes. `RequestResult` already has the `preparing` kind.
+- **Row names.** `userName` is `displayName ?? username`. `costNote` is `price.note ?? null`.
+- **Test setup.** `nanoid` is mocked to a constant in the test setup, so the fake jobs table makes its ids unique.
