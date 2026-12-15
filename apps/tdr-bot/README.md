@@ -180,10 +180,11 @@ recreated too, create it under user `jeremy` with
 replaces the account's policy, so the file must hold the whole policy below.
 
 ```bash
-AK=$(grep '^MINIO_ACCESS_KEY=' apps/tdr-bot/.env.prod.decrypted | cut -d= -f2-)
+export AK=$(grep '^MINIO_ACCESS_KEY=' apps/tdr-bot/.env.prod.decrypted | cut -d= -f2-)
 
 docker exec -i -e AK lilnas-storage-1 sh -s <<'SH'
 set -e
+[ -n "$AK" ] || { echo 'AK empty'; exit 1; }
 export MC_HOST_r="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@localhost:9000"
 
 # 1. the bucket
@@ -277,10 +278,11 @@ to `videos` must be refused. Without credentials an object URL answers 200 and
 the bucket URL answers 403:
 
 ```bash
-AK=$(grep '^MINIO_ACCESS_KEY=' apps/tdr-bot/.env.prod.decrypted | cut -d= -f2-)
-SK=$(grep '^MINIO_SECRET_KEY=' apps/tdr-bot/.env.prod.decrypted | cut -d= -f2-)
+export AK=$(grep '^MINIO_ACCESS_KEY=' apps/tdr-bot/.env.prod.decrypted | cut -d= -f2-)
+export SK=$(grep '^MINIO_SECRET_KEY=' apps/tdr-bot/.env.prod.decrypted | cut -d= -f2-)
 
 docker exec -i -e AK -e SK lilnas-storage-1 sh -s <<'SH'
+[ -n "$AK" ] && [ -n "$SK" ] || { echo 'AK or SK empty'; exit 1; }
 export MC_HOST_b="http://$AK:$SK@localhost:9000"
 echo probe > /tmp/probe.txt
 mc cp /tmp/probe.txt b/generations/probe/check.txt   # works
