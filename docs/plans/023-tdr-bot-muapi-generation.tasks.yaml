@@ -2809,7 +2809,8 @@ phases:
         after: []
         files:
           - apps/tdr-bot/src/generation/media/media-duration.ts
-        status: todo
+        status: done
+        commit: d37c56b602f3f84fce7002f1c33b890c0fd9a79d
         body: |-
           Finding: F1 (P1)
 

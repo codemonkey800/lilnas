@@ -656,3 +656,6 @@ Checked:
 - The changed contract of model.endpoint, now built from endpoint_url — apps/tdr-bot/src/generation/request/request-builder.ts:149; fixtures/models.json: The only consumer takes detail.endpoint from the parsed model. All 37 fixture models resolve and pass the endpoint check.
 - Generated mockup HTML edited by hand — docs/features/tdr-bot/designs/generation.html: A rebuild at HEAD gives a byte-identical generation.html.
 - env() with '' as the default for GENERATION_ALLOWED_USER_IDS — packages/utils/src/env.ts: It returns '' (it throws only on null or undefined), so an unset variable means no owners.
+
+### 2026-12-15 · R1 · done
+readMvhdSeconds now returns null for duration 0 or all ones (0xFFFFFFFF v0, 2^64-1 v1). Four regression tests added and verified failing before the fix. Optional mvex/mehd fragment_duration fallback not implemented; callers that get null from readMp4DurationSec already handle "unknown length".
