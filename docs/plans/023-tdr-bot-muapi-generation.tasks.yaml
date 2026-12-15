@@ -1702,7 +1702,8 @@ phases:
           - T20
         files:
           - apps/tdr-bot/src/llm/skills/generation/
-        status: todo
+        status: done
+        commit: 34527339f9c7d36074b2a86057340494d8e9d867
         body: |-
           Finish the text path of the `generation` skill in
           `apps/tdr-bot/src/llm/skills/generation/` (the plan step, `PlanSchema`, `match()` and

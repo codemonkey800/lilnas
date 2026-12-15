@@ -752,3 +752,29 @@ Decisions:
 - **Spacing.** The 250 ms gap is enforced between every `getResult` call, delivery retries included, and it carries across ticks.
 - **Confirmations.** They expire at most once a minute, before polling.
 - **Startup.** `onModuleInit` only logs `{ submitted, delivering }` counts, or a warning when MuAPI is not configured.
+
+### 2026-12-15 · T21 · done
+Wiring: GenerationSkill is still not in skills.module.ts. Its constructor is now (MuapiCatalogService, GenerationService, GenerationSettingsService), so the module task must provide all three.
+
+Metrics file: I added 'generation.fill' to OPERATIONS in llm-metrics.service.ts. It is outside the task's file list, but the metrics test fails without it, as with 'generation.plan' in T20.
+
+Decisions:
+- Order in run(): a valid follow-up is checked before the plan call. An unknown or malformed follow-up is ignored and the turn plans normally.
+- Generate: the precheck comes first and its message is the whole reply. After that, a private method refuseEditing() refuses media on the message or reply (input.media), any link in the text, and any task type other than text-to-image or text-to-video. The later editing task replaces that one method. A missing taskType means text-to-image.
+- Model choice:
+  - A model named by the user goes to catalog.resolve. Ambiguous asks "which one?" with a numbered list of name and price and a pick_model follow-up. None offers up to 3 suggestions and stops.
+  - With no model named, it uses defaultModels[taskType].
+  - If that name is not in the catalog, it uses the cheapest model of the task type, and the reply starts with a line naming the stand-in.
+- Fill step: `operation: 'generation.fill'`, `role: 'generation'`, 30 s timeout.
+  - Messages: a system prompt (model name and description, `describeFields` output, the options as lines, retry issues) and the plan's prompt as the human message.
+  - Only non-media fields the model has are kept. Null values and unknown names are dropped. URLs (http(s) and www.) are stripped out of string values. `inputs` is always [].
+- Invalid: one retry with the issues appended, then "i couldn't work out valid settings for <model> from that…".
+- Replies are code-built and capped at 1900 characters. Preparing and invalid results get short fallback texts.
+- Incapable alternatives become a numbered list with a pick_model follow-up carrying the same pending request.
+- Follow-ups:
+  - confirm: a yes calls service.confirm. A no calls service.cancel and says "ok, cancelled. nothing was charged." Anything else reroutes. Yes and no use CONFIRM_YES-style regexes in parse.ts.
+  - pick_model: by number, ordinal, or name (exact, or contained in the reply with the longest winning). Anything else reroutes.
+- Late confirm/cancel with no follow-up: pendingConfirmation(userId, channelId) is the job acted on; with none the reply is "there's nothing waiting for a yes right now."
+- Status: service.recent(userId, channelId), one line per job as "model: state — about $cost — link". The link shows only for completed jobs and comes from outputs[].publicUrl.
+- A pick_model for a model since removed from the catalog replies "i couldn't find a model called …".
+- The draft's user is { ...input.discord, userId: input.userId }.
