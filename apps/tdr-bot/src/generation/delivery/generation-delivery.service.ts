@@ -1,0 +1,583 @@
+import { AIMessage } from '@langchain/core/messages'
+import { env } from '@lilnas/utils/env'
+import { Inject, Injectable, Logger } from '@nestjs/common'
+import { Client, DiscordAPIError } from 'discord.js'
+import { createWriteStream } from 'fs'
+import { access, mkdir, rm } from 'fs/promises'
+import type { Client as MinioClient } from 'minio'
+import { nanoid } from 'nanoid'
+import { MINIO_CONNECTION } from 'nestjs-minio'
+import { basename, join } from 'path'
+import { Readable, Transform } from 'stream'
+import { pipeline } from 'stream/promises'
+
+import { EnvKeys } from 'src/env'
+import {
+  JobOutput,
+  MediaKind,
+  OUTPUT_KIND,
+} from 'src/generation/generation.types'
+import {
+  GenerationJob,
+  GenerationJobsRepository,
+} from 'src/generation/jobs/generation-jobs.repository'
+import { formatUsd } from 'src/generation/money'
+import { MuapiResult } from 'src/generation/muapi/muapi.schemas'
+import { LLMOrchestrationService } from 'src/messages/llm/llm-orchestration.service'
+
+/** The largest output we copy; a bigger one fails the job. */
+export const MAX_OUTPUT_BYTES = 500 * 1024 * 1024
+/** Failed tries at delivering one job before it is marked failed. */
+export const MAX_DELIVERY_ATTEMPTS = 5
+
+const DEFAULT_BUCKET = 'generations'
+const TEMP_ROOT = '/tmp/tdr-generations'
+const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000
+const MAX_REDIRECTS = 5
+const MAX_ERROR_LENGTH = 1000
+const DISCORD_MAX_MESSAGE_LENGTH = 2000
+const DISCORD_FILE_TOO_LARGE = 40005
+/** Unknown channel, missing access: the channel is not coming back. */
+const GONE_CHANNEL_CODES = new Set([10003, 50001])
+
+const EXTENSION_CONTENT_TYPES: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+}
+
+const CONTENT_TYPE_EXTENSIONS: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+}
+
+const FALLBACK_EXTENSION: Record<MediaKind, string> = {
+  image: 'png',
+  video: 'mp4',
+}
+
+/** Words in MuAPI's error that mean it could not read one of our inputs. */
+const INPUT_FETCH_ERROR = /download|fetch|url|unreachable|\b40[34]\b/i
+
+/** A failure that retrying cannot fix; the job fails at once. */
+class PermanentDeliveryError extends Error {}
+
+/** The job's channel is missing or cannot be written to; retrying will not help. */
+class GoneChannel extends Error {}
+
+class OutputTooLargeError extends PermanentDeliveryError {
+  constructor() {
+    super(
+      `the result is bigger than ${Math.round(MAX_OUTPUT_BYTES / 1024 / 1024)} MB`,
+    )
+  }
+}
+
+/** The pieces of a discord.js channel this service uses. */
+interface SendableChannel {
+  send(options: {
+    content: string
+    files?: { attachment: string; name: string }[]
+    reply?: { messageReference: string; failIfNotExists: boolean }
+    allowedMentions: { users: string[] }
+  }): Promise<{ id: string }>
+}
+
+interface SendOptions {
+  content: string
+  files?: { attachment: string; name: string }[]
+  replyTo?: string | null
+  userId: string
+}
+
+function cut(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 3)}...` : text
+}
+
+function reasonOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+function extensionOf(url: URL): string | null {
+  const match = /\.([a-z0-9]{2,5})$/i.exec(url.pathname)
+  const ext = match?.[1].toLowerCase()
+  return ext && ext in EXTENSION_CONTENT_TYPES ? ext : null
+}
+
+/** Copies a finished MuAPI job's files to our bucket and tells the channel. */
+@Injectable()
+export class GenerationDeliveryService {
+  private readonly logger = new Logger(GenerationDeliveryService.name)
+
+  constructor(
+    private readonly jobs: GenerationJobsRepository,
+    private readonly client: Client,
+    private readonly orchestration: LLMOrchestrationService,
+    @Inject(MINIO_CONNECTION) private readonly minio: MinioClient,
+  ) {}
+
+  /**
+   * Delivers a job in status 'delivering' whose MuAPI result is terminal.
+   * Every step records its progress on the row, so calling it again after a
+   * crash or a thrown error carries on without copying or posting twice.
+   *
+   * @throws On a delivery failure that is worth retrying, until
+   *   {@link MAX_DELIVERY_ATTEMPTS} is reached and the job is failed instead.
+   */
+  async deliver(job: GenerationJob, result: MuapiResult): Promise<void> {
+    if (result.status !== 'completed') {
+      if (result.status !== 'failed' && result.status !== 'cancelled') {
+        throw new Error(
+          `Job ${job.id} has a non-terminal MuAPI status '${result.status}'`,
+        )
+      }
+      await this.guarded(job, () => this.deliverFailure(job, result))
+      return
+    }
+
+    const dir = join(TEMP_ROOT, job.id)
+    try {
+      await this.guarded(job, () => this.deliverCompleted(job, result, dir))
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(err =>
+        this.logger.warn({ err, jobId: job.id, dir }, 'Temp cleanup failed'),
+      )
+    }
+  }
+
+  /**
+   * Sends `text` to the job's channel, replying to the request message when
+   * there is one, and writes it to the channel's thread. `followUp` makes the
+   * job's user's next message route to that skill.
+   */
+  async notify(
+    job: GenerationJob,
+    text: string,
+    followUp?: { skill: string; data: unknown },
+  ): Promise<void> {
+    await this.send(job, {
+      content: text,
+      replyTo: job.requestMessageId,
+      userId: job.userId,
+    })
+    await this.appendToThread(
+      job,
+      new AIMessage({
+        content: text,
+        additional_kwargs: { generation: { jobId: job.id } },
+      }),
+      followUp && { userId: job.userId, ...followUp },
+    )
+  }
+
+  /**
+   * Runs one delivery pass and applies the retry rules to what it throws:
+   * permanent failures fail the job, other errors count an attempt and are
+   * rethrown until the limit.
+   */
+  private async guarded(
+    job: GenerationJob,
+    run: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await run()
+    } catch (err) {
+      const reason = reasonOf(err)
+      const permanent =
+        err instanceof PermanentDeliveryError || err instanceof GoneChannel
+      this.logger.error({ err, jobId: job.id, permanent }, 'Delivery failed')
+
+      if (permanent) {
+        await this.failJob(job, reason, err instanceof GoneChannel)
+        return
+      }
+
+      const attempts = (await this.currentAttempts(job)) + 1
+      if (attempts >= MAX_DELIVERY_ATTEMPTS) {
+        await this.failJob(
+          job,
+          `delivery failed after ${attempts} attempts: ${reason}`,
+          false,
+        )
+        return
+      }
+      await this.jobs.update(job.id, { deliveryAttempts: attempts })
+      throw err
+    }
+  }
+
+  private async currentAttempts(job: GenerationJob): Promise<number> {
+    const fresh = await this.jobs.findById(job.id)
+    return fresh?.deliveryAttempts ?? job.deliveryAttempts
+  }
+
+  /** Marks the job failed and, unless the channel is gone, tells the user once. */
+  private async failJob(
+    job: GenerationJob,
+    reason: string,
+    channelGone: boolean,
+  ): Promise<void> {
+    const failed = await this.jobs.transition(job.id, 'delivering', {
+      status: 'failed',
+      error: reason,
+    })
+    if (!failed) {
+      this.logger.warn({ jobId: job.id }, 'Job left delivering before failing')
+      return
+    }
+    if (channelGone) return
+
+    const text = `<@${job.userId}> that one finished but i couldn't deliver it: ${cut(reason, MAX_ERROR_LENGTH)}`
+    try {
+      await this.notify(job, text)
+    } catch (err) {
+      this.logger.warn({ err, jobId: job.id }, 'Could not tell the user')
+    }
+  }
+
+  private async deliverFailure(
+    job: GenerationJob,
+    result: MuapiResult,
+  ): Promise<void> {
+    const error = cut(
+      result.error?.trim() || 'MuAPI did not say why',
+      MAX_ERROR_LENGTH,
+    )
+    const hint = INPUT_FETCH_ERROR.test(error)
+      ? ' try attaching the file instead of linking it.'
+      : ''
+    const text = `<@${job.userId}> that one failed: ${error}\nyou weren't charged.${hint}`
+
+    await this.send(job, {
+      content: text,
+      replyTo: job.requestMessageId,
+      userId: job.userId,
+    })
+    await this.appendToThread(
+      job,
+      new AIMessage({
+        content: text,
+        additional_kwargs: { generation: { jobId: job.id } },
+      }),
+    )
+    await this.finish(job, { status: 'failed', error })
+  }
+
+  private async deliverCompleted(
+    job: GenerationJob,
+    result: MuapiResult,
+    dir: string,
+  ): Promise<void> {
+    if (result.outputs.length === 0) {
+      throw new PermanentDeliveryError('MuAPI finished but returned no files')
+    }
+
+    const outputs = await this.copyOutputs(job, result.outputs, dir)
+
+    let messageId = job.deliveryMessageId
+    if (!messageId) {
+      messageId = await this.sendResult(job, outputs, dir)
+      await this.jobs.update(job.id, { deliveryMessageId: messageId })
+    }
+
+    await this.appendToThread(job, this.resultMessage(job, outputs))
+    await this.finish(job, { status: 'completed', completedAt: new Date() })
+  }
+
+  private async finish(
+    job: GenerationJob,
+    patch: Parameters<GenerationJobsRepository['transition']>[2],
+  ): Promise<void> {
+    const done = await this.jobs.transition(job.id, 'delivering', patch)
+    if (!done) {
+      this.logger.warn(
+        { jobId: job.id, status: patch.status },
+        'Job left delivering before it was finished',
+      )
+    }
+  }
+
+  /** Copies each output not on the row yet, saving the row after every copy. */
+  private async copyOutputs(
+    job: GenerationJob,
+    urls: string[],
+    dir: string,
+  ): Promise<JobOutput[]> {
+    const kind = OUTPUT_KIND[job.taskType]
+    const bucket = env(EnvKeys.GENERATION_BUCKET, DEFAULT_BUCKET)
+    const publicBase = env(EnvKeys.MINIO_PUBLIC_URL).replace(/\/+$/, '')
+    let saved = [...job.outputs]
+    const result: JobOutput[] = []
+
+    for (const [index, sourceUrl] of urls.entries()) {
+      const existing = saved.find(output => output.sourceUrl === sourceUrl)
+      if (existing) {
+        result.push(existing)
+        continue
+      }
+
+      await mkdir(dir, { recursive: true })
+      const file = await this.download(sourceUrl, dir, `${job.id}-${index}`)
+      const key = `${nanoid(21)}/${basename(file.path)}`
+      await this.minio.fPutObject(bucket, key, file.path, {
+        'Content-Type': file.contentType,
+      })
+
+      const output: JobOutput = {
+        sourceUrl,
+        bucket,
+        key,
+        publicUrl: `${publicBase}/${bucket}/${key}`,
+        contentType: file.contentType,
+        sizeBytes: file.sizeBytes,
+        kind,
+      }
+      saved = [...saved, output]
+      result.push(output)
+      await this.jobs.update(job.id, { outputs: saved })
+      this.logger.log({ jobId: job.id, key, sourceUrl }, 'Output copied')
+    }
+    return result
+  }
+
+  /**
+   * Streams one MuAPI output to `dir`. Only https is followed, including each
+   * redirect hop; a file over {@link MAX_OUTPUT_BYTES} fails the job.
+   */
+  private async download(
+    sourceUrl: string,
+    dir: string,
+    stem: string,
+  ): Promise<{ path: string; contentType: string; sizeBytes: number }> {
+    const signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)
+    let url = this.requireHttps(sourceUrl)
+    let response = await fetch(url, { signal, redirect: 'manual' })
+
+    for (
+      let hops = 0;
+      response.status >= 300 && response.status < 400;
+      hops++
+    ) {
+      const location = response.headers.get('location')
+      if (!location || hops >= MAX_REDIRECTS) {
+        throw new PermanentDeliveryError('the result link redirected too far')
+      }
+      await response.body?.cancel()
+      url = this.requireHttps(new URL(location, url).toString())
+      response = await fetch(url, { signal, redirect: 'manual' })
+    }
+
+    if (!response.ok || !response.body) {
+      await response.body?.cancel()
+      throw new Error(`downloading the result failed with ${response.status}`)
+    }
+
+    const declared = Number(response.headers.get('content-length'))
+    if (declared > MAX_OUTPUT_BYTES) {
+      await response.body.cancel()
+      throw new OutputTooLargeError()
+    }
+
+    const headerType = response.headers
+      .get('content-type')
+      ?.split(';')[0]
+      .trim()
+      .toLowerCase()
+    const urlExt = extensionOf(url)
+    const contentType =
+      headerType && headerType !== 'application/octet-stream'
+        ? headerType
+        : urlExt
+          ? EXTENSION_CONTENT_TYPES[urlExt]
+          : (headerType ?? 'application/octet-stream')
+    const ext =
+      urlExt ??
+      CONTENT_TYPE_EXTENSIONS[contentType] ??
+      FALLBACK_EXTENSION[contentType.startsWith('video/') ? 'video' : 'image']
+    const path = join(dir, `${stem}.${ext}`)
+
+    let sizeBytes = 0
+    const counter = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        sizeBytes += chunk.length
+        if (sizeBytes > MAX_OUTPUT_BYTES) callback(new OutputTooLargeError())
+        else callback(null, chunk)
+      },
+    })
+    await pipeline(
+      Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),
+      counter,
+      createWriteStream(path),
+      { signal },
+    )
+    return { path, contentType, sizeBytes }
+  }
+
+  private requireHttps(raw: string): URL {
+    let url: URL
+    try {
+      url = new URL(raw)
+    } catch {
+      throw new PermanentDeliveryError('the result link is not a valid URL')
+    }
+    if (url.protocol !== 'https:') {
+      throw new PermanentDeliveryError('the result link is not https')
+    }
+    return url
+  }
+
+  /** The channel message with the files, or with links when Discord says too large. */
+  private async sendResult(
+    job: GenerationJob,
+    outputs: JobOutput[],
+    dir: string,
+  ): Promise<string> {
+    const line = this.resultLine(job, outputs)
+    const files = await this.localFiles(outputs, dir)
+    try {
+      return await this.send(job, {
+        content: line,
+        files,
+        replyTo: job.requestMessageId,
+        userId: job.userId,
+      })
+    } catch (err) {
+      if (
+        err instanceof DiscordAPIError &&
+        err.code === DISCORD_FILE_TOO_LARGE
+      ) {
+        this.logger.log(
+          { jobId: job.id },
+          'Files too large for Discord, sending links',
+        )
+        const links = outputs.map(output => output.publicUrl).join('\n')
+        return this.send(job, {
+          content: `${line}\n${links}`,
+          replyTo: job.requestMessageId,
+          userId: job.userId,
+        })
+      }
+      throw err
+    }
+  }
+
+  /** The files to attach; any not on disk (after a crash) come back from our bucket. */
+  private async localFiles(
+    outputs: JobOutput[],
+    dir: string,
+  ): Promise<{ attachment: string; name: string }[]> {
+    const files: { attachment: string; name: string }[] = []
+    for (const output of outputs) {
+      const name = basename(output.key)
+      const path = join(dir, name)
+      const present = await access(path).then(
+        () => true,
+        () => false,
+      )
+      if (!present) {
+        await mkdir(dir, { recursive: true })
+        await this.minio.fGetObject(output.bucket, output.key, path)
+      }
+      files.push({ attachment: path, name })
+    }
+    return files
+  }
+
+  private resultLine(job: GenerationJob, outputs: JobOutput[]): string {
+    const kind = outputs[0]?.kind ?? OUTPUT_KIND[job.taskType]
+    const noun = outputs.length > 1 ? `${outputs.length} ${kind}s` : kind
+    const lead =
+      outputs.length > 1 ? `here are your ${noun}` : `here's your ${noun}`
+    const details =
+      job.estimatedCostUsd === null
+        ? job.model
+        : `${job.model}, ${formatUsd(job.estimatedCostUsd)}`
+    return `<@${job.userId}> ${lead} (${details})`
+  }
+
+  private resultMessage(job: GenerationJob, outputs: JobOutput[]): AIMessage {
+    const kind = outputs[0]?.kind ?? OUTPUT_KIND[job.taskType]
+    const links = outputs.map(output => output.publicUrl).join(' ')
+    const prompt = job.promptSummary ? ` Prompt: ${job.promptSummary}.` : ''
+    return new AIMessage({
+      content: `Generated ${outputs.length > 1 ? `${outputs.length} ${kind}s` : `${kind === 'image' ? 'an' : 'a'} ${kind}`} with ${job.model} (job ${job.id}).${prompt} Link${outputs.length > 1 ? 's' : ''}: ${links}`,
+      additional_kwargs: { generation: { jobId: job.id } },
+    })
+  }
+
+  /** A thread write that fails is logged; it never fails the delivery. */
+  private async appendToThread(
+    job: GenerationJob,
+    message: AIMessage,
+    followUp?: { userId: string; skill: string; data: unknown },
+  ): Promise<void> {
+    try {
+      await this.orchestration.appendToThread({
+        channelId: job.channelId,
+        messages: [message],
+        followUp,
+      })
+    } catch (err) {
+      this.logger.warn(
+        { err, jobId: job.id, channelId: job.channelId },
+        'Could not write the generation to the thread',
+      )
+    }
+  }
+
+  /**
+   * Sends one message to the job's channel and returns its id.
+   *
+   * @throws {GoneChannel} When the channel no longer exists or cannot be
+   *   sent to.
+   */
+  private async send(
+    job: GenerationJob,
+    options: SendOptions,
+  ): Promise<string> {
+    const channel = await this.resolveChannel(job.channelId)
+    const message = await channel.send({
+      content: cut(options.content, DISCORD_MAX_MESSAGE_LENGTH),
+      ...(options.files?.length ? { files: options.files } : {}),
+      ...(options.replyTo
+        ? {
+            reply: {
+              messageReference: options.replyTo,
+              failIfNotExists: false,
+            },
+          }
+        : {}),
+      allowedMentions: { users: [options.userId] },
+    })
+    return message.id
+  }
+
+  private async resolveChannel(channelId: string): Promise<SendableChannel> {
+    let channel
+    try {
+      channel = await this.client.channels.fetch(channelId)
+    } catch (err) {
+      if (
+        err instanceof DiscordAPIError &&
+        GONE_CHANNEL_CODES.has(Number(err.code))
+      ) {
+        throw new GoneChannel(`channel ${channelId} is gone`)
+      }
+      throw err
+    }
+    if (!channel?.isSendable()) {
+      throw new GoneChannel(`channel ${channelId} is gone or not sendable`)
+    }
+    return channel
+  }
+}
