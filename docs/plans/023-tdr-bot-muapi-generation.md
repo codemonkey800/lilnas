@@ -867,3 +867,7 @@ Checked:
 - Follow-up answered by another user, or a job cancelled by another user — apps/tdr-bot/src/llm/graph/build-graph.ts; generation.service.ts cancel: Follow-up is keyed by userId; cancel returns null unless the userId matches.
 - Echoed user text mentioning @everyone or breaking formatting — apps/tdr-bot/src/llm/skills/generation/format.ts cleanForReply: Every echoed query strips @, backticks, angle brackets and line breaks.
 - Live test cleanup on failure paths — apps/tdr-bot/src/generation/__tests__/generation.live.test.ts afterAll: Objects removed, drizzle closed, POSTGRES_DB restored, scratch DB dropped WITH (FORCE) in finally.
+
+### 2026-12-15 · R5 · done
+Retry fetches in retryDelivering now stamp lastDeliveryAt every attempt (success, failure or non-terminal), so each 'delivering' row is fetched at most every 30 s.
+A 'delivering' row whose fetch fails or is non-terminal and whose age (submittedAt ?? createdAt) exceeds JOB_TIMEOUT_MS is transitioned delivering -> failed (error 'timed out waiting for MuAPI') and the user is notified; timeOut() now takes the from-status. 429 never fails a row.
