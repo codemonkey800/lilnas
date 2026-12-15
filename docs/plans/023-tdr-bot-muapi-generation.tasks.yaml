@@ -1541,7 +1541,8 @@ phases:
           - T18
         files:
           - apps/tdr-bot/src/generation/poller/
-        status: todo
+        status: done
+        commit: 64c79e45039d7fc20a441f267ff796772f48b6bf
         body: |-
           MuAPI jobs finish seconds to minutes after they are submitted, and every push to
           `main` recreates the bot's container. Write

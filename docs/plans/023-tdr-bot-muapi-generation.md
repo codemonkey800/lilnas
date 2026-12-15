@@ -738,3 +738,17 @@ Decisions:
 - Env is read at delivery time: `GENERATION_BUCKET` (default `generations`) and `MINIO_PUBLIC_URL` (required, trailing slash trimmed). A missing `MINIO_PUBLIC_URL` counts as a retryable delivery failure.
 - Temp directory: `/tmp/tdr-generations/<job id>/` is removed in a finally block for completed results.
 - Tests write real temp files under `/tmp/tdr-generations` (the fs mock in setup only covers fs-extra) and assert the directory is gone afterwards.
+
+### 2026-12-15 · T19 · done
+The wiring task has to provide the service. Its constructor is (GenerationJobsRepository, MuapiClient, GenerationDeliveryService, discord.js Client). `@Interval(1000)` is on `tick(now?)`, the same way ReminderSchedulerService does it; `ScheduleModule.forRoot()` is already in app.module. The service is not added to any module and `running` is not hooked to the health endpoint. `running` is a getter that turns true on the first tick that gets past the not-ready and not-configured guards.
+
+Decisions:
+- **Delivery runs beside the loop, not inside it.** `deliver` can take minutes, so the poller starts it without awaiting. A `deliver` that throws is logged and the row stays `delivering`. An in-memory set stops the retry pass from picking up a row that is being delivered right now.
+- **Retry timing.** A job handed to delivery, by the poll or by a retry, is not retried for 30 s. After a restart the set is empty, so stuck `delivering` rows are retried on the first tick.
+- **Per-poll writes use `transition('submitted', ...)`, not `update`.** The `nextPollAt` and `pollCount` writes do this, so a job cancelled or delivered by someone else is not overwritten. A failed poll (network error, 5xx, 404 or any non-429) sets `nextPollAt` from the normal delay and does not count the poll. A 429 leaves the job's row untouched and ends the batch.
+- **Timeout check comes first.** A job older than `JOB_TIMEOUT_MS` (age = now − `submittedAt ?? createdAt`) is failed with "timed out waiting for MuAPI" without one last poll. The user gets "<@id> i gave up waiting on that one after 2 hours. MuAPI may still have charged for it." Only the caller that wins the transition sends it.
+- **Missing request id.** A `submitted` row with no `muapiRequestId` is failed with "the job has no MuAPI request id".
+- **Pause.** A 429's `retryAfterMs` is used when it is above 0. Otherwise the pause is 5 s, then doubles, capped at 5 min. A successful poll resets the sequence. The pause is measured from the tick's `now`. During a pause the tick does nothing, including confirmation expiry and delivery retries.
+- **Spacing.** The 250 ms gap is enforced between every `getResult` call, delivery retries included, and it carries across ticks.
+- **Confirmations.** They expire at most once a minute, before polling.
+- **Startup.** `onModuleInit` only logs `{ submitted, delivering }` counts, or a warning when MuAPI is not configured.
