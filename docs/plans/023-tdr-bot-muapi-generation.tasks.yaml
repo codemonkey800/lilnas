@@ -2839,7 +2839,8 @@ phases:
         after: []
         files:
           - apps/tdr-bot/README.md
-        status: todo
+        status: done
+        commit: 66d88a9befd3dc18076aaf5b7138eac3b87d1249
         body: |-
           Finding: F2 (P1)
 

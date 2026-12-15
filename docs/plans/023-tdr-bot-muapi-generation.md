@@ -659,3 +659,6 @@ Checked:
 
 ### 2026-12-15 · R1 · done
 readMvhdSeconds now returns null for duration 0 or all ones (0xFFFFFFFF v0, 2^64-1 v1). Four regression tests added and verified failing before the fix. Optional mvex/mehd fragment_duration fallback not implemented; callers that get null from readMp4DurationSec already handle "unknown length".
+
+### 2026-12-15 · R2 · done
+README recreate and check blocks now `export AK` / `export SK` before `docker exec -e`, with an empty-variable guard inside the container scripts. The regression test runs the README's bash blocks against a fake docker that mimics `-e NAME` semantics (fails on an unexported variable) and a fake curl; it failed on the old README and passes now.
