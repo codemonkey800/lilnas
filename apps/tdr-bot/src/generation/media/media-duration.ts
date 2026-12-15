@@ -108,21 +108,27 @@ export async function readMp4DurationSec(
     const version = body.getUint8(0)
     let timescale: number
     let duration: number
+    let unknown: boolean
     if (version === 0) {
       // version/flags (4), creation (4), modification (4), timescale, duration
       if (body.byteLength < 20) return null
       timescale = body.getUint32(12)
       duration = body.getUint32(16)
+      unknown = duration === 0xffffffff
     } else if (version === 1) {
       // version/flags (4), creation (8), modification (8), timescale, duration
       if (body.byteLength < 32) return null
       timescale = body.getUint32(20)
-      duration = Number(body.getBigUint64(24))
+      const duration64 = body.getBigUint64(24)
+      duration = Number(duration64)
+      unknown = duration64 === 0xffffffffffffffffn
     } else {
       return null
     }
 
-    if (timescale === 0) return null
+    // Fragmented MP4s (empty_moov, OBS, DASH remuxes) write 0 here, and an
+    // all-ones value means "unknown": neither is a length we can price from.
+    if (timescale === 0 || duration === 0 || unknown) return null
     return duration / timescale
   }
 

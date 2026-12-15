@@ -112,6 +112,36 @@ describe('readMp4DurationSec', () => {
     await expect(readMp4DurationSec(reader)).resolves.toBe(duration / 600)
   })
 
+  it('returns null for a fragmented movie header with duration 0', async () => {
+    const reader = fileOf(ftyp(), moov(mvhdV0(1000, 0)))
+    await expect(readMp4DurationSec(reader)).resolves.toBeNull()
+  })
+
+  it('returns null for a version 1 movie header with duration 0', async () => {
+    const reader = fileOf(ftyp(), moov(mvhdV1(600, 0)))
+    await expect(readMp4DurationSec(reader)).resolves.toBeNull()
+  })
+
+  it('returns null for an unknown (all ones) version 0 duration', async () => {
+    const reader = fileOf(ftyp(), moov(mvhdV0(1000, 0xffffffff)))
+    await expect(readMp4DurationSec(reader)).resolves.toBeNull()
+  })
+
+  it('returns null for an unknown (all ones) version 1 duration', async () => {
+    const mvhd = box('mvhd', [
+      1,
+      0,
+      0,
+      0,
+      ...u64(0),
+      ...u64(0),
+      ...u32(600),
+      ...Array<number>(8).fill(0xff),
+    ])
+    const reader = fileOf(ftyp(), moov(mvhd))
+    await expect(readMp4DurationSec(reader)).resolves.toBeNull()
+  })
+
   it('finds mvhd after other boxes inside moov', async () => {
     const reader = fileOf(
       ftyp(),
