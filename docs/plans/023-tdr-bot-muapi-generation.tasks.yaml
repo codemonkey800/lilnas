@@ -1958,7 +1958,8 @@ phases:
           - T23
         files:
           - apps/tdr-bot/deploy.dev.yml
-        status: todo
+        status: done
+        commit: d59a0f3b77e65393d91b06f2029ba879cbb36e08
         body: |-
           The text-generation phase has been reviewed. Before a person tries it and decides on
           the first push to `main`, run the whole tdr-bot test suite once and put the dev
