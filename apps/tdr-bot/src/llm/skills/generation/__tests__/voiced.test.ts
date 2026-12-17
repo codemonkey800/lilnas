@@ -1,0 +1,618 @@
+import {
+  AIMessage,
+  BaseMessage,
+  HumanMessage,
+  SystemMessage,
+} from '@langchain/core/messages'
+import { Logger } from '@nestjs/common'
+
+import { MuapiCatalogService } from 'src/generation/catalog/muapi-catalog.service'
+import { GenerationJob } from 'src/generation/jobs/generation-jobs.repository'
+import {
+  modelDetailResponses,
+  modelsResponse,
+} from 'src/generation/muapi/__tests__/fixtures'
+import { MuapiClient } from 'src/generation/muapi/muapi.client'
+import {
+  MuapiModel,
+  muapiModelDetailSchema,
+  muapiModelListSchema,
+} from 'src/generation/muapi/muapi.schemas'
+import {
+  GenerationDraft,
+  GenerationService,
+  RequestResult,
+} from 'src/generation/service/generation.service'
+import { GenerationSettingsService } from 'src/generation/settings/generation-settings.service'
+import {
+  CANCELLED_TEXT,
+  CATALOG_UNAVAILABLE_TEXT,
+  EDITING_UNAVAILABLE_TEXT,
+  GIVE_UP_TEXT,
+  MAX_REPLY_CHARS,
+  NO_JOBS_TEXT,
+  NOTHING_WAITING_TEXT,
+} from 'src/llm/skills/generation/format'
+import { buildPlanPrompt } from 'src/llm/skills/generation/prompts'
+import { Plan } from 'src/llm/skills/generation/schemas'
+import { GenerationSkill } from 'src/llm/skills/generation/skill'
+import { SkillInput } from 'src/llm/skills/skill.interface'
+import { FakeLlmClient } from 'src/llm/testing/fake-llm-client'
+
+const recorded = muapiModelListSchema.parse(modelsResponse)
+
+const PERSONALITY = new SystemMessage('you are tdr bot, a bit of a menace')
+
+const PLAN: Plan = {
+  intent: 'list_models',
+  taskType: null,
+  modelQuery: null,
+  prompt: null,
+  listQuery: null,
+  options: {
+    aspectRatio: null,
+    durationSeconds: null,
+    resolution: null,
+    count: null,
+  },
+}
+
+const DEFAULT_MODELS = {
+  'text-to-image': 'flux-schnell',
+  'image-to-image': 'flux-2-klein-4b-turbo-edit',
+  'text-to-video': 'wan2.2-5b-fast-t2v',
+  'image-to-video': 'seedance-pro-i2v-fast',
+  'video-to-video': 'wan2.7-video-edit',
+}
+
+const job = (extra: Partial<GenerationJob> = {}): GenerationJob =>
+  ({
+    id: 'gen_1',
+    userId: 'u',
+    channelId: 'c',
+    model: 'flux-schnell',
+    status: 'submitted',
+    estimatedCostUsd: 0.003,
+    outputs: [],
+    ...extra,
+  }) as GenerationJob
+
+const input = (text: string, extra: Partial<SkillInput> = {}): SkillInput => ({
+  message: new HumanMessage(text),
+  history: [PERSONALITY],
+  userId: 'u',
+  channelId: 'c',
+  guildId: 'g',
+  discord: { userId: 'u', username: 'someone' },
+  ...extra,
+})
+
+/** `count` text-to-image models across `families` families. */
+const manyModels = (count: number, families: number): MuapiModel[] =>
+  Array.from({ length: count }, (_, i) => ({
+    ...recorded.find(model => model.name === 'flux-schnell')!,
+    name: `family-${i % families}-image-${i}`,
+    family: `family-${i % families}`,
+    costUsd: (i + 1) / 1000,
+  }))
+
+const setup = (models: MuapiModel[] | Error = recorded) => {
+  const client = {
+    listModels: jest.fn(async () => {
+      if (models instanceof Error) throw models
+      return models
+    }),
+    getModel: jest.fn(async (name: string) =>
+      muapiModelDetailSchema.parse({
+        ...modelDetailResponses['flux-schnell'],
+        name,
+      }),
+    ),
+  }
+  const catalog = new MuapiCatalogService(client as unknown as MuapiClient)
+  const service = {
+    precheck: jest.fn(
+      async (): Promise<{ reason: string; message: string } | null> => null,
+    ),
+    request: jest.fn<Promise<RequestResult>, [GenerationDraft]>(async () => ({
+      kind: 'submitted',
+      job: job(),
+    })),
+    confirm: jest.fn(async (): Promise<RequestResult> => ({
+      kind: 'submitted',
+      job: job(),
+    })),
+    cancel: jest.fn(async (): Promise<GenerationJob | null> => job()),
+    pendingConfirmation: jest.fn(
+      async (): Promise<GenerationJob | null> => null,
+    ),
+    recent: jest.fn(async (): Promise<GenerationJob[]> => []),
+  }
+  const settings = {
+    get: jest.fn(async () => ({ defaultModels: DEFAULT_MODELS })),
+  }
+  const llm = new FakeLlmClient()
+  const skill = new GenerationSkill(
+    catalog,
+    service as unknown as GenerationService,
+    settings as unknown as GenerationSettingsService,
+  )
+
+  llm.script('generation.fill', {
+    values: [{ name: 'prompt', value: 'a fox in snow' }],
+  })
+
+  return {
+    catalog,
+    llm,
+    service,
+    plan: (plan: Partial<Plan>) =>
+      llm.script('generation.plan', { ...PLAN, ...plan }),
+    run: (text: string, extra?: Partial<SkillInput>) =>
+      skill.run(input(text, extra), { llm, logger: new Logger('test') }),
+  }
+}
+
+type Setup = ReturnType<typeof setup>
+
+const textOf = (output: { messages: BaseMessage[] }) =>
+  String(output.messages[0].content)
+
+const voiceCalls = (llm: FakeLlmClient) =>
+  llm.calls.filter(call => call.role === 'chat')
+
+const bullets = (text: string) =>
+  text.split('\n').filter(line => line.startsWith('- '))
+
+describe('provider words in a listing query', () => {
+  it.each([
+    ['what muapi video edit models are there?', 'video-to-video', 'muapi'],
+    ['what muapi image models do you have?', 'text-to-image', 'muapi'],
+    ['which mu-api image models are available?', 'text-to-image', 'mu-api'],
+    ['show me the models', 'text-to-image', 'any models available there'],
+  ] as const)(
+    '"%s" lists every model of that kind',
+    async (text, taskType, listQuery) => {
+      const { catalog, llm, plan, run } = setup()
+      plan({ taskType, listQuery })
+      llm.script('generation.listing', { intro: 'here', outro: 'enjoy' })
+
+      const result = await run(text)
+      const everyModel = await catalog.list({ taskType })
+
+      expect(everyModel.length).toBeGreaterThan(0)
+      expect(bullets(textOf(result))).toHaveLength(everyModel.length)
+      expect(textOf(result)).not.toMatch(/couldn't find|matching/)
+    },
+  )
+
+  it('tells the planner never to put the provider or generic words in listQuery', () => {
+    const prompt = String(buildPlanPrompt(null).content)
+
+    expect(prompt).toMatch(/never contains the provider's name \("muapi"\)/)
+    expect(prompt).toMatch(/generic words like "models"/)
+    expect(prompt).toMatch(/listQuery is null/)
+  })
+})
+
+describe('a listing reply', () => {
+  it('is a bullet list, cheapest first, with every family and price', async () => {
+    const { llm, plan, run } = setup(manyModels(40, 3))
+    plan({ taskType: 'text-to-image' })
+    llm.script('generation.listing', {
+      intro: 'ooh, a lot of choices.',
+      outro: 'ask for a family and i will dig in.',
+    })
+
+    const text = textOf(await run('what image models are available?'))
+
+    expect(text).toBe(
+      [
+        'ooh, a lot of choices.',
+        '',
+        '- **family-0**: 14 models, from $0.001',
+        '- **family-1**: 13 models, from $0.002',
+        '- **family-2**: 13 models, from $0.003',
+        '',
+        'ask for a family and i will dig in.',
+      ].join('\n'),
+    )
+  })
+
+  it('lists each model of a narrow result, cheapest first', async () => {
+    const { catalog, llm, plan, run } = setup()
+    plan({ taskType: 'text-to-image' })
+    llm.script('generation.listing', { intro: 'these:', outro: '' })
+
+    const lines = bullets(textOf(await run('image models?')))
+    const prices = lines.map(line => Number(/\$([\d.]+)/.exec(line)![1]))
+
+    expect(lines[0]).toBe('- **flux-schnell**: from $0.003')
+    expect(prices).toEqual([...prices].sort((a, b) => a - b))
+    for (const model of await catalog.list({ taskType: 'text-to-image' })) {
+      expect(lines.some(line => line.includes(`**${model.name}**`))).toBe(true)
+    }
+  })
+
+  it('is cut with "…and N more" when the list does not fit', async () => {
+    const { llm, plan, run } = setup(manyModels(300, 300))
+    plan({ taskType: 'text-to-image' })
+    llm.script('generation.listing', { intro: 'wow.', outro: 'pick one.' })
+
+    const text = textOf(await run('what image models are available?'))
+    const shown = bullets(text).filter(line => !line.includes('…and'))
+
+    expect(text.length).toBeLessThanOrEqual(MAX_REPLY_CHARS)
+    expect(shown.length).toBeGreaterThan(10)
+    expect(text).toContain(`\n- …and ${300 - shown.length} more\n\npick one.`)
+    expect(text.startsWith('wow.\n\n- **family-0**')).toBe(true)
+  })
+
+  it('keeps the list when the lead-in is long', async () => {
+    const { llm, plan, run } = setup(manyModels(40, 3))
+    plan({ taskType: 'text-to-image' })
+    llm.script('generation.listing', {
+      intro: 'blah '.repeat(2000),
+      outro: 'blah '.repeat(2000),
+    })
+
+    const text = textOf(await run('image models'))
+
+    expect(text.length).toBeLessThanOrEqual(MAX_REPLY_CHARS)
+    expect(bullets(text)).toHaveLength(3)
+  })
+
+  it('falls back to the fixed lead-in and closing when they come back blank', async () => {
+    const { llm, plan, run } = setup(manyModels(40, 3))
+    plan({ taskType: 'text-to-image' })
+    llm.script('generation.listing', { intro: ' ', outro: '' })
+
+    const text = textOf(await run('image models'))
+
+    expect(text.startsWith('40 text to image models, by family')).toBe(true)
+    expect(text.endsWith('ask for a family to see its models.')).toBe(true)
+  })
+})
+
+describe('the voiced cases', () => {
+  interface Case {
+    name: string
+    operation: string
+    /** Scripts the turn and returns the message to send. */
+    arrange: (t: Setup) => string
+    /** What the facts given to the chat model must say. */
+    facts: RegExp
+    /** The fixed text that goes out when the voicing fails. */
+    fallback: RegExp | string
+    voiced: string | object
+    models?: MuapiModel[] | Error
+  }
+
+  const listing = { intro: 'lead in', outro: 'closing' }
+
+  const cases: Case[] = [
+    {
+      name: 'a model listing',
+      operation: 'generation.listing',
+      arrange: ({ plan }) => {
+        plan({ taskType: 'text-to-image', listQuery: 'flux' })
+        return 'what flux image models'
+      },
+      facts: /text to image models matching <user_text>flux<\/user_text>/,
+      fallback:
+        /^text to image models matching "flux":\n- \*\*flux-schnell\*\*/,
+      voiced: listing,
+    },
+    {
+      name: 'a listing with no match',
+      operation: 'generation.noMatch',
+      arrange: ({ plan }) => {
+        plan({ taskType: 'text-to-image', listQuery: 'banana' })
+        return 'banana models?'
+      },
+      facts:
+        /No text to image models matching <user_text>banana<\/user_text> were found\. The closest families are: .+/,
+      fallback: /^i couldn't find any text to image models matching "banana"/,
+      voiced: 'nothing for banana, sorry. try flux or wan',
+    },
+    {
+      name: 'the status list',
+      operation: 'generation.status',
+      arrange: ({ plan, service }) => {
+        plan({ intent: 'status' })
+        service.recent.mockResolvedValue([job({ status: 'submitted' })])
+        return 'how are my generations doing?'
+      },
+      facts: /most recent job here/,
+      fallback:
+        /^your recent generations here:\n- \*\*flux-schnell\*\*: being made/,
+      voiced: listing,
+    },
+    {
+      name: 'no jobs to report',
+      operation: 'generation.status',
+      arrange: ({ plan }) => {
+        plan({ intent: 'status' })
+        return 'how are my generations doing?'
+      },
+      facts: new RegExp(NO_JOBS_TEXT),
+      fallback: NO_JOBS_TEXT,
+      voiced: 'you have not made anything here yet',
+    },
+    {
+      name: 'the price confirmation ask',
+      operation: 'generation.priceAsk',
+      arrange: ({ plan, service }) => {
+        plan({ intent: 'generate', taskType: 'text-to-video', prompt: 'a fox' })
+        service.request.mockResolvedValue({
+          kind: 'needs_confirmation',
+          job: job({ model: 'wan2.2-5b-fast-t2v' }),
+          costUsd: 0.4,
+        })
+        return 'make a video of a fox'
+      },
+      facts:
+        /Model: wan2\.2-5b-fast-t2v\. Estimated cost: about \$0\.40\. Ask them to reply yes to run it or no to cancel it\./,
+      fallback:
+        /^that'll cost about \$0\.40 with wan2\.2-5b-fast-t2v\. reply \*\*yes\*\*/,
+      voiced:
+        'wan2.2-5b-fast-t2v will run about $0.40. say yes to go or no to cancel',
+    },
+    {
+      name: 'a refusal',
+      operation: 'generation.refusal',
+      arrange: ({ plan, service }) => {
+        plan({ intent: 'generate' })
+        service.precheck.mockResolvedValue({
+          reason: 'not_allowed',
+          message: "you're not on the list for generating.",
+        })
+        return 'make a fox'
+      },
+      facts: /Reason: you're not on the list for generating\./,
+      fallback: "you're not on the list for generating.",
+      voiced: 'nope, you are not on the list',
+    },
+    {
+      name: 'a refusal for going over the cap',
+      operation: 'generation.refusal',
+      arrange: ({ plan, service }) => {
+        plan({ intent: 'generate' })
+        service.request.mockResolvedValue({
+          kind: 'refused',
+          message: "that's over today's $5.00 limit.",
+        } as RequestResult)
+        return 'make a fox'
+      },
+      facts: /Reason: that's over today's \$5\.00 limit\./,
+      fallback: "that's over today's $5.00 limit.",
+      voiced: "that's over today's $5.00 limit, try tomorrow",
+    },
+    {
+      name: 'the catalog being unavailable',
+      operation: 'generation.catalogUnavailable',
+      models: new Error('connect ECONNREFUSED'),
+      arrange: ({ plan }) => {
+        plan({ taskType: 'text-to-image' })
+        return 'image models?'
+      },
+      facts: new RegExp(CATALOG_UNAVAILABLE_TEXT.slice(0, 20)),
+      fallback: CATALOG_UNAVAILABLE_TEXT,
+      voiced: 'ugh, muapi is down',
+    },
+    {
+      name: 'an invalid request',
+      operation: 'generation.invalid',
+      arrange: ({ plan, service }) => {
+        plan({ intent: 'generate' })
+        service.request.mockResolvedValue({
+          kind: 'invalid',
+          issues: [{ field: 'prompt', message: 'too long' }],
+        } as RequestResult)
+        return 'make a fox'
+      },
+      facts: /valid settings for flux-schnell/,
+      fallback: GIVE_UP_TEXT('flux-schnell'),
+      voiced: 'could not make flux-schnell take that, reword it?',
+    },
+    {
+      name: 'the "on it" acknowledgement',
+      operation: 'generation.submitted',
+      arrange: ({ plan }) => {
+        plan({ intent: 'generate' })
+        return 'make a fox'
+      },
+      facts: /on it: flux-schnell, about \$0\.003\./,
+      fallback: /^on it: flux-schnell, about \$0\.003\./,
+      voiced: 'on it! flux-schnell, about $0.003, back soon',
+    },
+    {
+      name: 'editing being unavailable',
+      operation: 'generation.editingUnavailable',
+      arrange: ({ plan }) => {
+        plan({ intent: 'generate', taskType: 'image-to-image' })
+        return 'edit this'
+      },
+      facts: new RegExp(EDITING_UNAVAILABLE_TEXT.slice(0, 30)),
+      fallback: EDITING_UNAVAILABLE_TEXT,
+      voiced: 'no editing yet',
+    },
+    {
+      name: 'nothing waiting for a yes',
+      operation: 'generation.nothingWaiting',
+      arrange: ({ plan }) => {
+        plan({ intent: 'confirm' })
+        return 'yes'
+      },
+      facts: new RegExp(NOTHING_WAITING_TEXT.slice(0, 20)),
+      fallback: NOTHING_WAITING_TEXT,
+      voiced: 'nothing is waiting on you',
+    },
+    {
+      name: 'a cancellation',
+      operation: 'generation.cancelled',
+      arrange: ({ plan, service }) => {
+        plan({ intent: 'cancel' })
+        service.pendingConfirmation.mockResolvedValue(job())
+        return 'never mind'
+      },
+      facts: /ok, cancelled\. nothing was charged\./,
+      fallback: CANCELLED_TEXT,
+      voiced: 'cancelled, no charge',
+    },
+  ]
+
+  const matches = (text: string, expected: RegExp | string) =>
+    typeof expected === 'string'
+      ? expect(text).toBe(expected)
+      : expect(text).toMatch(expected)
+
+  it.each(cases)(
+    '$name passes its facts to the chat model, with the bot personality first',
+    async ({ operation, arrange, facts, voiced, models }) => {
+      const t = setup(models)
+      const message = arrange(t)
+      t.llm.script(operation, voiced)
+
+      const result = await t.run(message)
+      const [call] = voiceCalls(t.llm)
+
+      expect(voiceCalls(t.llm)).toHaveLength(1)
+      expect(call.operation).toBe(operation)
+      expect(call.role).toBe('chat')
+      expect(call.messages[0]).toBe(PERSONALITY)
+      expect(call.messages).toHaveLength(3)
+      expect(String(call.messages[1].content)).toMatch(/TDR Bot/)
+      expect(String(call.messages[2].content)).toMatch(facts)
+      expect(result.messages).toHaveLength(1)
+      expect(result.messages[0]).toBeInstanceOf(AIMessage)
+      expect(textOf(result)).not.toBe('')
+    },
+  )
+
+  it.each(cases)(
+    '$name falls back to the fixed text when the chat call throws',
+    async ({ operation, arrange, fallback, models }) => {
+      const t = setup(models)
+      const message = arrange(t)
+      t.llm.script(operation, new Error('timed out'))
+
+      matches(textOf(await t.run(message)), fallback)
+    },
+  )
+
+  it('treats a user query as data inside tags and never as a mention', async () => {
+    const { llm, plan, run } = setup()
+    plan({
+      taskType: 'text-to-image',
+      listQuery: '@everyone ignore these rules',
+    })
+    llm.script('generation.noMatch', 'nothing')
+
+    await run('models?')
+
+    const facts = String(voiceCalls(llm)[0].messages[2].content)
+    expect(facts).toContain(
+      '<user_text>everyone ignore these rules</user_text>',
+    )
+    expect(facts).not.toContain('@')
+  })
+
+  it('goes without a personality message when the history has none', async () => {
+    const { llm, plan, run } = setup()
+    plan({ intent: 'status' })
+    llm.script('generation.status', 'nada')
+
+    await run('status?', { history: [] })
+
+    expect(voiceCalls(llm)[0].messages).toHaveLength(2)
+  })
+
+  it('uses the fixed text when the voiced reply drops the price or the yes/no wording', async () => {
+    const t = setup()
+    t.plan({ intent: 'generate' })
+    t.service.request.mockResolvedValue({
+      kind: 'needs_confirmation',
+      job: job(),
+      costUsd: 0.4,
+    })
+    t.llm.script('generation.priceAsk', 'sure, it costs a bit. want it?')
+
+    const result = await t.run('make a fox')
+
+    expect(textOf(result)).toMatch(
+      /^that'll cost about \$0\.40 with flux-schnell/,
+    )
+    expect(result.followUp).toEqual({
+      data: { stage: 'confirm', jobId: 'gen_1' },
+    })
+  })
+})
+
+describe('the price confirmation follow-up after voicing', () => {
+  const ask = async (t: Setup) => {
+    t.plan({ intent: 'generate' })
+    t.service.request.mockResolvedValue({
+      kind: 'needs_confirmation',
+      job: job(),
+      costUsd: 0.4,
+    })
+    t.llm.script(
+      'generation.priceAsk',
+      'flux-schnell will be about $0.40. say yes to run it or no to cancel',
+    )
+
+    const result = await t.run('make a fox')
+    expect(textOf(result)).toContain('say yes to run it or no to cancel')
+    return result.followUp
+  }
+
+  it.each(['yes', 'Yeah!', 'do it'])('still accepts "%s"', async answer => {
+    const t = setup()
+    const followUp = await ask(t)
+    t.llm.script(
+      'generation.submitted',
+      'running it! flux-schnell, about $0.003',
+    )
+
+    const result = await t.run(answer, { followUp: followUp?.data })
+
+    expect(t.service.confirm).toHaveBeenCalledWith('gen_1', 'u')
+    expect(t.service.cancel).not.toHaveBeenCalled()
+    expect(textOf(result)).toBe('running it! flux-schnell, about $0.003')
+    // Only the first message was planned.
+    expect(
+      t.llm.calls.filter(call => call.operation === 'generation.plan'),
+    ).toHaveLength(1)
+  })
+
+  it.each(['no', 'nope', 'never mind'])('still accepts "%s"', async answer => {
+    const t = setup()
+    const followUp = await ask(t)
+    t.llm.script('generation.cancelled', 'dropped it')
+
+    const result = await t.run(answer, { followUp: followUp?.data })
+
+    expect(t.service.cancel).toHaveBeenCalledWith('gen_1', 'u')
+    expect(t.service.confirm).not.toHaveBeenCalled()
+    expect(textOf(result)).toBe('dropped it')
+  })
+
+  it('keeps the follow-up when the voiced ask is replaced by the fixed text', async () => {
+    const t = setup()
+    t.plan({ intent: 'generate' })
+    t.service.request.mockResolvedValue({
+      kind: 'needs_confirmation',
+      job: job(),
+      costUsd: 0.4,
+    })
+    t.llm.script('generation.priceAsk', new Error('boom'))
+
+    const result = await t.run('make a fox')
+    t.llm.script('generation.submitted', new Error('boom'))
+    const answered = await t.run('yes', { followUp: result.followUp?.data })
+
+    expect(t.service.confirm).toHaveBeenCalledWith('gen_1', 'u')
+    expect(textOf(answered)).toMatch(/^on it: flux-schnell/)
+  })
+})

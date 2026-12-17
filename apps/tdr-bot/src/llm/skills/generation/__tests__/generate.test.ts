@@ -162,10 +162,14 @@ const setup = (
   }
 }
 
+/** The plan and fill calls; replies are voiced with the chat role. */
+const workCalls = (llm: FakeLlmClient) =>
+  llm.calls.filter(call => call.role === 'generation')
+
 const textOf = (output: { messages: BaseMessage[] }) =>
   String(output.messages[0].content)
 
-const operations = (llm: FakeLlmClient) => llm.calls.map(c => c.operation)
+const operations = (llm: FakeLlmClient) => workCalls(llm).map(c => c.operation)
 
 describe('GenerationSkill, making things', () => {
   describe('the precheck', () => {
@@ -210,8 +214,8 @@ describe('GenerationSkill, making things', () => {
       const result = await run('make a video of waves with gemini omni')
 
       const text = textOf(result)
-      expect(text).toMatch(/^which one\?\n1\. gemini-omni/)
-      expect(text).toMatch(/\n2\. gemini-omni.* \(from \$/)
+      expect(text).toMatch(/^which one\?\n1\. \*\*gemini-omni/)
+      expect(text).toMatch(/\n2\. \*\*gemini-omni.*\*\*: from \$/)
       expect(result.followUp).toEqual({
         data: {
           stage: 'pick_model',
@@ -238,7 +242,7 @@ describe('GenerationSkill, making things', () => {
 
       const text = textOf(result)
       expect(text).toContain(`i couldn't find a model called "zzzqqq"`)
-      expect(text).toContain('1. flux-schnell (from $0.003)')
+      expect(text).toContain('1. **flux-schnell**: from $0.003')
       expect(result.followUp).toBeNull()
       expect(operations(llm)).toEqual(['generation.plan'])
       expect(service.request).not.toHaveBeenCalled()
@@ -311,7 +315,7 @@ describe('GenerationSkill, making things', () => {
 
       await run('make a 5 second video of waves at dusk')
 
-      const fill = llm.calls.find(c => c.operation === 'generation.fill')!
+      const fill = workCalls(llm).find(c => c.operation === 'generation.fill')!
       expect(fill.role).toBe('generation')
       expect(fill.overrides?.timeoutMs).toBe(30000)
       const system = String(fill.messages[0].content)
@@ -333,7 +337,7 @@ describe('GenerationSkill, making things', () => {
 
       await run('make a fox')
 
-      const system = String(llm.calls[1].messages[0].content)
+      const system = String(workCalls(llm)[1].messages[0].content)
       expect(system).not.toContain('also asked for these settings')
     })
 
@@ -385,7 +389,7 @@ describe('GenerationSkill, making things', () => {
 
       await run('make a fox')
 
-      const system = String(llm.calls[1].messages[0].content)
+      const system = String(workCalls(llm)[1].messages[0].content)
       expect(system).not.toContain('image_url')
       expect(service.request.mock.calls[0][0].values).toEqual({
         prompt: 'a fox',
@@ -434,8 +438,10 @@ describe('GenerationSkill, making things', () => {
         'generation.fill',
         'generation.fill',
       ])
-      expect(String(llm.calls[1].messages[0].content)).not.toContain('rejected')
-      const retry = String(llm.calls[2].messages[0].content)
+      expect(String(workCalls(llm)[1].messages[0].content)).not.toContain(
+        'rejected',
+      )
+      const retry = String(workCalls(llm)[2].messages[0].content)
       expect(retry).toContain('rejected')
       expect(retry).toContain('- width: must be at most 2048')
       expect(service.request).toHaveBeenCalledTimes(2)
@@ -549,7 +555,9 @@ describe('GenerationSkill, making things', () => {
 
       const text = textOf(result)
       expect(text).toContain('that model needs an image.')
-      expect(text).toMatch(/\n1\. flux-\w+ \(from \$0\.\d+\)\n2\. flux-/)
+      expect(text).toMatch(
+        /\n1\. \*\*flux-\w+\*\*: from \$0\.\d+\n2\. \*\*flux-/,
+      )
       expect(result.followUp).toEqual({
         data: {
           stage: 'pick_model',
@@ -640,7 +648,7 @@ describe('GenerationSkill, follow-ups', () => {
         expect(service.confirm).toHaveBeenCalledWith('gen_7', 'u')
         expect(textOf(result)).toContain('on it: flux-schnell')
         expect(result.followUp).toBeNull()
-        expect(llm.calls).toHaveLength(0)
+        expect(workCalls(llm)).toHaveLength(0)
       },
     )
 
@@ -666,7 +674,7 @@ describe('GenerationSkill, follow-ups', () => {
         expect(service.confirm).not.toHaveBeenCalled()
         expect(textOf(result)).toBe('ok, cancelled. nothing was charged.')
         expect(result.followUp).toBeNull()
-        expect(llm.calls).toHaveLength(0)
+        expect(workCalls(llm)).toHaveLength(0)
       },
     )
 
@@ -687,7 +695,7 @@ describe('GenerationSkill, follow-ups', () => {
       expect(result).toEqual({ messages: [], followUp: null, reroute: true })
       expect(service.confirm).not.toHaveBeenCalled()
       expect(service.cancel).not.toHaveBeenCalled()
-      expect(llm.calls).toHaveLength(0)
+      expect(workCalls(llm)).toHaveLength(0)
     })
   })
 
@@ -709,7 +717,7 @@ describe('GenerationSkill, follow-ups', () => {
       const result = await run(text, { followUp: pick(CANDIDATES) })
 
       expect(operations(llm)).toEqual(['generation.fill']) // no plan call
-      const fill = llm.calls[0]
+      const fill = workCalls(llm)[0]
       expect(String(fill.messages[0].content)).toContain(model)
       expect(String(fill.messages[0].content)).toContain('length: 5 seconds')
       expect(fill.messages.at(-1)?.content).toBe('waves')
@@ -727,7 +735,7 @@ describe('GenerationSkill, follow-ups', () => {
         const result = await run(text, { followUp: pick(CANDIDATES) })
 
         expect(result).toEqual({ messages: [], followUp: null, reroute: true })
-        expect(llm.calls).toHaveLength(0)
+        expect(workCalls(llm)).toHaveLength(0)
         expect(service.request).not.toHaveBeenCalled()
       },
     )
@@ -829,10 +837,10 @@ describe('GenerationSkill, confirm, cancel and status without a follow-up', () =
       expect(textOf(result)).toBe(
         [
           'your recent generations here:',
-          '- z-image-turbo: done — about $0.007 — https://storage.lilnas.io/gen/a.png',
-          '- wan2.2-5b-fast-t2v: being made — about $0.40',
-          '- flux-schnell: waiting for your yes — about $0.50',
-          '- flux-dev: failed',
+          '- **z-image-turbo**: done — about $0.007 — https://storage.lilnas.io/gen/a.png',
+          '- **wan2.2-5b-fast-t2v**: being made — about $0.40',
+          '- **flux-schnell**: waiting for your yes — about $0.50',
+          '- **flux-dev**: failed',
         ].join('\n'),
       )
       expect(result.followUp).toBeNull()

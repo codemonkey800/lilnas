@@ -1,5 +1,6 @@
 import {
   AIMessage,
+  BaseMessage,
   HumanMessage,
   SystemMessage,
 } from '@langchain/core/messages'
@@ -11,6 +12,7 @@ import {
 } from 'src/generation/catalog/muapi-catalog.service'
 import { TaskType } from 'src/generation/generation.types'
 import { extractLinks } from 'src/generation/media/links'
+import { formatUsd } from 'src/generation/money'
 import {
   describeFields,
   parseInputSpec,
@@ -34,37 +36,44 @@ import {
   closestFamilies,
   DETAILS_UNAVAILABLE_TEXT,
   EDITING_UNAVAILABLE_TEXT,
-  formatAmbiguous,
   formatDefaultFallback,
-  formatFamilies,
-  formatIncapable,
-  formatJobs,
-  formatModelNotFound,
-  formatModels,
   formatNeedsConfirmation,
   formatNoMatch,
-  formatOverview,
   formatPreparing,
   formatSubmitted,
   GIVE_UP_TEXT,
+  listAmbiguous,
+  listFamilies,
+  listIncapable,
+  Listing,
+  listJobs,
+  listModelNotFound,
+  listModels,
+  listOverview,
   MAX_MODEL_LINES,
   MAX_REPLY_CHARS,
   NO_JOBS_TEXT,
   NO_MODELS_TEXT,
+  noMatchFacts,
   NOT_CANCELLABLE_TEXT,
   NOTHING_WAITING_TEXT,
+  renderListing,
+  renderVoicedListing,
 } from './format'
 import { isNo, isYes, pickCandidate } from './parse'
 import {
   buildFillPrompt,
   buildPlanPrompt,
   describeAttachments,
+  GENERATION_LIST_REPLY_PROMPT,
+  GENERATION_REPLY_PROMPT,
   GENERATION_SKILL_DESCRIPTION,
 } from './prompts'
 import {
   FillSchema,
   GenerationFollowUp,
   isGenerationFollowUp,
+  ListReplySchema,
   PendingGeneration,
   Plan,
   PlanSchema,
@@ -75,6 +84,7 @@ const PLAN_HISTORY = 4
 
 const PLAN_TIMEOUT = { timeoutMs: 30000 }
 const FILL_TIMEOUT = { timeoutMs: 30000 }
+const REPLY_TIMEOUT = { timeoutMs: 15000, maxAttempts: 2 }
 
 /** Names MuAPI, or asks which image or video models exist. */
 const GENERATION_MATCH = new RegExp(
@@ -85,7 +95,7 @@ const GENERATION_MATCH = new RegExp(
   'i',
 )
 
-/** Words in a listing request that describe price or quality, not a name. */
+/** Words in a listing request that are not part of a model or family name. */
 const LIST_NOISE = new Set([
   'cheap',
   'cheaper',
@@ -100,8 +110,16 @@ const LIST_NOISE = new Set([
   'pricing',
   'cost',
   'costs',
+  // The provider's name and filler: they never name a model or family.
+  'muapi',
+  'mu',
+  'api',
   'model',
   'models',
+  'available',
+  'there',
+  'any',
+  'all',
 ])
 
 /** Task types this skill makes from text alone. */
@@ -123,7 +141,10 @@ const normalise = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '')
 function listingQuery(plan: Plan): string | null {
   const words = (plan.listQuery ?? plan.modelQuery ?? '')
     .split(/\s+/)
-    .filter(word => word && !LIST_NOISE.has(word.toLowerCase()))
+    .filter(
+      word =>
+        word && !LIST_NOISE.has(word.toLowerCase().replace(/[^a-z0-9]/g, '')),
+    )
 
   return words.length > 0 ? words.join(' ') : null
 }
@@ -136,8 +157,51 @@ const reply = (
   followUp: followUp ? { data: followUp } : null,
 })
 
+/** A reply the bot says in its own voice, with fixed text for when that fails. */
+interface Say {
+  /** `generation.<case>`, the label of the LLM call. */
+  operation: string
+  /** Sent as is when the LLM call fails. */
+  text: string
+  /** What happened, as the voiced reply must tell it; defaults to `text`. */
+  facts?: string
+  /** What a voiced reply must still contain (names, prices, yes and no). */
+  require?: (string | RegExp)[]
+}
+
+/** A note that goes in front of a reply, on its own line. */
+const withNote = (text: string, note?: string) =>
+  note ? `${note}\n${text}` : text
+
+const withNoteSay = (say: Say, note?: string): Say =>
+  note
+    ? {
+        ...say,
+        text: withNote(say.text, note),
+        facts: withNote(say.facts ?? say.text, note),
+      }
+    : say
+
+const contains = (text: string, needle: string | RegExp) =>
+  typeof needle === 'string'
+    ? text.toLowerCase().includes(needle.toLowerCase())
+    : needle.test(text)
+
+const YES_WORD = /\byes\b/i
+const NO_WORD = /\bno\b/i
+
 const byPriceThenName = (a: CatalogModel, b: CatalogModel) =>
   a.costUsd - b.costUsd || a.name.localeCompare(b.name)
+
+/** What a listing request comes to: a list to show, or a reply to say. */
+type Found = { kind: 'list'; listing: Listing } | { kind: 'say'; say: Say }
+
+const list = (listing: Listing): Found => ({ kind: 'list', listing })
+
+const CATALOG_UNAVAILABLE: Say = {
+  operation: 'generation.catalogUnavailable',
+  text: CATALOG_UNAVAILABLE_TEXT,
+}
 
 /** The model a request goes to, or the reply that ends the turn. */
 type Chosen =
@@ -177,15 +241,15 @@ export class GenerationSkill implements Skill {
 
     switch (plan.intent) {
       case 'list_models':
-        return this.listModels(plan, ctx)
+        return this.listModels(plan, input, ctx)
       case 'generate':
         return this.generate(plan, input, ctx)
       case 'confirm':
-        return this.confirmWaiting(input)
+        return this.confirmWaiting(input, ctx)
       case 'cancel':
-        return this.cancelWaiting(input)
+        return this.cancelWaiting(input, ctx)
       case 'status':
-        return this.status(input)
+        return this.status(input, ctx)
       case 'other':
         return REROUTE
     }
@@ -211,26 +275,111 @@ export class GenerationSkill implements Skill {
     return output
   }
 
+  // ── voicing ───────────────────────────────────────────────────────────────
+
+  /** The system prompt that carries the bot's personality, when the history has it. */
+  private personality(input: SkillInput): BaseMessage[] {
+    const [first] = input.history
+    return first && SystemMessage.isInstance(first) ? [first] : []
+  }
+
+  /**
+   * A reply in the bot's voice. The facts are given to the chat model, which
+   * may not change them; if the call fails, times out or leaves out something
+   * it must keep, the fixed text goes out instead, so a reply always does.
+   */
+  private async say(
+    input: SkillInput,
+    ctx: SkillContext,
+    { operation, text, facts = text, require = [] }: Say,
+    followUp: GenerationFollowUp | null = null,
+  ): Promise<SkillOutput> {
+    try {
+      const { output } = await ctx.llm.call({
+        operation,
+        role: 'chat',
+        messages: [
+          ...this.personality(input),
+          GENERATION_REPLY_PROMPT,
+          new HumanMessage(facts),
+        ],
+        overrides: REPLY_TIMEOUT,
+      })
+      const voiced = output.trim()
+
+      if (voiced && require.every(needle => contains(voiced, needle))) {
+        return reply(voiced, followUp)
+      }
+      ctx.logger.warn({ operation }, 'Voiced reply dropped a fact; using text')
+    } catch (error) {
+      ctx.logger.warn({ error, operation }, 'Could not voice the reply')
+    }
+
+    return reply(text, followUp)
+  }
+
+  /**
+   * A list reply in the bot's voice: the model writes a lead-in and a closing
+   * line, and the bullet list between them is inserted by code.
+   */
+  private async sayList(
+    input: SkillInput,
+    ctx: SkillContext,
+    operation: string,
+    listing: Listing,
+    followUp: GenerationFollowUp | null = null,
+  ): Promise<SkillOutput> {
+    try {
+      const { output } = await ctx.llm.call({
+        operation,
+        role: 'chat',
+        messages: [
+          ...this.personality(input),
+          GENERATION_LIST_REPLY_PROMPT,
+          new HumanMessage(listing.facts),
+        ],
+        schema: ListReplySchema,
+        overrides: REPLY_TIMEOUT,
+      })
+
+      return reply(
+        renderVoicedListing(listing, output.intro, output.outro),
+        followUp,
+      )
+    } catch (error) {
+      ctx.logger.warn({ error, operation }, 'Could not voice the listing')
+      return reply(renderListing(listing), followUp)
+    }
+  }
+
   // ── listings ──────────────────────────────────────────────────────────────
 
   private async listModels(
     plan: Plan,
+    input: SkillInput,
     ctx: SkillContext,
   ): Promise<SkillOutput> {
+    let found: Found
     try {
-      return reply(await this.listing(plan))
+      found = await this.listing(plan)
     } catch (error) {
       ctx.logger.warn({ error }, 'Could not load the MuAPI catalog')
-      return reply(CATALOG_UNAVAILABLE_TEXT)
+      return this.say(input, ctx, CATALOG_UNAVAILABLE)
     }
+
+    return found.kind === 'list'
+      ? this.sayList(input, ctx, 'generation.listing', found.listing)
+      : this.say(input, ctx, found.say)
   }
 
-  /** The listing text; throws when the catalog cannot be loaded. */
-  private async listing(plan: Plan): Promise<string> {
+  /** The listing reply; throws when the catalog cannot be loaded. */
+  private async listing(plan: Plan): Promise<Found> {
     const taskType = plan.taskType ?? undefined
     const query = listingQuery(plan)
 
-    if (!taskType && !query) return formatOverview(await this.catalog.list())
+    if (!taskType && !query) {
+      return list(listOverview(await this.catalog.list()))
+    }
 
     const families = await this.catalog.families(taskType)
     let models = await this.catalog.list({
@@ -250,19 +399,25 @@ export class GenerationSkill implements Skill {
     const shownQuery = query ?? undefined
 
     if (models.length === 0) {
-      return formatNoMatch(
-        plan.taskType,
-        query,
-        closestFamilies(families, query ?? ''),
-      )
+      const closest = closestFamilies(families, query ?? '')
+      return {
+        kind: 'say',
+        say: {
+          operation: 'generation.noMatch',
+          text: formatNoMatch(plan.taskType, query, closest),
+          facts: noMatchFacts(plan.taskType, query, closest),
+        },
+      }
     }
     if (models.length <= MAX_MODEL_LINES) {
-      return formatModels(models, plan.taskType, shownQuery)
+      return list(listModels(models, plan.taskType, shownQuery))
     }
 
-    return taskType
-      ? formatFamilies(models, plan.taskType, shownQuery)
-      : formatOverview(models, shownQuery)
+    return list(
+      taskType
+        ? listFamilies(models, plan.taskType, shownQuery)
+        : listOverview(models, shownQuery),
+    )
   }
 
   // ── follow-ups ────────────────────────────────────────────────────────────
@@ -279,16 +434,18 @@ export class GenerationSkill implements Skill {
         return this.render(
           await this.service.confirm(followUp.jobId, input.userId),
           null,
+          input,
+          ctx,
         )
       }
-      if (isNo(text)) return this.cancelJob(followUp.jobId, input.userId)
+      if (isNo(text)) return this.cancelJob(followUp.jobId, input, ctx)
       return REROUTE
     }
 
     const picked = pickCandidate(text, followUp.candidates)
     if (!picked) return REROUTE
 
-    const chosen = await this.modelNamed(picked, ctx)
+    const chosen = await this.modelNamed(picked, input, ctx)
     if (chosen.kind === 'reply') return chosen.output
     return this.makeWith(chosen.model, followUp.pending, input, ctx)
   }
@@ -302,9 +459,9 @@ export class GenerationSkill implements Skill {
   ): Promise<SkillOutput> {
     // A person who may not generate costs the plan call and nothing else.
     const refusal = await this.service.precheck(input.userId)
-    if (refusal) return reply(refusal.message)
+    if (refusal) return this.refuse(refusal.message, input, ctx)
 
-    const unsupported = this.refuseEditing(plan, input)
+    const unsupported = await this.refuseEditing(plan, input, ctx)
     if (unsupported) return unsupported
 
     const taskType = plan.taskType ?? 'text-to-image'
@@ -314,7 +471,7 @@ export class GenerationSkill implements Skill {
       options: plan.options,
     }
 
-    const chosen = await this.chooseModel(plan.modelQuery, pending, ctx)
+    const chosen = await this.chooseModel(plan.modelQuery, pending, input, ctx)
     if (chosen.kind === 'reply') return chosen.output
     return this.makeWith(chosen.model, pending, input, ctx, chosen.note)
   }
@@ -324,35 +481,62 @@ export class GenerationSkill implements Skill {
    * a reply to media, a link, or any other task type is answered here; the
    * task that adds editing replaces this method.
    */
-  private refuseEditing(plan: Plan, input: SkillInput): SkillOutput | null {
+  private async refuseEditing(
+    plan: Plan,
+    input: SkillInput,
+    ctx: SkillContext,
+  ): Promise<SkillOutput | null> {
     const taskType = plan.taskType ?? 'text-to-image'
     const hasMedia = (input.media?.length ?? 0) > 0
     const hasLink = extractLinks(String(input.message.content)).length > 0
 
     return hasMedia || hasLink || !TEXT_TASK_TYPES.includes(taskType)
-      ? reply(EDITING_UNAVAILABLE_TEXT)
+      ? this.say(input, ctx, {
+          operation: 'generation.editingUnavailable',
+          text: EDITING_UNAVAILABLE_TEXT,
+        })
       : null
+  }
+
+  /** A refusal from the service: not allowed, over a cap, or switched off. */
+  private refuse(
+    message: string,
+    input: SkillInput,
+    ctx: SkillContext,
+    note?: string,
+  ): Promise<SkillOutput> {
+    return this.say(input, ctx, {
+      operation: 'generation.refusal',
+      text: withNote(message, note),
+      facts: `The request was refused. Reason: ${withNote(message, note)}`,
+    })
   }
 
   /** The user's named model, or the default for the task type. */
   private async chooseModel(
     query: string | null,
     pending: PendingGeneration,
+    input: SkillInput,
     ctx: SkillContext,
   ): Promise<Chosen> {
     try {
       return query
-        ? await this.resolveQuery(query, pending)
-        : await this.defaultModel(pending.taskType)
+        ? await this.resolveQuery(query, pending, input, ctx)
+        : await this.defaultModel(pending.taskType, input, ctx)
     } catch (error) {
       ctx.logger.warn({ error }, 'Could not load the MuAPI catalog')
-      return { kind: 'reply', output: reply(CATALOG_UNAVAILABLE_TEXT) }
+      return {
+        kind: 'reply',
+        output: await this.say(input, ctx, CATALOG_UNAVAILABLE),
+      }
     }
   }
 
   private async resolveQuery(
     query: string,
     pending: PendingGeneration,
+    input: SkillInput,
+    ctx: SkillContext,
   ): Promise<Chosen> {
     const resolution = await this.catalog.resolve(query, pending.taskType)
 
@@ -362,21 +546,60 @@ export class GenerationSkill implements Skill {
       case 'ambiguous':
         return {
           kind: 'reply',
-          output: reply(formatAmbiguous(resolution.candidates), {
-            stage: 'pick_model',
-            candidates: resolution.candidates.map(model => model.name),
-            pending,
-          }),
+          output: await this.sayList(
+            input,
+            ctx,
+            'generation.ambiguous',
+            listAmbiguous(resolution.candidates),
+            {
+              stage: 'pick_model',
+              candidates: resolution.candidates.map(model => model.name),
+              pending,
+            },
+          ),
         }
       case 'none':
         return {
           kind: 'reply',
-          output: reply(formatModelNotFound(query, resolution.suggestions)),
+          output: await this.notFound(
+            query,
+            resolution.suggestions,
+            input,
+            ctx,
+          ),
         }
     }
   }
 
-  private async defaultModel(taskType: TaskType): Promise<Chosen> {
+  /** No model by that name; offers the closest ones. */
+  private notFound(
+    query: string,
+    suggestions: CatalogModel[],
+    input: SkillInput,
+    ctx: SkillContext,
+  ): Promise<SkillOutput> {
+    if (suggestions.length > 0) {
+      return this.sayList(
+        input,
+        ctx,
+        'generation.modelNotFound',
+        listModelNotFound(query, suggestions),
+      )
+    }
+
+    const listing = listModelNotFound(query, [])
+    return this.say(input, ctx, {
+      operation: 'generation.modelNotFound',
+      text: renderListing(listing),
+      facts: listing.facts,
+    })
+  }
+
+  private async defaultModel(
+    taskType: TaskType,
+    input: SkillInput,
+    ctx: SkillContext,
+  ): Promise<Chosen> {
     const { defaultModels } = await this.settings.get()
     const name = defaultModels[taskType]
 
@@ -386,7 +609,15 @@ export class GenerationSkill implements Skill {
     const [cheapest] = (await this.catalog.list({ taskType })).sort(
       byPriceThenName,
     )
-    if (!cheapest) return { kind: 'reply', output: reply(NO_MODELS_TEXT) }
+    if (!cheapest) {
+      return {
+        kind: 'reply',
+        output: await this.say(input, ctx, {
+          operation: 'generation.noModels',
+          text: NO_MODELS_TEXT,
+        }),
+      }
+    }
 
     return {
       kind: 'model',
@@ -396,18 +627,25 @@ export class GenerationSkill implements Skill {
   }
 
   /** A model the user picked from a list, by its catalog name. */
-  private async modelNamed(name: string, ctx: SkillContext): Promise<Chosen> {
+  private async modelNamed(
+    name: string,
+    input: SkillInput,
+    ctx: SkillContext,
+  ): Promise<Chosen> {
     try {
       const model = await this.catalog.get(name)
       return model
         ? { kind: 'model', model }
         : {
             kind: 'reply',
-            output: reply(formatModelNotFound(name, [])),
+            output: await this.notFound(name, [], input, ctx),
           }
     } catch (error) {
       ctx.logger.warn({ error }, 'Could not load the MuAPI catalog')
-      return { kind: 'reply', output: reply(CATALOG_UNAVAILABLE_TEXT) }
+      return {
+        kind: 'reply',
+        output: await this.say(input, ctx, CATALOG_UNAVAILABLE),
+      }
     }
   }
 
@@ -424,7 +662,11 @@ export class GenerationSkill implements Skill {
       spec = parseInputSpec(await this.catalog.detail(model.name))
     } catch (error) {
       ctx.logger.warn({ error, model: model.name }, 'Could not load the model')
-      return reply(DETAILS_UNAVAILABLE_TEXT(model.name))
+      return this.say(input, ctx, {
+        operation: 'generation.detailsUnavailable',
+        text: DETAILS_UNAVAILABLE_TEXT(model.name),
+        require: [model.name],
+      })
     }
 
     const fields = spec.fields.filter(
@@ -457,12 +699,18 @@ export class GenerationSkill implements Skill {
           .slice(0, PROMPT_SUMMARY_CHARS),
       })
 
-      if (result.kind !== 'invalid') return this.render(result, pending, note)
+      if (result.kind !== 'invalid') {
+        return this.render(result, pending, input, ctx, note)
+      }
       issues = result.issues
     }
 
     ctx.logger.warn({ model: model.name, issues }, 'Fill stayed invalid')
-    return reply(GIVE_UP_TEXT(model.name))
+    return this.say(input, ctx, {
+      operation: 'generation.invalid',
+      text: GIVE_UP_TEXT(model.name),
+      require: [model.name],
+    })
   }
 
   /**
@@ -512,80 +760,187 @@ export class GenerationSkill implements Skill {
     return values
   }
 
-  /** The reply to a request's outcome, built in code. */
-  private render(
+  /** The reply to a request's outcome: facts built in code, said in the bot's voice. */
+  private async render(
     result: RequestResult,
     pending: PendingGeneration | null,
+    input: SkillInput,
+    ctx: SkillContext,
     note?: string,
-  ): SkillOutput {
-    const withNote = (text: string, followUp?: GenerationFollowUp) =>
-      reply(note ? `${note}\n${text}` : text, followUp ?? null)
-
+  ): Promise<SkillOutput> {
     switch (result.kind) {
-      case 'submitted':
-        return withNote(
-          formatSubmitted(result.job.model, result.job.estimatedCostUsd),
+      case 'submitted': {
+        const { model, estimatedCostUsd } = result.job
+        return this.say(
+          input,
+          ctx,
+          withNoteSay(
+            {
+              operation: 'generation.submitted',
+              text: formatSubmitted(model, estimatedCostUsd),
+              require:
+                estimatedCostUsd === null
+                  ? [model]
+                  : [model, formatUsd(estimatedCostUsd)],
+            },
+            note,
+          ),
         )
-      case 'needs_confirmation':
-        return withNote(
-          formatNeedsConfirmation(
-            result.job.model,
-            result.costUsd,
-            result.note,
+      }
+      case 'needs_confirmation': {
+        const { model } = result.job
+        const text = formatNeedsConfirmation(model, result.costUsd, result.note)
+        return this.say(
+          input,
+          ctx,
+          withNoteSay(
+            {
+              operation: 'generation.priceAsk',
+              text,
+              facts: `This generation costs money, so it waits for the user's go-ahead. Model: ${model}. Estimated cost: about ${formatUsd(result.costUsd)}.${result.note ? ` Note: ${result.note}` : ''} Ask them to reply yes to run it or no to cancel it.`,
+              require: [model, formatUsd(result.costUsd), YES_WORD, NO_WORD],
+            },
+            note,
           ),
           { stage: 'confirm', jobId: result.job.id },
         )
+      }
       case 'preparing':
-        return withNote(formatPreparing(result.job.model))
+        return this.say(
+          input,
+          ctx,
+          withNoteSay(
+            {
+              operation: 'generation.preparing',
+              text: formatPreparing(result.job.model),
+              require: [result.job.model],
+            },
+            note,
+          ),
+        )
       case 'refused':
       case 'error':
-        return withNote(result.message)
-      case 'incapable':
-        return withNote(
-          formatIncapable(result.reasons, result.alternatives),
-          pending && result.alternatives.length > 0
+        return this.refuse(result.message, input, ctx, note)
+      case 'incapable': {
+        if (result.alternatives.length === 0) {
+          return this.say(
+            input,
+            ctx,
+            withNoteSay(
+              {
+                operation: 'generation.incapable',
+                text: result.reasons.join(' '),
+                facts: `The model the user picked cannot do what they asked. Why: ${result.reasons.join(' ')}`,
+              },
+              note,
+            ),
+          )
+        }
+
+        const listing = listIncapable(result.reasons, result.alternatives)
+        return this.sayList(
+          input,
+          ctx,
+          'generation.incapable',
+          {
+            ...listing,
+            head: withNote(listing.head, note),
+            facts: withNote(listing.facts, note),
+          },
+          pending
             ? {
                 stage: 'pick_model',
                 candidates: result.alternatives.map(model => model.name),
                 pending,
               }
-            : undefined,
+            : null,
         )
+      }
       case 'invalid':
-        return withNote(INVALID_TEXT)
+        return this.say(
+          input,
+          ctx,
+          withNoteSay(
+            { operation: 'generation.invalid', text: INVALID_TEXT },
+            note,
+          ),
+        )
     }
   }
 
   // ── confirm, cancel, status ───────────────────────────────────────────────
 
   /** A "yes" with no follow-up: the user's newest job waiting for one. */
-  private async confirmWaiting(input: SkillInput): Promise<SkillOutput> {
+  private async confirmWaiting(
+    input: SkillInput,
+    ctx: SkillContext,
+  ): Promise<SkillOutput> {
     const job = await this.service.pendingConfirmation(
       input.userId,
       input.channelId,
     )
-    if (!job) return reply(NOTHING_WAITING_TEXT)
+    if (!job) return this.nothingWaiting(input, ctx)
 
-    return this.render(await this.service.confirm(job.id, input.userId), null)
+    return this.render(
+      await this.service.confirm(job.id, input.userId),
+      null,
+      input,
+      ctx,
+    )
   }
 
-  private async cancelWaiting(input: SkillInput): Promise<SkillOutput> {
+  private async cancelWaiting(
+    input: SkillInput,
+    ctx: SkillContext,
+  ): Promise<SkillOutput> {
     const job = await this.service.pendingConfirmation(
       input.userId,
       input.channelId,
     )
-    if (!job) return reply(NOTHING_WAITING_TEXT)
+    if (!job) return this.nothingWaiting(input, ctx)
 
-    return this.cancelJob(job.id, input.userId)
+    return this.cancelJob(job.id, input, ctx)
   }
 
-  private async cancelJob(jobId: string, userId: string): Promise<SkillOutput> {
-    const cancelled = await this.service.cancel(jobId, userId)
-    return reply(cancelled ? CANCELLED_TEXT : NOT_CANCELLABLE_TEXT)
+  private nothingWaiting(
+    input: SkillInput,
+    ctx: SkillContext,
+  ): Promise<SkillOutput> {
+    return this.say(input, ctx, {
+      operation: 'generation.nothingWaiting',
+      text: NOTHING_WAITING_TEXT,
+    })
   }
 
-  private async status(input: SkillInput): Promise<SkillOutput> {
+  private async cancelJob(
+    jobId: string,
+    input: SkillInput,
+    ctx: SkillContext,
+  ): Promise<SkillOutput> {
+    const cancelled = await this.service.cancel(jobId, input.userId)
+
+    return cancelled
+      ? this.say(input, ctx, {
+          operation: 'generation.cancelled',
+          text: CANCELLED_TEXT,
+        })
+      : this.say(input, ctx, {
+          operation: 'generation.notCancellable',
+          text: NOT_CANCELLABLE_TEXT,
+        })
+  }
+
+  private async status(
+    input: SkillInput,
+    ctx: SkillContext,
+  ): Promise<SkillOutput> {
     const jobs = await this.service.recent(input.userId, input.channelId)
-    return reply(jobs.length > 0 ? formatJobs(jobs) : NO_JOBS_TEXT)
+
+    return jobs.length > 0
+      ? this.sayList(input, ctx, 'generation.status', listJobs(jobs))
+      : this.say(input, ctx, {
+          operation: 'generation.status',
+          text: NO_JOBS_TEXT,
+        })
   }
 }

@@ -73,6 +73,51 @@ function fit(
   return `${head}${tail}`.slice(0, MAX_REPLY_CHARS)
 }
 
+/**
+ * A list reply: fixed `head` and `tail` text, and a Markdown bullet list built
+ * in code. The reply is voiced by writing a new lead-in and closing line around
+ * the same `items`; the list itself is never written by the model.
+ */
+export interface Listing {
+  head: string
+  /** One Markdown list line per entry, in the order shown. */
+  items: string[]
+  tail: string
+  /** What the list is, for the model that voices the lead-in and closing line. */
+  facts: string
+}
+
+/** Longest lead-in or closing line a voiced listing may carry. */
+const MAX_FRAME_CHARS = 300
+
+const moreItems = (hidden: number) => `\n- …and ${hidden} more`
+
+/** The listing as fixed text, cut with "…and N more" when too long. */
+export const renderListing = ({ head, items, tail }: Listing): string =>
+  fit(`${head}\n`, items, '\n', moreItems, tail ? `\n\n${tail}` : '')
+
+/** The listing under a voiced lead-in and closing line; blank ones keep the fixed text. */
+export function renderVoicedListing(
+  listing: Listing,
+  intro: string,
+  outro: string,
+): string {
+  const head = intro.trim().slice(0, MAX_FRAME_CHARS) || listing.head
+  const tail = outro.trim().slice(0, MAX_FRAME_CHARS) || listing.tail
+
+  return fit(
+    `${head}\n\n`,
+    listing.items,
+    '\n',
+    moreItems,
+    tail ? `\n\n${tail}` : '',
+  )
+}
+
+/** User text, marked as data for the model that voices a reply. */
+export const userText = (text: string) =>
+  `<user_text>${cleanForReply(text)}</user_text>`
+
 /** Counts and lowest prices per family, cheapest first. */
 export function summariseFamilies(models: ListedModel[]): FamilySummary[] {
   const byFamily = new Map<string, FamilySummary>()
@@ -98,68 +143,88 @@ export function summariseFamilies(models: ListedModel[]): FamilySummary[] {
 }
 
 /** No task type and no narrowing: one line per task type. */
-export function formatOverview(models: ListedModel[], query?: string): string {
-  const lines = TASK_TYPES.flatMap(taskType => {
+export function listOverview(models: ListedModel[], query?: string): Listing {
+  const items = TASK_TYPES.flatMap(taskType => {
     const ofType = models.filter(model => model.taskType === taskType)
     if (ofType.length === 0) return []
 
     const lowest = Math.min(...ofType.map(model => model.costUsd))
     return [
-      `- ${taskTypeLabel(taskType)}: ${plural(ofType.length, 'model')}, from ${formatUsd(lowest)}`,
+      `- **${taskTypeLabel(taskType)}**: ${plural(ofType.length, 'model')}, from ${formatUsd(lowest)}`,
     ]
   })
 
   const head = query
-    ? `${plural(models.length, 'model')} match "${cleanForReply(query)}", across these kinds:\n`
-    : 'i can make images and videos with these kinds of models:\n'
+    ? `${plural(models.length, 'model')} match "${cleanForReply(query)}", across these kinds:`
+    : 'i can make images and videos with these kinds of models:'
+  const tail =
+    'ask for a kind ("video edit models") or a name ("flux") and i\'ll list them.'
 
-  return fit(
+  return {
     head,
-    lines,
-    '\n',
-    () => '',
-    '\n\nask for a kind ("video edit models") or a name ("flux") and i\'ll list them.',
-  )
+    items,
+    tail,
+    facts: `The user asked what image and video models exist${query ? `, narrowed to ${userText(query)}` : ''}. There are ${plural(models.length, 'model')}. The list shows each kind of model with its count and lowest price. After it, tell them to ask for a kind ("video edit models") or a name ("flux") to see more.`,
+  }
 }
 
+export const formatOverview = (models: ListedModel[], query?: string) =>
+  renderListing(listOverview(models, query))
+
 /** A task type with too many models to list: its families. */
-export function formatFamilies(
+export function listFamilies(
   models: ListedModel[],
   taskType: TaskType | null,
   query?: string,
-): string {
-  const families = summariseFamilies(models).map(
+): Listing {
+  const families = summariseFamilies(models)
+  const items = families.map(
     entry =>
-      `${entry.family} (${entry.count}, from ${formatUsd(entry.fromUsd)})`,
+      `- **${entry.family}**: ${plural(entry.count, 'model')}, from ${formatUsd(entry.fromUsd)}`,
   )
   const noun = taskType ? `${taskTypeLabel(taskType)} model` : 'model'
   const narrowed = query ? ` matching "${cleanForReply(query)}"` : ''
 
-  return fit(
-    `${plural(models.length, noun)}${narrowed}, by family, cheapest first:\n`,
-    families,
-    ', ',
-    hidden => `, and ${hidden} more`,
-    '\n\nask for a family to see its models.',
-  )
+  return {
+    head: `${plural(models.length, noun)}${narrowed}, by family, cheapest first:`,
+    items,
+    tail: 'ask for a family to see its models.',
+    facts: `The user asked for ${noun}s${query ? ` matching ${userText(query)}` : ''}. There are ${plural(models.length, noun)} in ${plural(families.length, 'family')}, too many to list one by one. The list shows each family with its model count and lowest price, cheapest first. After it, tell them to ask for a family to see its models.`,
+  }
 }
 
-/** Few enough models to list one by one, cheapest first. */
-export function formatModels(
+export const formatFamilies = (
   models: ListedModel[],
   taskType: TaskType | null,
   query?: string,
-): string {
-  const lines = [...models].sort(byPriceThenName).map(model => {
+) => renderListing(listFamilies(models, taskType, query))
+
+/** Few enough models to list one by one, cheapest first. */
+export function listModels(
+  models: ListedModel[],
+  taskType: TaskType | null,
+  query?: string,
+): Listing {
+  const items = [...models].sort(byPriceThenName).map(model => {
     const kind = taskType ? '' : ` (${taskTypeLabel(model.taskType)})`
-    return `- \`${model.name}\`${kind} — ${formatPrice(model)}`
+    return `- **${model.name}**${kind}: ${formatPrice(model)}`
   })
   const what = taskType ? `${taskTypeLabel(taskType)} models` : 'models'
   const narrowed = query ? ` matching "${cleanForReply(query)}"` : ''
-  const head = `${what}${narrowed}:\n`
 
-  return fit(head, lines, '\n', hidden => `\n…and ${hidden} more`, '')
+  return {
+    head: `${what}${narrowed}:`,
+    items,
+    tail: '',
+    facts: `The user asked for ${what}${query ? ` matching ${userText(query)}` : ''}. There are ${plural(models.length, 'model')}. The list shows each one with its price, cheapest first ("from" means the price depends on the settings).`,
+  }
 }
+
+export const formatModels = (
+  models: ListedModel[],
+  taskType: TaskType | null,
+  query?: string,
+) => renderListing(listModels(models, taskType, query))
 
 /** Bigram overlap between two strings, 0 to 1. */
 function similarity(a: string, b: string): number {
@@ -222,6 +287,21 @@ export function formatNoMatch(
     : `i couldn't find any ${what}${narrowed}.`
 }
 
+/** The facts behind {@link formatNoMatch}, for the model that voices it. */
+export function noMatchFacts(
+  taskType: TaskType | null,
+  query: string | null,
+  closest: FamilySummary[],
+): string {
+  const what = taskType ? `${taskTypeLabel(taskType)} models` : 'models'
+  const narrowed = query ? ` matching ${userText(query)}` : ''
+  const names = closest.map(entry => entry.family).join(', ')
+
+  return closest.length > 0
+    ? `No ${what}${narrowed} were found. The closest families are: ${names}. Tell them to ask for one by name to see its models.`
+    : `No ${what}${narrowed} were found.`
+}
+
 // ── making things ───────────────────────────────────────────────────────────
 
 export const EDITING_UNAVAILABLE_TEXT =
@@ -246,27 +326,38 @@ export const GIVE_UP_TEXT = (model: string) =>
 export const DETAILS_UNAVAILABLE_TEXT = (model: string) =>
   `i couldn't load the details for ${model}. try again in a bit.`
 
-const numbered = (models: ListedModel[]) =>
-  models
-    .map(
-      (model, index) => `${index + 1}. ${model.name} (${formatPrice(model)})`,
-    )
-    .join('\n')
+const numberedItems = (models: ListedModel[]) =>
+  models.map(
+    (model, index) => `${index + 1}. **${model.name}**: ${formatPrice(model)}`,
+  )
 
 /** "which one?" over the models a name could mean. */
-export const formatAmbiguous = (candidates: ListedModel[]) =>
-  `which one?\n${numbered(candidates)}`
+export function listAmbiguous(candidates: ListedModel[]): Listing {
+  return {
+    head: 'which one?',
+    items: numberedItems(candidates),
+    tail: '',
+    facts: `The user named a model that could mean several. The list numbers the candidates with their prices. Ask which one they mean; they can reply with its number or its name.`,
+  }
+}
 
 /** The model was not found; offers what is closest. */
-export function formatModelNotFound(
+export function listModelNotFound(
   query: string,
   suggestions: ListedModel[],
-): string {
-  const head = `i couldn't find a model called "${cleanForReply(query)}".`
-  return suggestions.length > 0
-    ? `${head} did you want one of these?\n${numbered(suggestions)}`
-    : head
+): Listing {
+  return {
+    head: `i couldn't find a model called "${cleanForReply(query)}".${suggestions.length > 0 ? ' did you want one of these?' : ''}`,
+    items: numberedItems(suggestions),
+    tail: '',
+    facts: `No model called ${userText(query)} exists.${suggestions.length > 0 ? ' The list numbers the closest ones with their prices. Ask if they meant one of these.' : ''}`,
+  }
 }
+
+export const formatModelNotFound = (
+  query: string,
+  suggestions: ListedModel[],
+) => renderListing(listModelNotFound(query, suggestions))
 
 export const formatSubmitted = (model: string, costUsd: number | null) =>
   `on it: ${model}${costUsd === null ? '' : `, about ${formatUsd(costUsd)}`}. i'll post it here when it's done.`
@@ -282,15 +373,27 @@ export const formatPreparing = (model: string) =>
   `getting the inputs ready for ${model}. i'll post it here when it's done.`
 
 /** Why the model cannot do it, and what could. */
-export function formatIncapable(
+export function listIncapable(
   reasons: string[],
   alternatives: ListedModel[],
-): string {
+): Listing {
   const why = reasons.join(' ')
-  return alternatives.length > 0
-    ? `${why}\nthese could do it, reply with a number:\n${numbered(alternatives)}`
-    : why
+
+  return {
+    head: `${why}\nthese could do it, reply with a number:`,
+    items: numberedItems(alternatives),
+    tail: '',
+    facts: `The model the user picked cannot do what they asked. Why: ${why} The list numbers models that could do it, with prices. Ask them to reply with a number to pick one.`,
+  }
 }
+
+export const formatIncapable = (
+  reasons: string[],
+  alternatives: ListedModel[],
+) =>
+  alternatives.length > 0
+    ? renderListing(listIncapable(reasons, alternatives))
+    : reasons.join(' ')
 
 /** The default model is gone; says which one stands in. */
 export const formatDefaultFallback = (missing: string, used: string) =>
@@ -309,9 +412,9 @@ const STATE_TEXT: Record<JobStatus, string> = {
 }
 
 /** The user's recent jobs, newest first, one line each. */
-export function formatJobs(jobs: GenerationJob[]): string {
-  const lines = jobs.map(job => {
-    const parts = [`${job.model}: ${STATE_TEXT[job.status]}`]
+export function listJobs(jobs: GenerationJob[]): Listing {
+  const items = jobs.map(job => {
+    const parts = [`**${job.model}**: ${STATE_TEXT[job.status]}`]
     if (job.estimatedCostUsd !== null) {
       parts.push(`about ${formatUsd(job.estimatedCostUsd)}`)
     }
@@ -322,11 +425,13 @@ export function formatJobs(jobs: GenerationJob[]): string {
     return `- ${parts.join(' — ')}`
   })
 
-  return fit(
-    'your recent generations here:\n',
-    lines,
-    '\n',
-    hidden => `\nand ${hidden} more`,
-    '',
-  )
+  return {
+    head: 'your recent generations here:',
+    items,
+    tail: '',
+    facts: `The user asked how their generations are going. The list shows their ${plural(jobs.length, 'most recent job')} here, newest first, with each one's state and cost. Do not write links; the list already has them.`,
+  }
 }
+
+export const formatJobs = (jobs: GenerationJob[]) =>
+  renderListing(listJobs(jobs))

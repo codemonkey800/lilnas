@@ -42,8 +42,8 @@ describe('formatOverview', () => {
       model('c', 0.7, 'wan', 'video-to-video'),
     ])
 
-    expect(text).toContain('- text to image: 2 models, from $0.003')
-    expect(text).toContain('- video to video: 1 model, from $0.70')
+    expect(text).toContain('- **text to image**: 2 models, from $0.003')
+    expect(text).toContain('- **video to video**: 1 model, from $0.70')
     expect(text).not.toContain('image to video')
     expect(text).toContain('ask for a kind')
   })
@@ -67,7 +67,9 @@ describe('formatFamilies', () => {
     )
 
     expect(text).toContain('3 text to image models')
-    expect(text).toContain('flux (2, from $0.003), seedream (1, from $0.04)')
+    expect(text).toContain(
+      '- **flux**: 2 models, from $0.003\n- **seedream**: 1 model, from $0.04',
+    )
     expect(text).toMatch(/ask for a family to see its models\.$/)
   })
 
@@ -78,7 +80,7 @@ describe('formatFamilies', () => {
     const text = formatFamilies(models, 'text-to-image')
 
     expect(text.length).toBeLessThanOrEqual(MAX_REPLY_CHARS)
-    expect(text).toMatch(/, and \d+ more\n/)
+    expect(text).toMatch(/\n- …and \d+ more\n\nask for a family/)
   })
 })
 
@@ -94,14 +96,14 @@ describe('formatModels', () => {
 
     expect(text.split('\n')).toEqual([
       'video to video models:',
-      '- `ai-captions` — $0.03',
-      '- `wan2.7-video-edit` — from $0.10',
+      '- **ai-captions**: $0.03',
+      '- **wan2.7-video-edit**: from $0.10',
     ])
   })
 
   it('shows each model`s task type when none was asked for', () => {
     expect(formatModels([model('flux-schnell', 0.003)], null, 'flux')).toBe(
-      'models matching "flux":\n- `flux-schnell` (text to image) — $0.003',
+      'models matching "flux":\n- **flux-schnell** (text to image): $0.003',
     )
   })
 

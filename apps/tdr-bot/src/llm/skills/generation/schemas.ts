@@ -54,6 +54,16 @@ export const FillSchema = z.object({
 
 export type Fill = z.infer<typeof FillSchema>
 
+/** The voiced frame around a list that code inserts: strict-output safe. */
+export const ListReplySchema = z.object({
+  /** One or two short sentences before the list. */
+  intro: z.string(),
+  /** One short line after the list; empty when there is nothing to add. */
+  outro: z.string(),
+})
+
+export type ListReply = z.infer<typeof ListReplySchema>
+
 /** A request waiting on the user's choice of model. */
 export interface PendingGeneration {
   taskType: TaskType

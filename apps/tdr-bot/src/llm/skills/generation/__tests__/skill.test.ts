@@ -84,6 +84,10 @@ const setup = (models: MuapiModel[] | Error = recorded) => {
   }
 }
 
+/** The plan and fill calls; replies are voiced with the chat role. */
+const workCalls = (llm: FakeLlmClient) =>
+  llm.calls.filter(call => call.role === 'generation')
+
 const textOf = (output: { messages: BaseMessage[] }) =>
   String(output.messages[0].content)
 
@@ -131,8 +135,8 @@ describe('GenerationSkill', () => {
 
       await run('make a cat')
 
-      expect(llm.calls).toHaveLength(1)
-      const call = llm.calls[0]
+      expect(workCalls(llm)).toHaveLength(1)
+      const call = workCalls(llm)[0]
       expect(call.operation).toBe('generation.plan')
       expect(call.role).toBe('generation')
       expect(call.overrides?.timeoutMs).toBe(30000)
@@ -154,7 +158,9 @@ describe('GenerationSkill', () => {
 
       await run('now', { history })
 
-      const sent = llm.calls[0].messages.slice(1, -1).map(m => m.content)
+      const sent = workCalls(llm)[0]
+        .messages.slice(1, -1)
+        .map(m => m.content)
       expect(sent).toEqual(['two', 'three', 'four'])
     })
 
@@ -180,7 +186,7 @@ describe('GenerationSkill', () => {
         replyTo: { messageId: 'r', content: 'a cat\nsleeping', fromBot: false },
       })
 
-      const system = String(llm.calls[0].messages[0].content)
+      const system = String(workCalls(llm)[0].messages[0].content)
       expect(system).toContain('The message has 1 image attached.')
       expect(system).toContain(
         'a reply to a message from another user, which says: "a cat sleeping"',
@@ -194,7 +200,7 @@ describe('GenerationSkill', () => {
 
       await run('hello')
 
-      expect(String(llm.calls[0].messages[0].content)).not.toMatch(
+      expect(String(workCalls(llm)[0].messages[0].content)).not.toMatch(
         /The message (has|replies)|is a reply to/,
       )
     })
@@ -218,18 +224,18 @@ describe('GenerationSkill', () => {
       const text = textOf(await t.run('what models'))
 
       expect(text.length).toBeLessThanOrEqual(MAX_REPLY_CHARS)
-      expect(t.llm.calls).toHaveLength(1) // the plan only; no LLM writes the answer
+      expect(workCalls(t.llm)).toHaveLength(1) // the plan only; no LLM writes the answer
       return text
     }
 
     it('with no task type and no query: a line per task type', async () => {
       const text = await list({})
 
-      expect(text).toContain('- text to image: 7 models, from $0.003')
-      expect(text).toContain('- image to image: 5 models, from $0.0078')
-      expect(text).toContain('- text to video: 6 models, from $0.016')
-      expect(text).toContain('- image to video: 7 models, from $0.06')
-      expect(text).toContain('- video to video: 7 models, from $0.03')
+      expect(text).toContain('- **text to image**: 7 models, from $0.003')
+      expect(text).toContain('- **image to image**: 5 models, from $0.0078')
+      expect(text).toContain('- **text to video**: 6 models, from $0.016')
+      expect(text).toContain('- **image to video**: 7 models, from $0.06')
+      expect(text).toContain('- **video to video**: 7 models, from $0.03')
       expect(text).toContain('ask for a kind')
       expect(text).not.toContain('3d')
     })
@@ -239,9 +245,9 @@ describe('GenerationSkill', () => {
       const lines = text.split('\n')
 
       expect(lines[0]).toBe('text to image models:')
-      expect(lines[1]).toBe('- `flux-schnell` — from $0.003')
+      expect(lines[1]).toBe('- **flux-schnell**: from $0.003')
       expect(lines).toHaveLength(8)
-      expect(lines.at(-1)).toBe('- `flux-2-flex` — from $0.09')
+      expect(lines.at(-1)).toBe('- **flux-2-flex**: from $0.09')
     })
 
     it('with a task type of more than 15 models: families, cheapest first', async () => {
@@ -252,10 +258,13 @@ describe('GenerationSkill', () => {
 
       expect(text).toContain('40 text to image models, by family')
       expect(text).toContain(
-        'alpha (14, from $0.001), beta (13, from $0.002), gamma (13, from $0.003)',
+        [
+          '- **alpha**: 14 models, from $0.001',
+          '- **beta**: 13 models, from $0.002',
+          '- **gamma**: 13 models, from $0.003',
+        ].join('\n'),
       )
       expect(text).toContain('ask for a family to see its models')
-      expect(text).not.toContain('`')
     })
 
     it('with a family name as the query: the models of that family', async () => {
@@ -266,7 +275,7 @@ describe('GenerationSkill', () => {
 
       expect(text.split('\n')).toHaveLength(14)
       expect(text).toMatch(
-        /^text to image models matching "beta":\n- `beta-image-1`/,
+        /^text to image models matching "beta":\n- \*\*beta-image-1\*\*/,
       )
     })
 
@@ -274,7 +283,7 @@ describe('GenerationSkill', () => {
       const text = await list({ listQuery: 'flux' })
 
       expect(text).toContain('models matching "flux":')
-      expect(text).toContain('- `flux-schnell` (text to image) — from $0.003')
+      expect(text).toContain('- **flux-schnell** (text to image): from $0.003')
       expect(text).toContain('(video to video)')
       expect(text).not.toContain('flux-3-image-to-image') // coming soon
     })
@@ -285,14 +294,14 @@ describe('GenerationSkill', () => {
         listQuery: 'happy horse',
       })
 
-      expect(text).toContain('- `happy-horse-1.1-video-edit` — from $0.70')
+      expect(text).toContain('- **happy-horse-1.1-video-edit**: from $0.70')
       expect(text).not.toContain('wan2.7')
     })
 
     it('takes the model the user named when there is no list query', async () => {
       const text = await list({ modelQuery: 'flux schnell' })
 
-      expect(text).toContain('`flux-schnell`')
+      expect(text).toContain('**flux-schnell**')
     })
 
     it('ignores price words in the list query', async () => {
@@ -305,7 +314,7 @@ describe('GenerationSkill', () => {
       const text = await list({ listQuery: 'image' }, manyImageModels(40))
 
       expect(text).toContain('40 models match "image"')
-      expect(text).toContain('- text to image: 40 models')
+      expect(text).toContain('- **text to image**: 40 models')
     })
 
     it('says so and names the closest families when nothing matches', async () => {
