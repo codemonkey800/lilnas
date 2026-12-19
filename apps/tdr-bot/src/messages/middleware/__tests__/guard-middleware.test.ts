@@ -90,4 +90,60 @@ describe('GuardMiddleware', () => {
 
     expect(middleware.process(message)).toBe(false)
   })
+
+  describe('DISCORD_TEST_BOT_IDS allowlist', () => {
+    const original = process.env.DISCORD_TEST_BOT_IDS
+
+    afterEach(() => {
+      if (original === undefined) delete process.env.DISCORD_TEST_BOT_IDS
+      else process.env.DISCORD_TEST_BOT_IDS = original
+    })
+
+    function botMessage(id: string) {
+      return createMockMessage({
+        author: { id, bot: true, displayName: 'Bot' },
+        system: false,
+      }) as Message
+    }
+
+    it('lets an allowlisted bot through', async () => {
+      process.env.DISCORD_TEST_BOT_IDS = ' tester-1 , tester-2 '
+      const guarded = await build(makeClient())
+
+      expect(guarded.process(botMessage('tester-1'))).toBe(true)
+      expect(guarded.process(botMessage('tester-2'))).toBe(true)
+    })
+
+    it('still blocks bots that are not on the list', async () => {
+      process.env.DISCORD_TEST_BOT_IDS = 'tester-1'
+      const guarded = await build(makeClient())
+
+      expect(guarded.process(botMessage('other-bot'))).toBe(false)
+    })
+
+    it('blocks every bot when the variable is unset', async () => {
+      delete process.env.DISCORD_TEST_BOT_IDS
+      const guarded = await build(makeClient())
+
+      expect(guarded.process(botMessage('tester-1'))).toBe(false)
+    })
+
+    it('blocks its own messages even when its id is allowlisted', async () => {
+      process.env.DISCORD_TEST_BOT_IDS = 'bot-id-123'
+      const guarded = await build(makeClient('bot-id-123'))
+
+      expect(guarded.process(botMessage('bot-id-123'))).toBe(false)
+    })
+
+    it('blocks system messages from an allowlisted bot', async () => {
+      process.env.DISCORD_TEST_BOT_IDS = 'tester-1'
+      const guarded = await build(makeClient())
+      const message = createMockMessage({
+        author: { id: 'tester-1', bot: true, displayName: 'Tester' },
+        system: true,
+      }) as Message
+
+      expect(guarded.process(message)).toBe(false)
+    })
+  })
 })
