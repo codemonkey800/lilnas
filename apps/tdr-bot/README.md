@@ -133,6 +133,62 @@ default (`src/main.ts`). Conversations are lost on restart.
   files skip. A run fails if it spends more than `MAX_RUN_COST_USD`
   ($0.50, in `src/llm/testing/live/live-env.ts`).
 
+## AI end-to-end testing
+
+`pnpm ai-test` lets an agent check tdr-bot's behavior in Discord itself. A
+second bot, **TDR Bot Tester**, posts a message in the dev guild's
+`#tdr-bot-chat`. The script collects tdr-bot's replies and prints them as
+JSON.
+
+### Setup (once)
+
+- The tester's token goes in `apps/tdr-bot/.env` as `DISCORD_TESTER_TOKEN`
+  (from 1Password: `op read "op://lilnas/Discord - TDR Bot Tester/Bot Token"`).
+- Its user id goes in `apps/tdr-bot/.env.dev` as `DISCORD_TEST_BOT_IDS`.
+  `GuardMiddleware` normally drops every bot message. It lets ids on this
+  comma-separated list through, but never tdr-bot's own messages.
+- The tester app needs **Message Content Intent** turned on in the Developer
+  Portal, or login fails with "Used disallowed intents".
+- The tester is dev-only. Never set `DISCORD_TEST_BOT_IDS` in `.env.prod`.
+
+### The loop
+
+1. Start the dev stack:
+   `docker compose -p lilnas-dev -f apps/tdr-bot/deploy.dev.yml up -d`
+2. Send a message: `pnpm ai-test "what's 2+2?"`
+3. Read the JSON, and the bot's logs if needed:
+   `docker compose -p lilnas-dev -f apps/tdr-bot/deploy.dev.yml logs tdr-dev`
+4. Fix the code (the dev container hot-reloads), then repeat from step 2.
+
+```bash
+pnpm ai-test "what's 2+2?"                        # @mentions tdr-bot by default
+pnpm ai-test --no-mention "is the sky blue?"      # verbatim; replies in #tdr-bot-chat because of the ?
+pnpm ai-test --no-mention --expect-none "hello"   # passes only if tdr-bot stays silent
+pnpm ai-test --reply-to <messageId> "and then?"   # reply to an earlier message
+pnpm ai-test --file ./cat.png "what is this?"     # attach a file (repeatable)
+pnpm ai-test --help                               # --channel, --idle, --timeout
+```
+
+The script stops once there has been no new reply or edit for `--idle`
+seconds (default 10), or after `--timeout` seconds (default 120). The JSON
+contains:
+
+- `sent`: the message sent (id, content, url)
+- `replies`: tdr-bot's replies (content, embeds, attachment URLs, reactions,
+  `msSinceSent`, `edited`)
+- `reactionsOnSent`: reactions tdr-bot added to the message sent
+- `elapsedMs`
+
+| Exit code | Meaning                                                        |
+| --------- | -------------------------------------------------------------- |
+| 0         | tdr-bot replied (with `--expect-none`: it stayed silent)       |
+| 1         | No reply before the timeout (with `--expect-none`: it replied) |
+| 2         | Setup error: missing token, channel not found, login failed    |
+
+The tester's messages become part of tdr-bot's dev conversation history for
+the channel. To start fresh, `tsx scripts/clear-chats.ts` recreates the dev
+channels, which gives them new ids and a new conversation.
+
 ## Emoji dictionary
 
 The `emoji_dictionary` table (`src/db/schema.ts`) is the source of truth for

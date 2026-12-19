@@ -31,6 +31,7 @@
     "start:backend": "node dist/main",
     "start:frontend": "node frontend/apps/tdr-bot/server.js",
     "start:migrate": "node dist/db/migrate.js",
+    "ai-test": "tsx scripts/ai-test.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
