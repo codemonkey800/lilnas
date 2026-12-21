@@ -2135,11 +2135,159 @@ phases:
           Provides: voiced generation replies with bullet-list listings; provider words ignored
           in listing queries; the dev bot running the fix.
           Proven by: the new tests, and the health output from the restarted dev bot.
+      - id: T37
+        title: 'Fix from H3 testing: generation results reply to the message that asked for them'
+        after:
+          - T24
+          - T36
+        files:
+          - apps/tdr-bot/src/llm/skills/skill.interface.ts
+          - apps/tdr-bot/src/llm/graph/
+          - apps/tdr-bot/src/messages/llm/
+          - apps/tdr-bot/src/messages/handlers/
+          - apps/tdr-bot/src/llm/skills/generation/
+          - apps/tdr-bot/src/generation/delivery/__tests__/
+          - apps/tdr-bot/deploy.dev.yml
+        status: todo
+        body: |-
+          The owner tried the dev bot during H3 and found that generation results do not reply
+          to the message that requested them (review finding F20). The finished image or video,
+          and the failure and timeout notices, arrive as plain channel messages; only the
+          immediate "on it" reply is a Discord reply. Fix it, then put the dev bot on the fixed
+          commit and check it for real. The push (T25) waits for this task.
+
+          **Cause.** The delivery side is already right:
+          `apps/tdr-bot/src/generation/delivery/generation-delivery.service.ts` sends results,
+          failures and notices with `replyTo: job.requestMessageId` and
+          `reply: { messageReference, failIfNotExists: false }`, and `GenerationService.request`
+          (`apps/tdr-bot/src/generation/service/generation.service.ts`) stores
+          `draft.requestMessageId ?? null` on the job row. But the generation skill
+          (`apps/tdr-bot/src/llm/skills/generation/skill.ts`) never sets `requestMessageId` on
+          the draft, and it cannot: `SkillInput`
+          (`apps/tdr-bot/src/llm/skills/skill.interface.ts`) carries no Discord message id.
+
+          **1. Carry the triggering message's id to the skills.** Add an optional field to
+          `SkillInput`:
+          ```ts
+          /** Discord id of the message this turn answers; absent outside Discord. */
+          messageId?: string
+          ```
+          (`SkillInput.replyTo` already means "the message this one replies to", so do not reuse
+          that name.) Pass it the way `channelId`, `media` and `replyTo` flow today:
+          - `apps/tdr-bot/src/messages/handlers/chat.handler.ts` passes `message.id` to
+            `this.llm.sendMessage({ … })`
+          - `sendMessage` in `apps/tdr-bot/src/messages/llm/llm-orchestration.service.ts` takes
+            it as an optional parameter (document it in the JSDoc) and puts it in the
+            `this.app.invoke` input
+          - `apps/tdr-bot/src/llm/graph/state.ts` gets an untracked (not checkpointed) value for
+            it, like `media` and `replyTo`
+          - `toSkillInput` in `apps/tdr-bot/src/llm/graph/build-graph.ts` copies it
+          Keep it optional end to end: the graph-test stdin loop
+          (`apps/tdr-bot/src/graph-test.module.ts`) and the other skills' tests build inputs
+          without one and must keep compiling unchanged.
+
+          **2. Set it on every job the skill creates.** Decided: a result always replies to the
+          **original request message**, on every path, never to the "yes" or the model pick.
+          - Direct path: the `this.service.request({ … })` call in `skill.ts` passes
+            `requestMessageId: input.messageId`.
+          - Confirm after a price ask (`stage: 'confirm'`, and the late "yes" that goes through
+            `confirmWaiting`): the job row was created by the original request, so it already
+            holds that message's id once the direct path sets it; `service.confirm` must not
+            change it. Do not edit `apps/tdr-bot/src/generation/service/`.
+          - Pick a model (`stage: 'pick_model'`): the job is created in the follow-up turn, so
+            the original id has to travel with the follow-up. Add an optional
+            `requestMessageId` to `PendingGeneration`
+            (`apps/tdr-bot/src/llm/skills/generation/schemas.ts`), set it when the skill asks
+            "which one?", and use it when the pick creates the job. A follow-up saved before
+            this change has no such field: fall back to the pick message's own id, and
+            `isGenerationFollowUp` must still accept the old shape.
+          If the code forces a different choice, keep it consistent across the three paths and
+          say which one and why in your result.
+
+          **3. Keep the deleted-message fallback.** `failIfNotExists: false` stays, and a job
+          with `requestMessageId: null` still sends a plain message.
+
+          Do not change the text of any reply, the database schema, or
+          `apps/tdr-bot/src/generation/` outside `delivery/__tests__/`. If type-check or a test
+          forces an edit to a file outside your `files` (as a metrics list did for an earlier
+          fix), make the smallest edit and name the file in your result.
+
+          **Tests** (unit, in the package's style, LLM and services faked as the neighbouring
+          tests do):
+          - `chat.handler` passes the Discord message's id to `sendMessage`
+            (`apps/tdr-bot/src/messages/handlers/__tests__/chat-handler.test.ts`)
+          - the id given to the graph reaches the skill's `SkillInput.messageId`, and is
+            absent when none was given (`apps/tdr-bot/src/llm/graph/__tests__/build-graph.test.ts`)
+          - the generation skill (`apps/tdr-bot/src/llm/skills/generation/__tests__/`): the
+            direct path's draft carries `requestMessageId` equal to the input's `messageId`; a
+            pick-a-model follow-up creates the job with the original request's id, not the
+            pick message's; an old `pick_model` follow-up without the field falls back to the
+            pick message's id; a "yes" calls `confirm` and creates no second job
+          - delivery (`apps/tdr-bot/src/generation/delivery/__tests__/generation-delivery.service.test.ts`
+            already asserts `reply: { messageReference: 'req1', failIfNotExists: false }`):
+            make sure a finished result, the links fallback for files too large, a failure and
+            a `notify` notice each have a test that asserts the reply, and that a job with no
+            `requestMessageId` sends without one. Add only what is missing.
+
+          **Then restart the dev bot on this commit and check it in Discord** (commit first;
+          the trial checkout is a separate worktree of this repository). The trial checkout
+          has its own gitignored `apps/tdr-bot/.env.dev`, which already holds
+          `DISCORD_TEST_BOT_IDS=1583203573058109442` and has the tester's id in
+          `GENERATION_ALLOWED_USER_IDS`: leave that file as it is.
+          ```bash
+          TRIAL=/home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi
+          git -C "$TRIAL" checkout --detach "$(git rev-parse HEAD)"
+          docker compose -p lilnas-dev -f "$TRIAL/apps/tdr-bot/deploy.dev.yml" up -d
+          docker restart lilnas-tdr-dev
+          ```
+          Wait for `lilnas-tdr-dev` to be healthy and for
+          `curl -s http://127.0.0.1:8091/api/generation/health` to show `configured: true`,
+          `sandbox: true`, `pollerRunning: true`. If the logs show
+          "Can't resolve '@lilnas/ui'", run
+          `docker exec lilnas-tdr-dev sh -c 'pnpm --filter @lilnas/ui build'` and restart again.
+          Never run compose against the `lilnas` project (production).
+
+          Read `plugins/lilnas/skills/tdr-bot-test/SKILL.md` and follow it. `pnpm ai-test`
+          posts as a dev-only tester bot in the dev guild and prints tdr-bot's messages as
+          JSON (`sent.id`, and for each entry of `replies` its `id`, `content`, `attachments`
+          and `replyTo`). Always run it from `/home/jeremy/lilnas/apps/tdr-bot` (the main
+          checkout, which holds the tester's token; never print that directory's `.env`). The
+          dev bot uses a sandbox key: results are mock outputs and nothing is charged.
+          - Direct path:
+            `pnpm ai-test --idle 60 --timeout 300 "generate an image of a red fox in snow"`.
+            Expect exit 0 and at least two entries in `replies`: the "on it" reply and, later,
+            the result (it has an attachment or a `storage.lilnas.io/generations/` link). The
+            result's `replyTo` must equal `sent.id`.
+          - Price ask: send a request the bot prices at $0.25 or more (a 10 second video on a
+            costlier model; try up to three wordings until it asks), then
+            `pnpm ai-test --idle 60 --timeout 600 "yes"`. The result that arrives in the second
+            call's `replies` must have `replyTo` equal to the **first** call's `sent.id`. If no
+            wording gets a price ask, or the sandbox job does not finish in time, say so and
+            report what you saw; do not count it as a pass.
+          - If a result has `replyTo: null` or the wrong id, read
+            `docker logs --since 5m lilnas-tdr-dev` and fix the code before finishing.
+          Leave the dev bot running on the fixed commit.
+
+          Report: which message a result replies to on each of the three paths; any file
+          edited outside `files`; the trial checkout's commit and the health output; for each
+          `ai-test` call the `sent.id` and the result's `id` and `replyTo`; and what the owner
+          should retest in the dev guild before approving H3 (an image request: the image
+          arrives as a reply to their message; a priced request answered "yes": the result
+          replies to the request, not to the "yes"; a request that fails, if they can cause
+          one: the failure notice is a reply too). Put anything that did not pass under
+          `defects:`.
+
+          Provides: `SkillInput.messageId`; `requestMessageId` set on every job the generation
+          skill creates, so results, failures and notices reply to the original request; the
+          dev bot running the fix.
+          Proven by: the new tests, and the `ai-test` output where the delayed result's
+          `replyTo` equals the request's `sent.id`.
       - id: T25
         title: Push 1 to main, watch the deploy, verify production
         after:
           - H3
           - T36
+          - T37
         files:
           - apps/tdr-bot/deploy.dev.yml
         status: todo
@@ -2313,7 +2461,10 @@ phases:
 
           What exists: the plan step (`PlanSchema`, `generation.plan`), model resolution, the
           fill step (`generation.fill`), the replies, and the `confirm` and `pick_model`
-          follow-ups. New collaborators:
+          follow-ups. Every draft the skill sends to `GenerationService.request` carries
+          `requestMessageId` (from `SkillInput.messageId`, or the id kept on the `pick_model`
+          follow-up), so results reply to the message that asked: keep that on every path you
+          add or change, and cover it in a test. New collaborators:
           - `GenerationInputResolver.available({ text, media, replyTo, history, channelId, userId })`
             (`apps/tdr-bot/src/generation/inputs/generation-input-resolver.service.ts`) returns
             `GenerationInput[]` with refs `A1…` (attachments), `R1…` (on the replied-to
@@ -2410,7 +2561,9 @@ phases:
             the file is H.264 MP4 and is deleted after one day.
           - `GenerationService`, `GenerationDraft`, `RequestResult`
             (`apps/tdr-bot/src/generation/service/generation.service.ts`): today `request`
-            refuses an input of `kind: 'page'` with "not supported yet"
+            refuses an input of `kind: 'page'` with "not supported yet". The job row stores
+            the draft's `requestMessageId`, which delivery replies to; a `preparing` row must
+            keep it, so the price question and the result reply to the message that asked
           - `GenerationInputResolver.ready(inputs)` for the video's length once it is on our
             storage
           - `GenerationDeliveryService.notify(job, text, followUp?)`
@@ -2484,7 +2637,9 @@ phases:
             resolution; the capability check; the fill step; the `confirm` and `pick_model`
             follow-ups
           - `GenerationService` (`apps/tdr-bot/src/generation/service/generation.service.ts`):
-            `request(draft)`, `confirm`, `cancel`, `continuePrepared`; a job row per request
+            `request(draft)`, `confirm`, `cancel`, `continuePrepared`; a job row per request.
+            A row stores the draft's `requestMessageId` and delivery replies to it: every
+            step's row in a chain carries the id of the one message that asked for the chain
           - `generation_jobs` has `chainId`, `stepIndex`, the status `waiting` and an input
             source `step` (`GenerationInput` with `source: 'step'`, `jobId`, `outputIndex`, no
             `url` until the earlier step is done)

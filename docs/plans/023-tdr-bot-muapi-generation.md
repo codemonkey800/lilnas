@@ -224,6 +224,35 @@ Research on 2026-12-12, so a cleared context does not lose it.
 - **Follow-ups not in this run:** Prometheus counters and a Grafana panel; the `generations`
   bucket in `infra/init-minio.sh` for the dev MinIO; audio and lipsync models.
 
+### State on 2026-12-21 (read this first; the 2026-12-12 sections below are history)
+- The owner started the run with tasks on `sonnet` at high effort, 4 in parallel, reviewer
+  `strong` (not `frontier` as first written). Phases 1 and 2 are done and reviewed (R1 to R5
+  fixed the P1 findings; P2 findings F3 to F23 are noted, not fixed, F20 excepted).
+- Phase 3: T24 and T36 done; H3 open at round 1 (gated); T37 dispatched on 2026-12-21 and
+  running when this was written; T25 pending, `after` H3, T36, T37. Phases 4 and 5 pending.
+- Requests now come from the parent session `ede26a25-52b8-4c16-acb3-182ecc38003c`, acting for
+  the owner, and it expects a reply in this chat. The last one (add T37) is answered. Next
+  expected step, not mine: T37 reports, the owner retests on the dev bot, then approves H3.
+  If T37 fails or reports `defects:`, check its notes before anything lets T25 run.
+- No change request is open (C1 was resolved with T35 on 2026-12-12). The uncommitted mockup
+  edits I flagged in the run worktree on 2026-12-12 are gone; the worktree was clean on
+  2026-12-21 apart from the plan files, which the runner commits as "record plan edits".
+- T37 facts worth keeping: `SkillInput.replyTo` already means "the message this one replies
+  to", so the new field is `messageId`. Delivery tests already assert
+  `reply: { messageReference, failIfNotExists: false }`; `GenerationService.confirm` takes no
+  message id, which is why the confirm path replies to the original request without a service
+  change. T37 may not edit `apps/tdr-bot/src/generation/service/`.
+- T36 had to edit `apps/tdr-bot/src/llm/observability/llm-metrics.service.ts` (its test needs
+  every `operation:` literal listed in `OPERATIONS`); a later skill task that adds an LLM
+  operation will hit the same file, so list it in `files` when writing one.
+- `pnpm ai-test` (run from `/home/jeremy/lilnas/apps/tdr-bot`, skill
+  `plugins/lilnas/skills/tdr-bot-test/SKILL.md`) records every message tdr-bot posts after the
+  sent one, with each one's `replyTo`, so it can check delayed results; use `--idle 60` for
+  generation. The dev container does not build `@lilnas/ui`
+  (`apps/tdr-bot/scripts/dev-container.sh`), so a fresh trial checkout needs
+  `docker exec lilnas-tdr-dev sh -c 'pnpm --filter @lilnas/ui build'` and a restart.
+- The owner's instructions ask for Nexus sub-sessions, not native subagents, when delegating.
+
 ### State of the plan (2026-12-12)
 - Written by the planner session `54172a05-ee53-4adc-a4d4-54d911f40e65` from the brief of chat
   session `6010ca9b-8328-44a4-b466-cf852d290167` ("ComfyUI Natural Language Workflows"), which
@@ -248,6 +277,31 @@ before Start. If he changes one, these are the tasks to edit:
 - New role `generation` (T12); rolling 24 h cap; 2 and 4 jobs in flight; 30-day expiry; the
   five default models; separate `MUAPI_SANDBOX_API_KEY`; the trial checkout path
   `/home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi`.
+
+### Fix tasks added during H3 (phase 3)
+- H3's checkpoint has stayed open at round 1 since 2026-12-14; `nexus_run_resolve_checkpoint`
+  refuses request_changes on it (no mockup comments), so fixes from the owner's testing are
+  added by the planner as phase 3 tasks that T25 lists in `after`. H3 is never closed or
+  reopened: the owner retests on the dev bot and approves the same card. T25 needs H3 and every
+  fix task, so approving early does not push before a fix lands, but it does skip the retest.
+- While the run is `waiting_for_human` the runner does not re-read the plan, and
+  `nexus_run_control` `resume` is refused. `pause` then `resume` wakes it: it re-reads the plan
+  and dispatches the new task (done for T37 on 2026-12-21; H3 stayed open).
+- T36 (2026-12-17, done, 807b40a8): voiced replies, bullet listings, provider words ignored.
+- T37 (2026-12-21, from parent session `ede26a25-52b8-4c16-acb3-182ecc38003c` for the owner;
+  review finding F20): results did not reply to the request because the skill never set
+  `requestMessageId` and `SkillInput` had no message id. T37 adds optional
+  `SkillInput.messageId` (chat handler → `sendMessage` → graph state → `toSkillInput`) and sets
+  it on every draft. Planner decision: a result always replies to the original request, also
+  after a "yes" or a model pick (the confirm row already holds that id; `pick_model` carries it
+  in `PendingGeneration`). T27, T28 and T29 got a line to keep the id on the paths they add.
+- Phase 3's review runs at the end of the phase, after T25, so T36 and T37 reach production
+  before the reviewer reads them. Their own tests and the checks are the gate.
+- Since T36: `main` is merged into the run branch as 0d69ebb4 (brings b7c6fae5, the test-bot
+  allowlist in the message guard, and `pnpm ai-test`). The trial checkout's `.env.dev` holds
+  `DISCORD_TEST_BOT_IDS=1583203573058109442` and the tester id in
+  `GENERATION_ALLOWED_USER_IDS`; both stay. T25's precheck "diff touches only
+  `apps/tdr-bot/**` and `docs/**`" is against `origin/main`, so the merge does not break it.
 
 ### Options ruled out, and why
 - **A free tool loop for the skill** (search, inspect, estimate, submit as LLM tools): harder
