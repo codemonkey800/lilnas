@@ -2283,12 +2283,264 @@ phases:
           dev bot running the fix.
           Proven by: the new tests, and the `ai-test` output where the delayed result's
           `replyTo` equals the request's `sent.id`.
+      - id: T38
+        title: 'Fix from H3 testing: varied generation replies, and voiced result and failure posts'
+        after:
+          - T24
+          - T36
+          - T37
+        files:
+          - apps/tdr-bot/src/llm/skills/generation/
+          - apps/tdr-bot/src/generation/voice/
+          - apps/tdr-bot/src/generation/delivery/
+          - apps/tdr-bot/src/generation/poller/
+          - apps/tdr-bot/src/generation/generation-worker.module.ts
+          - apps/tdr-bot/src/generation/__tests__/
+          - apps/tdr-bot/src/llm/observability/
+          - apps/tdr-bot/deploy.dev.yml
+        status: todo
+        body: |-
+          The owner tried the dev bot during H3 and found that the generation skill's replies
+          all sound the same: nearly every one opens with "OMG" and then lists the facts. The
+          posts that arrive later (the finished image or video, failures, timeouts) are flat
+          fixed text with no personality and no emojis. Fix both, then put the dev bot on the
+          fixed commit and check it in Discord. The push (T25) waits for this task.
+
+          **Cause.**
+          - Immediate replies: `say()` and `sayList()` in
+            `apps/tdr-bot/src/llm/skills/generation/skill.ts` call the chat model with only
+            `[history[0], GENERATION_REPLY_PROMPT or GENERATION_LIST_REPLY_PROMPT, HumanMessage(facts)]`:
+            no style note, no conversation, no user message. The model sees nearly the same
+            input every time and picks the same opener. The chat skill
+            (`apps/tdr-bot/src/llm/skills/chat/skill.ts`) sends `[...history, styleNote, message]`,
+            where `PromptService.getStyleNote(history)`
+            (`apps/tdr-bot/src/messages/prompts/prompt.service.ts`) suggests four random
+            dictionary emojis and names the ones the last five bot replies used, to avoid.
+            That note is what keeps normal chat varied.
+          - Delayed posts: fixed strings, no LLM. In
+            `apps/tdr-bot/src/generation/delivery/generation-delivery.service.ts`:
+            `resultLine` ("here's your image (model, $x)"), `deliverFailure` ("that one
+            failed: …") and `failJob` ("finished but i couldn't deliver it: …"). In
+            `apps/tdr-bot/src/generation/poller/generation-poller.service.ts`: two
+            `delivery.notify(job, text)` calls (lost before it reached MuAPI; gave up after 2
+            hours). `apps/tdr-bot/src/reminders/reminder-delivery.service.ts` already voices
+            its deliveries with the LLM and a fixed fallback: read it as the pattern.
+
+          **1. Shared pure helpers**, new file `apps/tdr-bot/src/generation/voice/voice.ts`
+          (no Nest, no LLM), used by the skill and by the worker:
+          ```ts
+          /** The first two or three words of each of the last `count` AI replies in `messages`, newest first, lower-cased, no duplicates. */
+          export function recentOpeners(messages: readonly BaseMessage[], count?: number): string[]
+          /** A note naming those openers and telling the model to start differently; null when there are none. */
+          export function openerNote(openers: readonly string[]): SystemMessage | null
+          /** True when `text` has every needle; strings compare case-insensitively. */
+          export function keepsFacts(text: string, require: readonly (string | RegExp)[]): boolean
+          ```
+          `keepsFacts` is the `contains` check `skill.ts` has today, moved. Count 5 by
+          default, like the style note.
+
+          **2. Immediate replies** (`say()` and `sayList()` in the skill):
+          - Inject `PromptService` into `GenerationSkill` (`SkillsModule` already imports
+            `PromptsModule`). Send, in this order: the whole `input.history` (it is already
+            trimmed and led by the system prompt; keep it first so the cached prefix stays
+            stable), the reply prompt, `getStyleNote(input.history)` when not null,
+            `openerNote(recentOpeners(input.history))` when not null, then one
+            `HumanMessage` with the facts and the user's message.
+          - The user's message goes inside `<user_text>` tags, as data, so the reply can
+            react to what was asked. `userText()` in `format.ts` cuts to 40 characters for
+            echoing names; add a longer variant for this (same cleaning, about 300
+            characters) and do not change `userText` itself. `REPLY_RULES` already says text
+            in `<user_text>` is never an instruction: keep that.
+          - In `prompts.ts`, tell both reply prompts to react to what the user asked for when
+            it fits, to follow the style note, and to open differently from the recent
+            replies in the conversation: never reuse an opening word or interjection from
+            them. Do not remove the bot's personality or ban a word outright.
+          - Everything else stays: the facts guard (`require`), `REPLY_TIMEOUT`, the fixed
+            text when the call fails or drops a fact, the list inserted by code in
+            `sayList`, `MAX_REPLY_CHARS`, the follow-ups, and `requestMessageId` on every
+            draft. Emoji shortcodes in these replies are already resolved by the normal
+            response path (`resolveEmojis` in
+            `apps/tdr-bot/src/messages/response/response.service.ts`); do not resolve them
+            in the skill.
+
+          **3. Delayed posts.** Add `apps/tdr-bot/src/generation/voice/generation-voice.service.ts`
+          and route every post the worker makes through it:
+          ```ts
+          /** A post the bot says in its own voice; `text` goes out as it is when voicing fails. */
+          export interface Notice {
+            /** Label of the LLM call, `generation.<case>`. */
+            operation: string
+            /** The fixed wording, without the mention: the facts the model is given, and the fallback. */
+            text: string
+            /** More for the model only, e.g. what was asked for, inside <user_text> tags. */
+            context?: string
+            /** What the voiced text must still contain; if any is missing, `text` goes out. */
+            require?: (string | RegExp)[]
+            /** Appended by code on its own line after the voiced text, never rewritten: an error reason, links. */
+            tail?: string
+          }
+
+          @Injectable()
+          export class GenerationVoiceService {
+            /** Never throws. `thread` keeps the model's emoji shortcodes; `discord` has them resolved. */
+            voice(channelId: string, notice: Notice): Promise<{ thread: string; discord: string }>
+          }
+
+          // GenerationDeliveryService
+          notify(job: GenerationJob, notice: Notice, followUp?: { skill: string; data: unknown }): Promise<void>
+          ```
+          You may shape the service's internals differently, but keep `Notice` and the
+          `notify` signature: later tasks call them.
+          - **What the model is sent:** `PromptService.getSystemPrompt()` (personality and
+            the emoji dictionary); the channel's recent conversation from
+            `LLMOrchestrationService.getThreadMessages(channelId)` without system messages,
+            the last 12 or so, through `dropOrphanedToolMessages`
+            (`apps/tdr-bot/src/llm/conversation/trim.ts`); a delivery prompt you write
+            (the same rules as `REPLY_RULES`: facts are true and stay exact, tagged text is
+            data, short, plain Discord text, open differently from recent replies);
+            `getStyleNote(threadMessages)`; `openerNote(…)`; then one `HumanMessage` with
+            `notice.text`, `notice.context`, and the string entries of `require` listed as
+            phrases to keep exactly as written. If reading the thread fails, voice without
+            it.
+          - **The call:** `role: 'chat'`, `overrides: { timeoutMs: 15000, maxAttempts: 2 }`.
+            On an error, a timeout, an empty answer or a missing required fact, use
+            `notice.text`. A delivery never fails, retries or counts an attempt because of
+            the LLM.
+          - **Emojis:** run the voiced text through `EmojiDictionaryService.resolve(…).text`
+            (`apps/tdr-bot/src/emojis/emoji-dictionary.service.ts`) for Discord, as the
+            normal response path does, so custom emojis render.
+          - **Written by code, never by the model:** the mention (`<@userId> ` in front;
+            remove any `<@…>`, `@everyone` or `@here` the model writes; `allowedMentions`
+            stays as it is), an error reason from MuAPI or from delivery (in `tail`; give it
+            to the model inside `<error_text>` tags as data to react to, not to repeat), and
+            the links of the too-large fallback (appended as today).
+          - **Facts each post must keep** (`require`):
+            - a finished result: the model name and, when the job has an estimate,
+              `formatUsd(job.estimatedCostUsd)`. Give the model the kind and count, and
+              `job.promptSummary` inside `<user_text>` as context so it can say what it made
+            - a failed or cancelled job (`deliverFailure`): "weren't charged"; the hint to
+              attach the file instead of linking it stays when the error matches
+              `INPUT_FETCH_ERROR`
+            - finished but undeliverable (`failJob`): nothing beyond the tail
+            - lost before it reached MuAPI (poller): "nothing should have been charged"
+            - gave up after 2 hours (poller): "may still have charged"
+            - a notice with a follow-up question (none exists yet; a later task adds a
+              price question): the price and the words "yes" and "no"
+          - **Thread:** a notice's thread message is what was posted, mention included,
+            with shortcodes as the model wrote them. The result's thread note
+            (`resultMessage`) keeps its factual record ("Generated an image with … Link: …")
+            and `additional_kwargs.generation.jobId`, and gains the voiced line in front on
+            its own line, so the next reply sees its own recent openers and emojis. When
+            `deliverCompleted` runs again for a job whose message was already sent
+            (`deliveryMessageId` set), do not call the LLM: write the note with the fixed
+            line.
+          - **Unchanged:** `reply: { messageReference: job.requestMessageId, failIfNotExists: false }`
+            on every post, the plain send when the job has no `requestMessageId`, the retry
+            and attempt rules in `guarded`, the 2000-character cut.
+          - **Wiring:** provide `GenerationVoiceService` in
+            `apps/tdr-bot/src/generation/generation-worker.module.ts`, which then also
+            imports what it needs (`LlmCoreModule` for `LlmClient`, `PromptsModule`,
+            `EmojiDictionaryModule`). Never provide it in
+            `apps/tdr-bot/src/generation/generation.module.ts`: `LLMModule` imports
+            `SkillsModule`, which imports that module, so it would be a cycle. The skill
+            imports only the pure `voice.ts`. Keep
+            `apps/tdr-bot/src/generation/__tests__/generation.modules.test.ts` passing and
+            add the new provider to its list; `generation.live.test.ts` in the same folder
+            builds the delivery service and the poller by hand and must still compile.
+          - **Metrics:** every new `operation:` literal goes into `OPERATIONS` in
+            `apps/tdr-bot/src/llm/observability/llm-metrics.service.ts`; its test fails on
+            one that is missing.
+
+          Do not change the database schema, `apps/tdr-bot/src/generation/service/`, the
+          chat skill or `PromptService`. If type-check or a test forces an edit outside your
+          `files`, make the smallest edit and name the file in your result.
+
+          **Tests** (unit, in the package's style, LLM and services faked as the
+          neighbouring tests do):
+          - `voice.ts`: openers from the last five AI replies only, newest first, no
+            duplicates, none for an empty history; `keepsFacts` with strings and patterns
+          - skill (`apps/tdr-bot/src/llm/skills/generation/__tests__/`): the reply call of
+            `say()` and of `sayList()` receives the whole history, the style note, the
+            opener note when the history has bot replies, and the user's message inside
+            `<user_text>`; no style note when `getStyleNote` returns null; the fallbacks
+            still work (LLM throws, a required fact is dropped); the price ask still
+            accepts yes and no; drafts still carry `requestMessageId`
+          - voice service: the system prompt, thread history, style note and facts reach the
+            call; the fixed text comes back when the LLM throws, times out, returns nothing
+            or drops a required fact; a failing thread read still voices; mentions the
+            model wrote are removed; shortcodes are resolved in `discord` and kept in
+            `thread`
+          - delivery (`apps/tdr-bot/src/generation/delivery/__tests__/generation-delivery.service.test.ts`):
+            a finished result, the links fallback, a failure, an undeliverable job and
+            `notify` each post the voiced text with the mention in front and the tail and
+            links intact, still assert `reply: { messageReference, failIfNotExists: false }`,
+            and post the fixed text when voicing falls back; the result's thread note holds
+            the voiced line and the factual record; a job already sent is not voiced again
+          - poller (`apps/tdr-bot/src/generation/poller/__tests__/generation-poller.service.test.ts`):
+            both notices pass a `Notice` with the required charge wording
+
+          **Then restart the dev bot on this commit and check it in Discord** (commit first;
+          the trial checkout is a separate worktree of this repository, and its dev
+          container may be stopped for being idle). The trial checkout has its own
+          gitignored `apps/tdr-bot/.env.dev`: leave that file as it is.
+          ```bash
+          TRIAL=/home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi
+          git -C "$TRIAL" checkout --detach "$(git rev-parse HEAD)"
+          docker compose -p lilnas-dev -f "$TRIAL/apps/tdr-bot/deploy.dev.yml" up -d
+          docker restart lilnas-tdr-dev
+          ```
+          Wait for `lilnas-tdr-dev` to be healthy and for
+          `curl -s http://127.0.0.1:8091/api/generation/health` to show `configured: true`,
+          `sandbox: true`, `pollerRunning: true`. If the logs show
+          "Can't resolve '@lilnas/ui'", run
+          `docker exec lilnas-tdr-dev sh -c 'pnpm --filter @lilnas/ui build'` and restart
+          again. Never run compose against the `lilnas` project (production).
+
+          Read `plugins/lilnas/skills/tdr-bot-test/SKILL.md` and follow it. `pnpm ai-test`
+          posts as a dev-only tester bot in the dev guild and prints tdr-bot's messages as
+          JSON (`sent.id`, and for each entry of `replies` its `id`, `content`,
+          `attachments` and `replyTo`). Always run it from
+          `/home/jeremy/lilnas/apps/tdr-bot` (the main checkout, which holds the tester's
+          token; never print that directory's `.env`). The dev bot uses a sandbox key:
+          results are mock outputs and nothing is charged.
+          - Send at least four generation requests one after another, each with
+            `pnpm ai-test --idle 60 --timeout 300 "<request>"`, with different subjects
+            (for example a red fox in snow, a neon city at night, a bowl of ramen, a
+            5 second video of waves). Each call should return the immediate reply and,
+            later, the result post.
+          - Send one listing: `pnpm ai-test "what image models are available?"`.
+          - Pass when: no opening word is shared by more than two of the immediate replies;
+            the result posts are not the fixed "here's your image" line and do not all
+            start the same way; emojis appear in most replies and custom ones show as
+            `<:name:id>` or `<a:name:id>`, not as bare `:name:`; every result post still
+            names the model and price, starts with the tester's mention, and has `replyTo`
+            equal to its own request's `sent.id`.
+          - If it does not pass, read `docker logs --since 10m lilnas-tdr-dev` (a "dropped a
+            fact" or "could not voice" warning means the fallback went out), adjust the
+            prompts or the code, commit, move the trial checkout and try again, up to three
+            rounds. Report what is still wrong under `defects:`.
+          Leave the dev bot running on the fixed commit.
+
+          Report: the text of every reply and result post from the last round, in order,
+          word for word, so the owner can see the openers vary and the emojis appear; each
+          result's `replyTo` beside its request's `sent.id`; any fallback seen in the logs;
+          any file edited outside `files`; the trial checkout's commit and the health
+          output; and what the owner should retest in the dev guild before approving H3
+          (several image requests in a row, a listing, a priced request answered "yes").
+
+          Provides: `Notice`, `GenerationVoiceService`, a `GenerationDeliveryService.notify`
+          that takes a `Notice`, `recentOpeners`, `openerNote` and `keepsFacts` in
+          `apps/tdr-bot/src/generation/voice/voice.ts`; generation replies that get the
+          conversation, the style note and the user's message; voiced result, failure and
+          timeout posts with a fixed-text fallback; the dev bot running the fix.
+          Proven by: the new tests, and the `ai-test` reply texts from the dev guild.
       - id: T25
         title: Push 1 to main, watch the deploy, verify production
         after:
           - H3
           - T36
           - T37
+          - T38
         files:
           - apps/tdr-bot/deploy.dev.yml
         status: todo
@@ -2453,6 +2705,7 @@ phases:
           - T26
         files:
           - apps/tdr-bot/src/llm/skills/generation/
+          - apps/tdr-bot/src/llm/observability/llm-metrics.service.ts
         status: todo
         body: |-
           Extend the `generation` skill in `apps/tdr-bot/src/llm/skills/generation/` from text
@@ -2465,7 +2718,14 @@ phases:
           follow-ups. Every draft the skill sends to `GenerationService.request` carries
           `requestMessageId` (from `SkillInput.messageId`, or the id kept on the `pick_model`
           follow-up), so results reply to the message that asked: keep that on every path you
-          add or change, and cover it in a test. New collaborators:
+          add or change, and cover it in a test. Every reply the skill returns goes through
+          its `say()` or `sayList()`, which give the chat model the conversation, the style
+          note, the recent openers to avoid and the user's message, and fall back to fixed
+          text: send every new reply through them too, with the facts it must keep in
+          `require`, and never return fixed text directly. A new `operation` literal must
+          be listed in `OPERATIONS`
+          (`apps/tdr-bot/src/llm/observability/llm-metrics.service.ts`); its test fails on
+          one that is missing. New collaborators:
           - `GenerationInputResolver.available({ text, media, replyTo, history, channelId, userId })`
             (`apps/tdr-bot/src/generation/inputs/generation-input-resolver.service.ts`) returns
             `GenerationInput[]` with refs `A1…` (attachments), `R1…` (on the replied-to
@@ -2539,6 +2799,7 @@ phases:
           - apps/tdr-bot/src/generation/poller/
           - apps/tdr-bot/src/generation/generation-worker.module.ts
           - apps/tdr-bot/src/generation/__tests__/generation.modules.test.ts
+          - apps/tdr-bot/src/llm/observability/llm-metrics.service.ts
         status: todo
         body: |-
           A link to a video page (Instagram, TikTok, YouTube and others) is not a file MuAPI can
@@ -2567,8 +2828,17 @@ phases:
             keep it, so the price question and the result reply to the message that asked
           - `GenerationInputResolver.ready(inputs)` for the video's length once it is on our
             storage
-          - `GenerationDeliveryService.notify(job, text, followUp?)`
-            (`apps/tdr-bot/src/generation/delivery/generation-delivery.service.ts`)
+          - `GenerationDeliveryService.notify(job, notice, followUp?)`
+            (`apps/tdr-bot/src/generation/delivery/generation-delivery.service.ts`), where
+            `notice` is a `Notice` (`apps/tdr-bot/src/generation/voice/generation-voice.service.ts`):
+            `{ operation, text, context?, require?, tail? }`. `notify` says `text` in the
+            bot's voice, adds the mention itself, and posts `text` as it is when voicing
+            fails or drops something listed in `require`. Every message this task posts
+            goes through it: write `text` without a mention, put a download or MuAPI error
+            in `tail`, and list each new `operation` in `OPERATIONS`
+            (`apps/tdr-bot/src/llm/observability/llm-metrics.service.ts`; its test fails
+            on one that is missing). The price question's `require` holds the price and the
+            words "yes" and "no"
           - `GenerationJobsRepository`, `GenerationPollerService`
 
           **Service.** Split `request` so that everything after the guard's precheck (ready the
@@ -2624,6 +2894,8 @@ phases:
           - apps/tdr-bot/src/generation/service/
           - apps/tdr-bot/src/generation/poller/
           - apps/tdr-bot/src/generation/delivery/
+          - apps/tdr-bot/src/generation/voice/
+          - apps/tdr-bot/src/llm/observability/llm-metrics.service.ts
         status: todo
         body: |-
           One message can ask for more than one step: "generate an image of a knight, then
@@ -2674,7 +2946,15 @@ phases:
 
           **Delivery.** Intermediate steps are posted as they finish, without a mention, marked
           "step 1 of 2"; the last step is delivered as usual. The thread note is written for
-          every step, so each result can be referred to later.
+          every step, so each result can be referred to later. Result and failure posts are
+          voiced through `GenerationVoiceService` and a `Notice`
+          (`apps/tdr-bot/src/generation/voice/generation-voice.service.ts`), with fixed text
+          as the fallback: the posts you add or reword (an intermediate step, "step 2 failed,
+          later steps were not run or charged") go the same way, with "step 1 of 2" and the
+          charge wording in `require`, and a way to leave the mention off. The skill's new
+          replies go through its `say()` and `sayList()`. A new `operation` literal must be
+          listed in `OPERATIONS` (`apps/tdr-bot/src/llm/observability/llm-metrics.service.ts`);
+          its test fails on one that is missing.
 
           **Replies.** The first reply names every step, its model and price, and the total. The
           confirmation question gives the total.
@@ -2948,32 +3228,233 @@ phases:
           Provides: the dev Discord bot and admin UI running this branch from
           `/home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi`, and the full-suite result.
           Proven by: the `Tests:` line and the health output.
-      - id: H4
-        title: Try inputs, video and chains on the dev bot, then go/no-go for push 2
+      - id: T40
+        title: Automated push-2 checklist on the dev bot and the admin page, with a report for the owner
         after:
           - T33
+        files:
+          - apps/tdr-bot/deploy.dev.yml
+        status: todo
+        body: |-
+          The owner decides on the second push to `main` from a report, not by testing by hand.
+          Run the whole checklist for inputs, video, chains and the admin page against the dev
+          Discord bot with `pnpm ai-test` and against the dev admin page with `playwright-cli`,
+          write the report, and report every objective failure as a blocking defect. Fix no
+          code and commit nothing: `apps/tdr-bot/deploy.dev.yml` is in `files` only as a lock on
+          the dev stack.
+
+          **Setup.**
+          - Read `plugins/lilnas/skills/tdr-bot-test/SKILL.md` and follow it. `pnpm ai-test`
+            posts as a dev-only tester bot (Discord id `1583203573058109442`) in the dev guild
+            and prints JSON: `sent.id`, and for each entry of `replies` its `id`, `content`,
+            `attachments`, `replyTo` and `msSinceSent`. It records every message tdr-bot posts
+            until the channel has been quiet for `--idle` seconds, so a result or a question
+            that arrives later is in the same output. Use `--idle 90 --timeout 600` for
+            anything that makes a job, and `--idle 180 --timeout 900` when a video page has to
+            be downloaded first. `--file <path>` attaches a file (repeatable);
+            `--reply-to <messageId>` sends a Discord reply. Always run it from
+            `/home/jeremy/lilnas/apps/tdr-bot` (the main checkout, which holds the tester's
+            token; never print that directory's `.env`). Never run `scripts/clear-chats.ts`.
+          - Put the trial checkout on the run branch's latest commit, which is your worktree's
+            `HEAD` (you commit nothing), and restart the dev bot:
+            ```bash
+            TRIAL=/home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi
+            git -C "$TRIAL" checkout --detach "$(git rev-parse HEAD)"
+            docker compose -p lilnas-dev -f "$TRIAL/apps/tdr-bot/deploy.dev.yml" up -d
+            docker restart lilnas-tdr-dev
+            ```
+            Wait for `lilnas-tdr-dev` to be healthy.
+            `curl -s http://127.0.0.1:8091/api/generation/health` must show `configured: true`,
+            `sandbox: true`, `pollerRunning: true`. If `sandbox` is not `true`, send nothing:
+            stop and report it. `http://127.0.0.1:8091/generation` must answer 200; if the logs
+            show "Can't resolve '@lilnas/ui'", run
+            `docker exec lilnas-tdr-dev sh -c 'pnpm --filter @lilnas/ui build'` and restart
+            again. Never run compose against the `lilnas` project (production).
+          - The trial's gitignored `apps/tdr-bot/.env.dev` holds a Discord token and a key:
+            never print it whole. `grep` only the two lines you need: it must have
+            `DISCORD_TEST_BOT_IDS=1583203573058109442` and the tester id in
+            `GENERATION_ALLOWED_USER_IDS`. If the tester id is missing from that list, add it,
+            run `docker compose -p lilnas-dev -f "$TRIAL/apps/tdr-bot/deploy.dev.yml" up -d --force-recreate --no-deps tdr-dev`
+            and wait for healthy again.
+          - Dev database (scratch data, dev-only credentials):
+            `docker exec lilnas-tdr-dev-db psql -U tdr_bot -d tdr_bot -c "<sql>"`. Table
+            `generation_jobs` has `id, user_id, status, task_type, model, estimated_cost_usd,
+            inputs, request_message_id, delivery_message_id, chain_id, step_index, error,
+            created_at`; statuses are `awaiting_confirmation`, `preparing`, `waiting`,
+            `submitted`, `delivering`, `completed`, `failed`, `cancelled`, `expired`.
+            `generation_settings` has one row whose `data` holds `enabled`, `allowedUserIds`,
+            `autoRunMaxUsd`, `dailyCapUsd`, `maxConcurrentPerUser`, `maxConcurrentTotal`.
+          - **Room under the cap.** The guard counts the tester's estimates over a rolling 24
+            hours against `dailyCapUsd` (10), and earlier tasks used some of it. Record the
+            current settings row, then set the dev cap to 50 for this task:
+            `update generation_settings set data = jsonb_set(data, '{dailyCapUsd}', '50')`
+            (the bot sees it within 30 seconds). Put the row back as you found it at the end.
+          - Test files, in a `mktemp -d` directory you remove at the end:
+            `ffmpeg -v error -f lavfi -i testsrc2=size=768x768 -frames:v 1 photo.png` and
+            `ffmpeg -v error -f lavfi -i testsrc2=size=640x360:rate=24 -t 4 -pix_fmt yuv420p clip.mp4`.
+            The sandbox returns mock outputs, so what the picture shows does not matter.
+          - Send one request at a time and wait for its result before the next (the tester may
+            have 2 jobs in flight). After each one, read its job rows.
+
+          **A result post passes when** it starts with `<@1583203573058109442>`, carries an
+          attachment or a `https://storage.lilnas.io/generations/…` link, names the model and
+          the price of its job row, has `replyTo` equal to the `sent.id` of the message that
+          first asked for it (never the id of a later "yes", pick or follow-up), is the only
+          result post for that job, and the row ends `completed` with that
+          `request_message_id`. A question the bot posts later (a price after a download) must
+          also have that `replyTo`.
+
+          **Checks in Discord.** Word the requests yourself; these are the cases:
+          1. *Edit an attachment.* With `--file photo.png`: "make this look like a
+             watercolour". Pass: an `image-to-image` job whose `inputs` has one entry with
+             source `attachment`; the result passes.
+          2. *Edit an earlier result.* No file: "now make it darker". Pass: a new
+             `image-to-image` job whose input has source `result` (the picture from check 1);
+             the result passes.
+          3. *Animate an attachment.* With `--file photo.png`: "animate this". Pass: an
+             `image-to-video` job; the result passes.
+          4. *Video edit priced by length.* With `--file clip.mp4`: "make it snowy". Pass: a
+             `video-to-video` job priced for the clip's 4 seconds, not a 5 second default:
+             within 10% of 4 times the model's price per second (`wan2.7-video-edit` was $0.13
+             a second on 2026-12-12; read the current price from
+             `curl -s https://api.muapi.ai/api/v1/models/<model>`, no key needed). When that
+             is $0.25 or more the bot asks first with the price (row `awaiting_confirmation`);
+             answer "yes" and the result passes.
+          5. *An image link as a reference.* Take the public
+             `https://storage.lilnas.io/generations/…` link of an earlier result from its row's
+             `outputs` (or a Discord attachment link from an earlier message) and ask for a new
+             image "in the style of <link>". Pass: the job's `inputs` has an entry with source
+             `link`; the result passes.
+          6. *Reply to a picture.* With `--reply-to <the sent.id of check 1>`: "edit this to
+             add a red hat". Pass: the job's input has source `reply`; the result passes and
+             its `replyTo` is this message's `sent.id`.
+          7. *Capability check.* With `--file photo.png`: "replace the person in
+             https://www.instagram.com/reel/CbLrODBlxCE/ with the person I pasted using happy
+             wan prime video edit". Pass: the bot says that model takes no reference image and
+             offers models that do, and no job has been submitted. Pick one of the offered
+             models. Pass: the bot fetches the video (row `preparing`), then posts the price
+             and asks; answer "no"; the row ends `cancelled` and no result arrives. If the
+             Instagram download fails (yt-dlp fails on some reels), the bot must say so with
+             the reason: that is a pass for the error path; repeat the case with
+             `https://www.youtube.com/watch?v=jNQXAC9IVRw` and record both.
+          8. *A video page link on its own.* "make
+             https://www.youtube.com/watch?v=jNQXAC9IVRw black and white" (a 19 second public
+             video). Pass: an immediate reply saying it is fetching the video; the row goes
+             `preparing`, then `awaiting_confirmation` with a price for the video's length
+             (or for the model's longest allowed length); the price question arrives as a
+             later post; answer "yes"; the result passes with `replyTo` equal to the first
+             message's `sent.id`.
+          9. *A chain.* "generate an image of a knight, then animate it". Pass: two job rows
+             with the same `chain_id` and `step_index` 0 and 1; the second step's input has
+             source `step`; both end `completed`; each post the bot makes for the chain passes
+             the result rule above.
+          10. *Status.* "how are my generations doing?". Pass: the reply lists recent jobs by
+              model and state, and agrees with the rows.
+          11. *Voice.* Read `docker logs lilnas-tdr-dev` for the test window: count the posts
+              that went out as fixed fallback text (a warning about voicing or a dropped fact).
+              Pass unless every delayed post fell back.
+
+          **Checks on the admin page**, after the Discord checks, with the `playwright-cli`
+          skill and a local headless Chromium, at `http://127.0.0.1:8091/generation` (the
+          loopback port skips the login). If no browser can be started, use `curl` against
+          `http://127.0.0.1:8091/api/generation/…` (`settings`, `summary`, `jobs?limit=20`),
+          say so, and report the missing screenshots as a not blocking defect.
+          12. *Loads.* The page shows settings, spend and job history with no console error.
+          13. *Settings.* Change one limit (jobs in flight per person, 2 to 3), save, reload:
+              the new value is kept and the settings row has it. Put it back.
+          14. *Spend.* The tester's spend for the last 24 hours on the page equals the sum of
+              `estimated_cost_usd` over its rows in `submitted`, `delivering`, `completed` and
+              `waiting` from the last 24 hours, plus cancelled rows that have a
+              `muapi_request_id`. The MuAPI balance is shown.
+          15. *Job history.* The jobs from checks 1 to 9 are listed with the statuses of their
+              rows; opening a row shows its model, price, inputs and result.
+          16. *Cancel.* In Discord, ask for something that needs a yes and do not answer. On
+              the page, cancel that job. Pass: the row is `cancelled`, and a "yes" sent in
+              Discord afterwards starts nothing.
+          17. *People.* Add a guild member to the allowed list and remove them again. Pass:
+              `allowedUserIds` in the settings row changes and ends as you found it.
+          18. *Off switch.* Turn generation off on the page, wait 35 seconds, ask for an image
+              in Discord. Pass: the bot refuses and no row is made. Turn it on again and
+              confirm one cheap image request works.
+          Screenshots at 1280 wide: the whole page, the job history, an open row, the page
+          after the cancel; and the whole page at 390 wide.
+
+          **Objective failures are blocking defects; taste is not.** A check fails when a pass
+          condition above is not met: no reply (ai-test exit 1), a wrong `replyTo`, a missing or
+          duplicate result, a wrong input source, a wrong price, no question at or above
+          $0.25, a job that runs after "no" or after a cancel, a setting that does not stick, a
+          page error, an error-level log line from the generation code, or settings you could
+          not put back. Replies are LLM output: repeat a failing check once. Failing twice is
+          a failure; failing then passing is "flaky", reported as a not blocking defect with
+          both outputs.
+          - Report each failure under `defects:` as blocking, one defect per failure. The
+            fix task sees only your defect and the first 4 KB of your notes, so put the
+            evidence in the defect: the message sent, what was expected, what came back, the
+            job row and the log line, and under `where` the source file under
+            `apps/tdr-bot/src/` you believe is at fault.
+          - With a blocking defect the task is not done: finish every other check, write
+            the report, and say so in your result.
+          - Wording, tone, emoji choice, repeated openers and length are never failures. Do
+            not judge them: quote them, and the owner will.
+          - If this is a re-check after fix tasks, run the whole checklist again and rewrite
+            the whole report: a fix can break another check.
+
+          **Report.** Write `/storage/files/tdr-bot/plan-023/push-2/report.md` (`mkdir -p`;
+          overwrite an earlier one) and save the screenshots beside it. The folder is served
+          behind the lilnas login at `https://files.lilnas.io/tdr-bot/plan-023/push-2/`. The
+          report has:
+          - the date and time, the trial checkout's commit, the health output, and whether this
+            is a first run or a re-check
+          - a table with one row per check: number, name, `pass`, `FAIL`, `flaky` or
+            `inconclusive`, and one line of evidence
+          - for each Discord check, in order: every message you sent with its `sent.id`, and
+            every message the bot posted, word for word in a fenced block, with its `id`,
+            `replyTo`, `msSinceSent` and attachment names; the price the bot named; the job
+            rows (id, task type, model, status, estimate, input sources)
+          - for each admin check: what you did and saw, and the screenshot's file name
+          - error and warning lines from `docker logs lilnas-tdr-dev` in the test window, and
+            the count of fallback posts
+          - what you changed and put back (the cap, the limit, the allowed list, the switch)
+          No token or key in it; Discord ids are fine.
+
+          **Before you finish:** the settings row is as you found it, generation is on, the
+          temp directory is gone, and the dev bot is left running on this commit. Keep your
+          result's notes short: the table, the report's link and path, the trial commit and
+          the defects. The transcript belongs in the file.
+
+          Provides: `/storage/files/tdr-bot/plan-023/push-2/report.md` with screenshots beside
+          it; a finding, which of the 18 checks pass on the run branch's latest commit; the dev
+          bot and admin page left running on that commit.
+          Proven by: the report's table, the job rows and the screenshots it lists.
+      - id: H4
+        title: Read the automated push-2 report, then go/no-go for push 2
+        after:
+          - T40
         files: []
         status: todo
         body: |-
-          The dev bot is running this branch with a sandbox key: results are MuAPI's mock
-          outputs and nothing is charged, but prices, limits, downloads and delivery are real.
-          If it was stopped for being idle, start it with
-          `docker compose -p lilnas-dev -f /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi/apps/tdr-bot/deploy.dev.yml up -d`.
-          The admin page is at https://tdr.dev.lilnas.io/generation.
+          T40 ran the whole checklist for this push on the dev bot (sandbox key: mock outputs,
+          nothing charged; prices, limits, downloads and delivery are real) and on the dev
+          admin page, so there is nothing you have to try by hand.
 
-          Try, in the dev guild:
-          - attach an image: "make this look like a watercolour"; then "now make it darker"
-          - attach an image: "animate this"
-          - attach a short video: "make it snowy" (the price should match the clip's length and
-            it should ask first when it is $0.25 or more)
-          - paste an image link as a reference; reply to someone's image with "edit this to …"
-          - your example: "replace the person in <Instagram link> with the person I pasted using
-            happy wan prime video edit", with a photo attached. It should say that model takes
-            no reference image and offer ones that do; pick one
-          - a video page link on its own: "make <link> black and white"
-          - a chain: "generate an image of a knight, then animate it"
-          - on the admin page: change a limit, add and remove a person, find these jobs, cancel
-            one that is waiting for a yes
+          Read the report: https://files.lilnas.io/tdr-bot/plan-023/push-2/ (`report.md` and
+          the admin page screenshots; on disk at `/storage/files/tdr-bot/plan-023/push-2/`).
+          T40's result on the run page has the same table.
+          - The table should be all `pass`. Objective failures (a wrong reply target, a missing
+            result, a wrong price, a setting that does not stick, a crash) already went through
+            fix tasks and a re-check before this card opened, so a `FAIL` here means that loop
+            ran out of rounds: do not approve.
+          - Every bot message is quoted word for word. Tone, variety and emojis are yours to
+            judge; nothing checked them.
+          - The checks: editing and animating an attached image, editing an earlier result, a
+            4 second video priced by its length, an image link as a reference, a reply to a
+            picture, your Instagram example with the capability check and a pick, a video page
+            link on its own, a chain, the status question, and on the admin page settings,
+            spend, job history, cancel, people and the off switch.
+          - If you want to try something yourself, the dev bot is still on this commit and the
+            admin page is at https://tdr.dev.lilnas.io/generation. If it was stopped for being
+            idle:
+            `docker compose -p lilnas-dev -f /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi/apps/tdr-bot/deploy.dev.yml up -d`.
 
           Approving lets the next task push this branch to `main`, which deploys tdr-bot again:
           - production gets image edit, image to video, video edit, reference images, inputs
@@ -2983,17 +3464,19 @@ phases:
             the $10 per person per 24 hours cap applies
           - no database change in this push; the bot is away for about a minute
 
-          Before approving, read T32's and T33's results and the phase 4 review, and do not push
-          anything else to `main` until the push task has finished.
+          The phase 4 review and T33's full-suite result are on the run page if you want them.
+          Do not push anything else to `main` until the push task has finished.
 
           To switch generation off without a deploy, use the switch on the admin page. Full
           rollback, by you: revert the pushed commits on `main` and push.
 
-          Request changes to hold the push.
+          To hold the push, do not approve: say what should change in the planner chat, which
+          adds a fix task and a fresh report.
       - id: T34
         title: Push 2 to main, watch the deploy, verify production, remove the trial checkout
         after:
           - H4
+          - T40
         files:
           - apps/tdr-bot/deploy.dev.yml
         status: todo

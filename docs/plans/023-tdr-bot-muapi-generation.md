@@ -228,12 +228,15 @@ Research on 2026-12-12, so a cleared context does not lose it.
 - The owner started the run with tasks on `sonnet` at high effort, 4 in parallel, reviewer
   `strong` (not `frontier` as first written). Phases 1 and 2 are done and reviewed (R1 to R5
   fixed the P1 findings; P2 findings F3 to F23 are noted, not fixed, F20 excepted).
-- Phase 3: T24 and T36 done; H3 open at round 1 (gated); T37 dispatched on 2026-12-21 and
-  running when this was written; T25 pending, `after` H3, T36, T37. Phases 4 and 5 pending.
+- Phase 3: T24, T36 and T37 done (T37's retest passed: results reply to the original request
+  on the direct, price-confirm and model-pick paths); H3 open at round 1 (gated); T38 added
+  and dispatched on 2026-12-21, later the same day; T25 pending, `after` H3, T36, T37, T38.
+  Phases 4 and 5 pending.
 - Requests now come from the parent session `ede26a25-52b8-4c16-acb3-182ecc38003c`, acting for
-  the owner, and it expects a reply in this chat. The last one (add T37) is answered. Next
-  expected step, not mine: T37 reports, the owner retests on the dev bot, then approves H3.
-  If T37 fails or reports `defects:`, check its notes before anything lets T25 run.
+  the owner, and it expects a reply in this chat. The last one (add T38) is answered. Next
+  expected step, not mine: T38 reports its reply texts, the owner retests on the dev bot, then
+  approves H3. If T38 fails or reports `defects:`, check its notes before anything lets T25
+  run.
 - No change request is open (C1 was resolved with T35 on 2026-12-12). The uncommitted mockup
   edits I flagged in the run worktree on 2026-12-12 are gone; the worktree was clean on
   2026-12-21 apart from the plan files, which the runner commits as "record plan edits".
@@ -295,8 +298,60 @@ before Start. If he changes one, these are the tasks to edit:
   it on every draft. Planner decision: a result always replies to the original request, also
   after a "yes" or a model pick (the confirm row already holds that id; `pick_model` carries it
   in `PendingGeneration`). T27, T28 and T29 got a line to keep the id on the paths they add.
-- Phase 3's review runs at the end of the phase, after T25, so T36 and T37 reach production
-  before the reviewer reads them. Their own tests and the checks are the gate.
+- T38 (2026-12-21, same parent session; owner found every generation reply opening with
+  "OMG" and the delayed posts flat). Cause: `say()`/`sayList()` sent only the system prompt,
+  the reply prompt and the facts; delivery and poller posts were fixed strings. T38 passes the
+  whole history, `PromptService.getStyleNote`, an opener note and the user's message (in
+  `<user_text>`) to the reply call, and voices delayed posts through a new
+  `GenerationVoiceService` and `Notice` in `apps/tdr-bot/src/generation/voice/`, provided in the
+  worker module only (the core module would make a cycle through `SkillsModule`). Planner
+  decisions, not the owner's: the mention, error reasons and fallback links are written by
+  code, never by the model; charge wording ("weren't charged", "may still have charged",
+  "nothing should have been charged") is in `require`, so a reworded money statement falls back
+  to fixed text; the result's thread note gains the voiced line in front of its factual record
+  so later replies can see their own openers and emojis; `notify` now takes a `Notice`, not a
+  string. T27, T28 and T29 got a line to use `say()`/`sayList()` and `Notice`, and
+  `llm-metrics.service.ts` in `files`; T29 also got `apps/tdr-bot/src/generation/voice/`.
+- Seen while writing T38: `userText()` in the skill's `format.ts` cuts to 40 characters, so T38
+  adds a longer variant for the user's message. The trial checkout was on 40c0f44b (T37's own
+  pre-squash commit, not on the run branch) and `lilnas-tdr-dev` was stopped for being idle;
+  T38 moves and starts it. If the owner finds the voiced failure posts fall back to fixed text
+  too often, loosening the charge-wording `require` is the lever.
+- T38 dispatch, 2026-12-21: `nexus_plan_check` ok (47 tasks); `pause` then `resume` moved the
+  run to `running` with `currentTaskId` T38 and a worktree `…--T38` at 7de36221; H3 stayed
+  open. The plan files were still uncommitted in the run worktree right after (the runner
+  records them later). The summary the parent session asked for was given in this chat,
+  including the four planner decisions above, which the owner has not confirmed or rejected.
+- Code facts behind T38, checked at 7de36221, for judging its result or a follow-up fix:
+  - `ChatSkill` sends `[...history, styleNote, message]`; `getStyleNote` returns null when the
+    emoji dictionary is empty. `SkillInput.history` is already trimmed and led by the system
+    prompt. `SkillsModule` already imports `PromptsModule`.
+  - Skill replies get their emoji shortcodes resolved by `resolveEmojis` in
+    `apps/tdr-bot/src/messages/response/response.service.ts`; worker posts do not pass through
+    it, so the voice service resolves them itself with `EmojiDictionaryService.resolve`.
+  - `GenerationWorkerModule` imported only `GenerationModule` and `LLMModule`; `LlmClient`
+    comes from `LlmCoreModule` (`apps/tdr-bot/src/llm/llm-core.module.ts`), which `LLMModule`
+    does not re-export, `PromptService` from `PromptsModule`, the dictionary from
+    `apps/tdr-bot/src/emojis/emoji-dictionary.module.ts`.
+  - `LLMOrchestrationService.getThreadMessages(channelId)` gives the worker the channel's
+    conversation. The graph stores replies with shortcodes unresolved.
+  - Fixed delayed texts lived in `resultLine`, `deliverFailure`, `failJob` (delivery) and two
+    `delivery.notify` calls in the poller (lost before MuAPI; gave up after 2 hours). MuAPI
+    `cancelled` goes through `deliverFailure`; there is no separate cancel post. The skill's
+    own "cancelled" reply is immediate and goes through `say()`.
+  - `apps/tdr-bot/src/generation/__tests__/generation.live.test.ts` builds the delivery service
+    and the poller by hand (skipped unless `MUAPI_LIVE=1`), so a constructor change there must
+    still compile; T32 owns that file in phase 4.
+  - The metrics test scans every `operation:` line in `src` for dotted literals, so `Notice`
+    objects with a new `operation` fail it until `OPERATIONS` lists them.
+- Ruled out for T38: splitting it into a skill task and a delivery task (the parent asked for
+  one task, both halves share the dev-stack lock and the metrics file, and the dev check needs
+  both); an in-memory list of recent voiced lines per channel (lost on restart; the thread
+  note carries the line instead); putting the user's message in the conversation untagged, as
+  the chat skill does (the request was to keep it inside `<user_text>`); letting the model
+  write the mention or repeat MuAPI's error text.
+- Phase 3's review runs at the end of the phase, after T25, so T36, T37 and T38 reach
+  production before the reviewer reads them. Their own tests and the checks are the gate.
 - Since T36: `main` is merged into the run branch as 0d69ebb4 (brings b7c6fae5, the test-bot
   allowlist in the message guard, and `pnpm ai-test`). The trial checkout's `.env.dev` holds
   `DISCORD_TEST_BOT_IDS=1583203573058109442` and the tester id in
