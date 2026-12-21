@@ -2298,7 +2298,8 @@ phases:
           - apps/tdr-bot/src/generation/__tests__/
           - apps/tdr-bot/src/llm/observability/
           - apps/tdr-bot/deploy.dev.yml
-        status: todo
+        status: done
+        commit: f9f8cbf4afda86bc88fe30045959ad838226ce80
         body: |-
           The owner tried the dev bot during H3 and found that the generation skill's replies
           all sound the same: nearly every one opens with "OMG" and then lists the facts. The
