@@ -69,6 +69,12 @@ export interface PendingGeneration {
   taskType: TaskType
   prompt: string
   options: PlanOptions
+  /**
+   * Discord id of the message that asked, so the result replies to it even
+   * when a later turn (the model pick) creates the job. Absent in follow-ups
+   * saved before it existed.
+   */
+  requestMessageId?: string
 }
 
 /** What a generation turn waits on; kept for the next message in the channel. */

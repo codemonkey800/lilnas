@@ -1,4 +1,7 @@
-import { PlanSchema } from 'src/llm/skills/generation/schemas'
+import {
+  isGenerationFollowUp,
+  PlanSchema,
+} from 'src/llm/skills/generation/schemas'
 
 const FULL_NULL = {
   intent: 'list_models',
@@ -84,5 +87,29 @@ describe('PlanSchema', () => {
         options: { ...FULL_NULL.options, durationSeconds: '5' },
       }).success,
     ).toBe(false)
+  })
+})
+
+describe('isGenerationFollowUp', () => {
+  const pending = {
+    taskType: 'text-to-video',
+    prompt: 'waves',
+    options: FULL_NULL.options,
+  }
+
+  it('accepts a pick_model follow-up saved before requestMessageId existed', () => {
+    expect(
+      isGenerationFollowUp({ stage: 'pick_model', candidates: ['a'], pending }),
+    ).toBe(true)
+  })
+
+  it('accepts a pick_model follow-up that carries requestMessageId', () => {
+    expect(
+      isGenerationFollowUp({
+        stage: 'pick_model',
+        candidates: ['a'],
+        pending: { ...pending, requestMessageId: 'req1' },
+      }),
+    ).toBe(true)
   })
 })

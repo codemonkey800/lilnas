@@ -32,6 +32,7 @@ export const LlmGraphState = new StateSchema({
   discord: new UntrackedValue(z.custom<DiscordIdentity>()),
   media: new UntrackedValue(z.custom<MessageMedia[] | undefined>()),
   replyTo: new UntrackedValue(z.custom<ReplyContext | undefined>()),
+  messageId: new UntrackedValue(z.custom<string | undefined>()),
   skill: new UntrackedValue(z.custom<string | undefined>()),
   reroute: new UntrackedValue(z.custom<boolean | undefined>()),
   /** Reroutes so far this turn; caps rerouting so a turn can't loop. */

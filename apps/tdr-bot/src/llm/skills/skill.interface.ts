@@ -18,6 +18,8 @@ export interface SkillInput {
   media?: MessageMedia[]
   /** The message this one replies to, when it is a reply. */
   replyTo?: ReplyContext
+  /** Discord id of the message this turn answers; absent outside Discord. */
+  messageId?: string
   /** Set when the skill asked for the previous turn's follow-up. */
   followUp?: unknown
 }

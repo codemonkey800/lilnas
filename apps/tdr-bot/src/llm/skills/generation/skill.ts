@@ -469,6 +469,7 @@ export class GenerationSkill implements Skill {
       taskType,
       prompt: plan.prompt?.trim() || String(input.message.content).trim(),
       options: plan.options,
+      requestMessageId: input.messageId,
     }
 
     const chosen = await this.chooseModel(plan.modelQuery, pending, input, ctx)
@@ -694,6 +695,7 @@ export class GenerationSkill implements Skill {
         model: model.name,
         values,
         inputs: [],
+        requestMessageId: pending.requestMessageId ?? input.messageId,
         promptSummary: pending.prompt
           .replace(/\s+/g, ' ')
           .slice(0, PROMPT_SUMMARY_CHARS),

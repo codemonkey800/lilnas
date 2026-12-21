@@ -129,6 +129,7 @@ export class ChatHandler implements IMessageHandler {
         channelId: message.channelId,
         media,
         replyTo,
+        messageId: message.id,
       })
 
       this.logger.log(

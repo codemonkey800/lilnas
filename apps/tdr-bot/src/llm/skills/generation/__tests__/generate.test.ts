@@ -357,6 +357,24 @@ describe('GenerationSkill, making things', () => {
       expect(draft.promptSummary).toBe('a fox in snow')
     })
 
+    it('carries the id of the message that asked as requestMessageId', async () => {
+      const { plan, run, service } = setup()
+      plan({})
+
+      await run('make a fox', { messageId: 'req1' })
+
+      expect(service.request.mock.calls[0][0].requestMessageId).toBe('req1')
+    })
+
+    it('leaves requestMessageId unset outside Discord', async () => {
+      const { plan, run, service } = setup()
+      plan({})
+
+      await run('make a fox')
+
+      expect(service.request.mock.calls[0][0].requestMessageId).toBeUndefined()
+    })
+
     it('drops media fields, unknown fields and null values', async () => {
       const { client, llm, plan, run, service } = setup()
       plan({})
@@ -652,6 +670,15 @@ describe('GenerationSkill, follow-ups', () => {
       },
     )
 
+    it('a "yes" confirms the existing job and creates no second one', async () => {
+      const { run, service } = setup()
+
+      await run('yes', { messageId: 'yes1', followUp })
+
+      expect(service.confirm).toHaveBeenCalledWith('gen_7', 'u')
+      expect(service.request).not.toHaveBeenCalled()
+    })
+
     it('passes on a refusal from the service', async () => {
       const { run, service } = setup()
       service.confirm.mockResolvedValue({
@@ -740,6 +767,71 @@ describe('GenerationSkill, follow-ups', () => {
       },
     )
 
+    it('remembers the request message when it asks "which one?"', async () => {
+      const { plan, run } = setup()
+      plan({
+        taskType: 'text-to-video',
+        modelQuery: 'gemini omni',
+        prompt: 'waves',
+      })
+
+      const result = await run('make a video of waves with gemini omni', {
+        messageId: 'req1',
+      })
+
+      expect(result.followUp).toEqual({
+        data: expect.objectContaining({
+          stage: 'pick_model',
+          pending: expect.objectContaining({ requestMessageId: 'req1' }),
+        }),
+      })
+    })
+
+    it('creates the job with the original request id, not the pick message id', async () => {
+      const { llm, run, service } = setup()
+      llm.script('generation.fill', fillOf('big waves'))
+
+      await run('2', {
+        messageId: 'pick1',
+        followUp: {
+          ...pick(CANDIDATES),
+          pending: { ...pending, requestMessageId: 'req1' },
+        },
+      })
+
+      expect(service.request).toHaveBeenCalledTimes(1)
+      expect(service.request.mock.calls[0][0].requestMessageId).toBe('req1')
+    })
+
+    it('falls back to the pick message id for a follow-up saved without one', async () => {
+      const { llm, run, service } = setup()
+      llm.script('generation.fill', fillOf('big waves'))
+
+      await run('2', { messageId: 'pick1', followUp: pick(CANDIDATES) })
+
+      expect(service.request.mock.calls[0][0].requestMessageId).toBe('pick1')
+    })
+
+    it('keeps the request id when the pick is itself incapable and asks again', async () => {
+      const { llm, run, service } = setup()
+      llm.script('generation.fill', fillOf('big waves'))
+      service.request.mockResolvedValueOnce({
+        kind: 'incapable',
+        reasons: ['no'],
+        alternatives: [],
+      } as unknown as RequestResult)
+
+      await run('2', {
+        messageId: 'pick1',
+        followUp: {
+          ...pick(CANDIDATES),
+          pending: { ...pending, requestMessageId: 'req1' },
+        },
+      })
+
+      expect(service.request.mock.calls[0][0].requestMessageId).toBe('req1')
+    })
+
     it('says so when the picked model has left the catalog', async () => {
       const { run, service } = setup()
 
@@ -774,6 +866,17 @@ describe('GenerationSkill, confirm, cancel and status without a follow-up', () =
     expect(service.pendingConfirmation).toHaveBeenCalledWith('u', 'c')
     expect(service.confirm).toHaveBeenCalledWith('gen_3', 'u')
     expect(textOf(result)).toContain('on it:')
+  })
+
+  it('a late yes creates no second job', async () => {
+    const { plan, run, service } = setup()
+    plan({ intent: 'confirm', prompt: null })
+    service.pendingConfirmation.mockResolvedValue(job({ id: 'gen_3' }))
+
+    await run('yes go ahead', { messageId: 'yes1' })
+
+    expect(service.confirm).toHaveBeenCalledTimes(1)
+    expect(service.request).not.toHaveBeenCalled()
   })
 
   it('a late yes with nothing waiting says so', async () => {

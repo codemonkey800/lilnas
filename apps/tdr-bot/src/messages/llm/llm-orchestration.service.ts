@@ -198,6 +198,8 @@ export class LLMOrchestrationService implements OnModuleInit {
    *   message it replies to. Skills get them with their URLs; the stored human
    *   message keeps them without URLs, which expire.
    * @param params.replyTo - The message this one replies to, if any.
+   * @param params.messageId - Discord id of the message being answered, so
+   *   skills can reply to it later; omitted outside Discord.
    * @returns The AI-generated response text and any generated images.
    */
   async sendMessage({
@@ -209,6 +211,7 @@ export class LLMOrchestrationService implements OnModuleInit {
     channelId,
     media,
     replyTo,
+    messageId,
   }: {
     message: string
     user: string
@@ -218,6 +221,7 @@ export class LLMOrchestrationService implements OnModuleInit {
     channelId: string
     media?: MessageMedia[]
     replyTo?: ReplyContext
+    messageId?: string
   }): Promise<MessageResponse> {
     const finalUserId = userId || user
     const finalDiscord = discord ?? {
@@ -254,6 +258,7 @@ export class LLMOrchestrationService implements OnModuleInit {
             guildId: guildId ?? '',
             media,
             replyTo,
+            messageId,
           },
           // Checkpoint once, when the turn finishes: a failed turn leaves
           // nothing half-saved, and a turn stores one copy of the history.

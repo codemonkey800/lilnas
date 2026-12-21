@@ -107,6 +107,7 @@ function toSkillInput(
     discord: state.discord,
     media: state.media,
     replyTo: state.replyTo,
+    messageId: state.messageId,
   }
 }
 

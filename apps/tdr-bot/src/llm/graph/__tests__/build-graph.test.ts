@@ -59,7 +59,11 @@ function setup(skills: Skill[]) {
     text: string,
     userId = 'u1',
     threadId = 't1',
-    extra: { media?: MessageMedia[]; replyTo?: ReplyContext } = {},
+    extra: {
+      media?: MessageMedia[]
+      replyTo?: ReplyContext
+      messageId?: string
+    } = {},
   ) =>
     graph.invoke(
       {
@@ -183,6 +187,24 @@ describe('buildGraph', () => {
     const input = echo.run.mock.calls[0][0]
     expect(input.media).toEqual(attached)
     expect(input.replyTo).toEqual(replyTo)
+  })
+
+  it('passes the Discord message id to the skill, and not into the next turn', async () => {
+    const { send } = setup([echo, other, chat])
+
+    await send('echo this', 'u1', 't1', { messageId: 'd1' })
+    await send('echo that', 'u1', 't1')
+
+    expect(echo.run.mock.calls[0][0].messageId).toBe('d1')
+    expect(echo.run.mock.calls[1][0].messageId).toBeUndefined()
+  })
+
+  it('leaves messageId unset when none was given', async () => {
+    const { send } = setup([echo, other, chat])
+
+    await send('echo this')
+
+    expect(echo.run.mock.calls[0][0].messageId).toBeUndefined()
   })
 
   it('leaves media and replyTo unset when the turn has none', async () => {

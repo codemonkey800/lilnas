@@ -197,6 +197,21 @@ describe('ChatHandler', () => {
       expect(result.handled).toBe(true)
     })
 
+    it('passes the id of the Discord message to the LLM', async () => {
+      const message = new MessageBuilder()
+        .inGuild()
+        .withMention(BOT_USER_ID)
+        .withContent(`<@${BOT_USER_ID}> hello`)
+        .build()
+
+      await handler.handle(message, makeContext())
+
+      expect(message.id).toBeTruthy()
+      expect(llm.sendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: message.id }),
+      )
+    })
+
     it("passes the author's Discord identity to the LLM", async () => {
       const message = new MessageBuilder()
         .inGuild()

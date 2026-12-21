@@ -486,6 +486,24 @@ describe('GenerationDeliveryService', () => {
       })
     })
 
+    it('replies to the request message', async () => {
+      await run(makeJob({ id: 'gen_f0' }), failedResult('the model crashed'))
+
+      expect(channel.send.mock.calls[0][0].reply).toEqual({
+        messageReference: 'req1',
+        failIfNotExists: false,
+      })
+    })
+
+    it('sends a plain message when the job has no request message', async () => {
+      await run(
+        makeJob({ id: 'gen_f0n', requestMessageId: null }),
+        failedResult('the model crashed'),
+      )
+
+      expect(channel.send.mock.calls[0][0]).not.toHaveProperty('reply')
+    })
+
     it.each([
       'Failed to download input image',
       'could not fetch the file',
@@ -760,6 +778,13 @@ describe('GenerationDeliveryService', () => {
       expect(arg.messages[0].additional_kwargs).toEqual({
         generation: { jobId: 'gen_n1' },
       })
+    })
+
+    it('sends a plain message when the job has no request message', async () => {
+      const repo = fakeRepo(makeJob({ id: 'gen_n0', requestMessageId: null }))
+      await build(repo).notify(repo.row, 'heads up')
+
+      expect(channel.send.mock.calls[0][0]).not.toHaveProperty('reply')
     })
 
     it('passes the follow-up with the job user', async () => {
