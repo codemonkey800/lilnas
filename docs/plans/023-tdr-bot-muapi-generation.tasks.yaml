@@ -2148,7 +2148,8 @@ phases:
           - apps/tdr-bot/src/llm/skills/generation/
           - apps/tdr-bot/src/generation/delivery/__tests__/
           - apps/tdr-bot/deploy.dev.yml
-        status: todo
+        status: done
+        commit: 4363919845b7312d93a2300c5d5324de88a4b0da
         body: |-
           The owner tried the dev bot during H3 and found that generation results do not reply
           to the message that requested them (review finding F20). The finished image or video,
