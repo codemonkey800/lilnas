@@ -14,6 +14,7 @@ import { MuapiClient } from 'src/generation/muapi/muapi.client'
 import { GenerationPollerService } from 'src/generation/poller/generation-poller.service'
 import { GenerationService } from 'src/generation/service/generation.service'
 import { GenerationSettingsService } from 'src/generation/settings/generation-settings.service'
+import { GenerationVoiceService } from 'src/generation/voice/generation-voice.service'
 import { LLMModule } from 'src/messages/llm/llm.module'
 import { LLMOrchestrationService } from 'src/messages/llm/llm-orchestration.service'
 
@@ -33,6 +34,7 @@ const PROVIDERS = [
   GenerationService,
   GenerationDeliveryService,
   GenerationPollerService,
+  GenerationVoiceService,
 ]
 
 describe('generation modules', () => {

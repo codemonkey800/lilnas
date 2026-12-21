@@ -499,7 +499,10 @@ describe('GenerationPollerService', () => {
       expect(muapi.getResult).not.toHaveBeenCalled()
       expect(delivery.notify).toHaveBeenCalledWith(
         failed,
-        expect.stringMatching(/<@u1>.*didn't start/),
+        expect.objectContaining({
+          operation: 'generation.lost',
+          require: ['nothing should have been charged'],
+        }),
       )
     })
 
@@ -541,7 +544,10 @@ describe('GenerationPollerService', () => {
       expect(muapi.getResult).not.toHaveBeenCalled()
       expect(delivery.notify).toHaveBeenCalledWith(
         failed,
-        expect.stringMatching(/<@u1>.*may still have charged/),
+        expect.objectContaining({
+          operation: 'generation.timeout',
+          require: ['may still have charged'],
+        }),
       )
     })
 
@@ -710,7 +716,7 @@ describe('GenerationPollerService', () => {
       })
       expect(delivery.notify).toHaveBeenCalledWith(
         failed,
-        expect.stringMatching(/<@u1>/),
+        expect.objectContaining({ operation: 'generation.timeout' }),
       )
       expect(delivery.deliver).not.toHaveBeenCalled()
     })

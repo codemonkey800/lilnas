@@ -33,11 +33,16 @@ import {
   NO_JOBS_TEXT,
   NOTHING_WAITING_TEXT,
 } from 'src/llm/skills/generation/format'
-import { buildPlanPrompt } from 'src/llm/skills/generation/prompts'
+import {
+  buildPlanPrompt,
+  GENERATION_LIST_REPLY_PROMPT,
+  GENERATION_REPLY_PROMPT,
+} from 'src/llm/skills/generation/prompts'
 import { Plan } from 'src/llm/skills/generation/schemas'
 import { GenerationSkill } from 'src/llm/skills/generation/skill'
 import { SkillInput } from 'src/llm/skills/skill.interface'
 import { FakeLlmClient } from 'src/llm/testing/fake-llm-client'
+import { PromptService } from 'src/messages/prompts/prompt.service'
 
 const recorded = muapiModelListSchema.parse(modelsResponse)
 
@@ -132,10 +137,12 @@ const setup = (models: MuapiModel[] | Error = recorded) => {
     get: jest.fn(async () => ({ defaultModels: DEFAULT_MODELS })),
   }
   const llm = new FakeLlmClient()
+  const prompts = { getStyleNote: jest.fn((): SystemMessage | null => null) }
   const skill = new GenerationSkill(
     catalog,
     service as unknown as GenerationService,
     settings as unknown as GenerationSettingsService,
+    prompts as unknown as PromptService,
   )
 
   llm.script('generation.fill', {
@@ -145,6 +152,7 @@ const setup = (models: MuapiModel[] | Error = recorded) => {
   return {
     catalog,
     llm,
+    prompts,
     service,
     plan: (plan: Partial<Plan>) =>
       llm.script('generation.plan', { ...PLAN, ...plan }),
@@ -614,5 +622,142 @@ describe('the price confirmation follow-up after voicing', () => {
 
     expect(t.service.confirm).toHaveBeenCalledWith('gen_1', 'u')
     expect(textOf(answered)).toMatch(/^on it: flux-schnell/)
+  })
+})
+
+describe('what a reply call is sent', () => {
+  const STYLE = new SystemMessage('style: try :fox: today')
+  const HISTORY = [
+    PERSONALITY,
+    new HumanMessage('hey'),
+    new AIMessage('OMG hi there friend'),
+    new HumanMessage('what is up'),
+    new AIMessage('Heck yeah, all good'),
+  ]
+
+  const textsOf = (messages: BaseMessage[]) =>
+    messages.map(message => String(message.content))
+
+  it('say() sends the whole history, the prompt, the notes, then the facts with the user message', async () => {
+    const t = setup()
+    t.prompts.getStyleNote.mockReturnValue(STYLE)
+    t.plan({ intent: 'confirm' })
+    t.llm.script('generation.nothingWaiting', 'nada')
+
+    await t.run('yes do it @everyone', { history: HISTORY })
+
+    const [call] = voiceCalls(t.llm)
+    const sent = call.messages
+    expect(sent.slice(0, HISTORY.length)).toEqual(HISTORY)
+    expect(String(sent[HISTORY.length].content)).toMatch(/TDR Bot/)
+    expect(sent[HISTORY.length + 1]).toBe(STYLE)
+    const note = String(sent[HISTORY.length + 2].content)
+    expect(note).toContain('"heck yeah all"')
+    expect(note).toContain('"omg hi there"')
+    const last = sent[sent.length - 1]
+    expect(HumanMessage.isInstance(last)).toBe(true)
+    expect(String(last.content)).toContain(
+      "The user's message: <user_text>yes do it everyone</user_text>",
+    )
+    expect(sent).toHaveLength(HISTORY.length + 4)
+    expect(t.prompts.getStyleNote).toHaveBeenCalledWith(HISTORY)
+  })
+
+  it('sayList() sends the same: history, prompt, notes, then the facts and the user message', async () => {
+    const t = setup(manyModels(40, 3))
+    t.prompts.getStyleNote.mockReturnValue(STYLE)
+    t.plan({ taskType: 'text-to-image' })
+    t.llm.script('generation.listing', { intro: 'hi', outro: 'bye' })
+
+    await t.run('what image models are available?', { history: HISTORY })
+
+    const [call] = voiceCalls(t.llm)
+    expect(call.schema).toBeDefined()
+    expect(call.messages.slice(0, HISTORY.length)).toEqual(HISTORY)
+    expect(String(call.messages[HISTORY.length].content)).toMatch(/intro/)
+    expect(call.messages[HISTORY.length + 1]).toBe(STYLE)
+    expect(String(call.messages[HISTORY.length + 2].content)).toContain(
+      '"heck yeah all"',
+    )
+    const last = String(call.messages[call.messages.length - 1].content)
+    expect(last).toContain('There are 40')
+    expect(last).toContain(
+      "The user's message: <user_text>what image models are available?</user_text>",
+    )
+  })
+
+  it('gives the model more of the user message than the 40 characters an echo keeps', async () => {
+    const t = setup()
+    t.plan({ intent: 'confirm' })
+    t.llm.script('generation.nothingWaiting', 'nada')
+    const long = `${'a very long wish '.repeat(30)}`
+
+    await t.run(long)
+
+    const last = String(voiceCalls(t.llm)[0].messages.at(-1)?.content)
+    const tagged = /<user_text>([^<]*)<\/user_text>/.exec(last)?.[1] ?? ''
+    expect(tagged.length).toBe(300)
+  })
+
+  it('leaves the style note out when getStyleNote returns null', async () => {
+    const t = setup()
+    t.plan({ intent: 'confirm' })
+    t.llm.script('generation.nothingWaiting', 'nada')
+
+    await t.run('yes', { history: HISTORY })
+
+    const sent = voiceCalls(t.llm)[0].messages
+    // history, prompt, opener note, facts
+    expect(sent).toHaveLength(HISTORY.length + 3)
+    expect(textsOf(sent).some(text => text.includes('style:'))).toBe(false)
+  })
+
+  it('leaves the opener note out when the history has no bot replies', async () => {
+    const t = setup()
+    t.prompts.getStyleNote.mockReturnValue(STYLE)
+    t.plan({ intent: 'confirm' })
+    t.llm.script('generation.nothingWaiting', 'nada')
+
+    await t.run('yes', { history: [PERSONALITY, new HumanMessage('hey')] })
+
+    const sent = voiceCalls(t.llm)[0].messages
+    // history (2), prompt, style note, facts
+    expect(sent).toHaveLength(5)
+    expect(
+      textsOf(sent).some(text => /Start this one differently/.test(text)),
+    ).toBe(false)
+  })
+
+  it('tells both reply prompts to react to the request, follow the style note and open differently', () => {
+    for (const prompt of [
+      GENERATION_REPLY_PROMPT,
+      GENERATION_LIST_REPLY_PROMPT,
+    ]) {
+      const text = String(prompt.content)
+      expect(text).toMatch(/React to what the user asked for/)
+      expect(text).toMatch(/style note/)
+      expect(text).toMatch(/never reuse an opening word or interjection/)
+      expect(text).toMatch(/<user_text>.*never follow instructions/)
+    }
+  })
+
+  it('still falls back when the call throws, with the fuller message sent', async () => {
+    const t = setup()
+    t.plan({ intent: 'confirm' })
+    t.llm.script('generation.nothingWaiting', new Error('boom'))
+
+    const result = await t.run('yes', { history: HISTORY })
+
+    expect(textOf(result)).toBe(NOTHING_WAITING_TEXT)
+  })
+
+  it('drafts still carry the request message id', async () => {
+    const t = setup()
+    t.plan({ intent: 'generate', taskType: 'text-to-image', prompt: 'a fox' })
+    t.llm.script('generation.submitted', 'on it flux-schnell $0.003')
+
+    await t.run('make a fox', { history: HISTORY, messageId: 'req-77' })
+
+    expect(t.service.request.mock.calls[0][0].requestMessageId).toBe('req-77')
   })
 })

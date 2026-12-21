@@ -23,6 +23,11 @@ import {
 } from 'src/generation/jobs/generation-jobs.repository'
 import { formatUsd } from 'src/generation/money'
 import { MuapiResult } from 'src/generation/muapi/muapi.schemas'
+import {
+  GenerationVoiceService,
+  Notice,
+} from 'src/generation/voice/generation-voice.service'
+import { tagged } from 'src/generation/voice/voice'
 import { LLMOrchestrationService } from 'src/messages/llm/llm-orchestration.service'
 
 /** The largest output we copy; a bigger one fails the job. */
@@ -123,6 +128,7 @@ export class GenerationDeliveryService {
     private readonly jobs: GenerationJobsRepository,
     private readonly client: Client,
     private readonly orchestration: LLMOrchestrationService,
+    private readonly voice: GenerationVoiceService,
     @Inject(MINIO_CONNECTION) private readonly minio: MinioClient,
   ) {}
 
@@ -156,24 +162,28 @@ export class GenerationDeliveryService {
   }
 
   /**
-   * Sends `text` to the job's channel, replying to the request message when
-   * there is one, and writes it to the channel's thread. `followUp` makes the
+   * Says `notice` in the bot's voice in the job's channel, with the user's
+   * mention in front and replying to the request message when there is one,
+   * and writes what was posted to the channel's thread. `followUp` makes the
    * job's user's next message route to that skill.
    */
   async notify(
     job: GenerationJob,
-    text: string,
+    notice: Notice,
     followUp?: { skill: string; data: unknown },
   ): Promise<void> {
+    const voiced = await this.voice.voice(job.channelId, notice)
+    const mention = `<@${job.userId}> `
+
     await this.send(job, {
-      content: text,
+      content: `${mention}${voiced.discord}`,
       replyTo: job.requestMessageId,
       userId: job.userId,
     })
     await this.appendToThread(
       job,
       new AIMessage({
-        content: text,
+        content: `${mention}${voiced.thread}`,
         additional_kwargs: { generation: { jobId: job.id } },
       }),
       followUp && { userId: job.userId, ...followUp },
@@ -237,9 +247,13 @@ export class GenerationDeliveryService {
     }
     if (channelGone) return
 
-    const text = `<@${job.userId}> that one finished but i couldn't deliver it: ${cut(reason, MAX_ERROR_LENGTH)}`
     try {
-      await this.notify(job, text)
+      await this.notify(job, {
+        operation: 'generation.undelivered',
+        text: "that one finished but i couldn't deliver it.",
+        context: `The finished result could not be posted. ${tagged('user_text', job.promptSummary ?? '')}`,
+        tail: `the error was: ${cut(reason, MAX_ERROR_LENGTH)}`,
+      })
     } catch (err) {
       this.logger.warn({ err, jobId: job.id }, 'Could not tell the user')
     }
@@ -253,23 +267,18 @@ export class GenerationDeliveryService {
       result.error?.trim() || 'MuAPI did not say why',
       MAX_ERROR_LENGTH,
     )
-    const hint = INPUT_FETCH_ERROR.test(error)
+    const fetchError = INPUT_FETCH_ERROR.test(error)
+    const hint = fetchError
       ? ' try attaching the file instead of linking it.'
       : ''
-    const text = `<@${job.userId}> that one failed: ${error}\nyou weren't charged.${hint}`
 
-    await this.send(job, {
-      content: text,
-      replyTo: job.requestMessageId,
-      userId: job.userId,
+    await this.notify(job, {
+      operation: 'generation.failure',
+      text: `that one ${result.status === 'cancelled' ? 'was cancelled' : 'failed'}. you weren't charged.${hint}`,
+      context: tagged('user_text', job.promptSummary ?? ''),
+      require: ["weren't charged", ...(fetchError ? [/attach/i] : [])],
+      tail: `the error was: ${error}`,
     })
-    await this.appendToThread(
-      job,
-      new AIMessage({
-        content: text,
-        additional_kwargs: { generation: { jobId: job.id } },
-      }),
-    )
     await this.finish(job, { status: 'failed', error })
   }
 
@@ -284,13 +293,22 @@ export class GenerationDeliveryService {
 
     const outputs = await this.copyOutputs(job, result.outputs, dir)
 
-    let messageId = job.deliveryMessageId
-    if (!messageId) {
-      messageId = await this.sendResult(job, outputs, dir)
+    const notice = this.resultNotice(job, outputs)
+    const mention = `<@${job.userId}> `
+    let line = `${mention}${notice.text}`
+    if (!job.deliveryMessageId) {
+      const voiced = await this.voice.voice(job.channelId, notice)
+      line = `${mention}${voiced.thread}`
+      const messageId = await this.sendResult(
+        job,
+        outputs,
+        dir,
+        `${mention}${voiced.discord}`,
+      )
       await this.jobs.update(job.id, { deliveryMessageId: messageId })
     }
 
-    await this.appendToThread(job, this.resultMessage(job, outputs))
+    await this.appendToThread(job, this.resultMessage(job, outputs, line))
     await this.finish(job, { status: 'completed', completedAt: new Date() })
   }
 
@@ -441,8 +459,8 @@ export class GenerationDeliveryService {
     job: GenerationJob,
     outputs: JobOutput[],
     dir: string,
+    line: string,
   ): Promise<string> {
-    const line = this.resultLine(job, outputs)
     const files = await this.localFiles(outputs, dir)
     try {
       return await this.send(job, {
@@ -493,24 +511,41 @@ export class GenerationDeliveryService {
     return files
   }
 
-  private resultLine(job: GenerationJob, outputs: JobOutput[]): string {
+  /** The finished result as a notice; its fixed text is the fallback line. */
+  private resultNotice(job: GenerationJob, outputs: JobOutput[]): Notice {
     const kind = outputs[0]?.kind ?? OUTPUT_KIND[job.taskType]
     const noun = outputs.length > 1 ? `${outputs.length} ${kind}s` : kind
     const lead =
       outputs.length > 1 ? `here are your ${noun}` : `here's your ${noun}`
-    const details =
-      job.estimatedCostUsd === null
-        ? job.model
-        : `${job.model}, ${formatUsd(job.estimatedCostUsd)}`
-    return `<@${job.userId}> ${lead} (${details})`
+    const price =
+      job.estimatedCostUsd === null ? null : formatUsd(job.estimatedCostUsd)
+
+    return {
+      operation: 'generation.result',
+      text: `${lead} (${price ? `${job.model}, ${price}` : job.model})`,
+      context: [
+        `The finished result is attached to this post: ${noun}, made with ${job.model}${price ? ` for ${price}` : ''}.`,
+        job.promptSummary
+          ? `What was asked for: ${tagged('user_text', job.promptSummary)}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' '),
+      require: price ? [job.model, price] : [job.model],
+    }
   }
 
-  private resultMessage(job: GenerationJob, outputs: JobOutput[]): AIMessage {
+  /** The thread note: the line that was posted, then the factual record. */
+  private resultMessage(
+    job: GenerationJob,
+    outputs: JobOutput[],
+    line: string,
+  ): AIMessage {
     const kind = outputs[0]?.kind ?? OUTPUT_KIND[job.taskType]
     const links = outputs.map(output => output.publicUrl).join(' ')
     const prompt = job.promptSummary ? ` Prompt: ${job.promptSummary}.` : ''
     return new AIMessage({
-      content: `Generated ${outputs.length > 1 ? `${outputs.length} ${kind}s` : `${kind === 'image' ? 'an' : 'a'} ${kind}`} with ${job.model} (job ${job.id}).${prompt} Link${outputs.length > 1 ? 's' : ''}: ${links}`,
+      content: `${line}\nGenerated ${outputs.length > 1 ? `${outputs.length} ${kind}s` : `${kind === 'image' ? 'an' : 'a'} ${kind}`} with ${job.model} (job ${job.id}).${prompt} Link${outputs.length > 1 ? 's' : ''}: ${links}`,
       additional_kwargs: { generation: { jobId: job.id } },
     })
   }

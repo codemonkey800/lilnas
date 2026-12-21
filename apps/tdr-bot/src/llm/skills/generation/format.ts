@@ -40,13 +40,16 @@ const normalise = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '')
 const byPriceThenName = (a: ListedModel, b: ListedModel) =>
   a.costUsd - b.costUsd || a.name.localeCompare(b.name)
 
+/** Longest slice of the user's message a reply is given to react to. */
+export const REPLY_USER_TEXT_CHARS = 300
+
 /** Makes user text safe to echo: no mentions, markup or line breaks. */
-export function cleanForReply(text: string): string {
+export function cleanForReply(text: string, max = 40): string {
   return text
     .replace(/[`@<>*_~|\\\n\r]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 40)
+    .slice(0, max)
 }
 
 /** The price as shown: "from $X" when MuAPI prices the model by its settings. */
@@ -117,6 +120,10 @@ export function renderVoicedListing(
 /** User text, marked as data for the model that voices a reply. */
 export const userText = (text: string) =>
   `<user_text>${cleanForReply(text)}</user_text>`
+
+/** The user's whole message, cleaned the same way but longer, as data for the reply. */
+export const longUserText = (text: string) =>
+  `<user_text>${cleanForReply(text, REPLY_USER_TEXT_CHARS)}</user_text>`
 
 /** Counts and lowest prices per family, cheapest first. */
 export function summariseFamilies(models: ListedModel[]): FamilySummary[] {

@@ -47,6 +47,10 @@ import {
   GenerationService,
 } from 'src/generation/service/generation.service'
 import { GenerationSettingsService } from 'src/generation/settings/generation-settings.service'
+import type {
+  GenerationVoiceService,
+  Notice,
+} from 'src/generation/voice/generation-voice.service'
 import type { LLMOrchestrationService } from 'src/messages/llm/llm-orchestration.service'
 
 // The shared jest setup replaces these two with stubs; this test needs the real ones.
@@ -154,6 +158,14 @@ describeLive('generation, end to end (MuAPI sandbox, Postgres, MinIO)', () => {
   }
   const strangerId = snowflake()
 
+  /** Says every notice with its fixed text, so the live run needs no LLM. */
+  const fixedVoice = {
+    voice: async (_channelId: string, notice: Notice) => {
+      const text = notice.tail ? `${notice.text}\n${notice.tail}` : notice.text
+      return { thread: text, discord: text }
+    },
+  } as unknown as GenerationVoiceService
+
   /** The background half, built fresh each call as after a restart. */
   function buildWorker() {
     const recorder = new Recorder()
@@ -162,6 +174,7 @@ describeLive('generation, end to end (MuAPI sandbox, Postgres, MinIO)', () => {
       repository,
       recorder.client,
       recorder.orchestration,
+      fixedVoice,
       minio,
     )
     const poller = new GenerationPollerService(

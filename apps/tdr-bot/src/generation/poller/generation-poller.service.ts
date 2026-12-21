@@ -10,6 +10,7 @@ import {
 import { MuapiClient } from 'src/generation/muapi/muapi.client'
 import { MuapiError } from 'src/generation/muapi/muapi.errors'
 import { MuapiResult } from 'src/generation/muapi/muapi.schemas'
+import { tagged } from 'src/generation/voice/voice'
 
 /** A job still waiting on MuAPI after this long is failed. */
 export const JOB_TIMEOUT_MS = 2 * 60 * 60 * 1000
@@ -174,10 +175,12 @@ export class GenerationPollerService implements OnModuleInit {
       // The bot went down between counting the job and hearing from MuAPI.
       this.logger.error({ jobId: job.id }, 'Submitted job has no request id')
       try {
-        await this.delivery.notify(
-          failed,
-          `<@${job.userId}> that one didn't start: i lost it while it was being sent to MuAPI. nothing should have been charged, try again.`,
-        )
+        await this.delivery.notify(failed, {
+          operation: 'generation.lost',
+          text: "that one didn't start: i lost it while it was being sent to MuAPI. nothing should have been charged, try again.",
+          context: tagged('user_text', job.promptSummary ?? ''),
+          require: ['nothing should have been charged'],
+        })
       } catch (err) {
         this.logger.warn({ err, jobId: job.id }, 'Could not tell the user')
       }
@@ -232,10 +235,12 @@ export class GenerationPollerService implements OnModuleInit {
 
     this.logger.warn({ jobId: job.id }, 'Generation job timed out')
     try {
-      await this.delivery.notify(
-        failed,
-        `<@${job.userId}> i gave up waiting on that one after 2 hours. MuAPI may still have charged for it.`,
-      )
+      await this.delivery.notify(failed, {
+        operation: 'generation.timeout',
+        text: 'i gave up waiting on that one after 2 hours. MuAPI may still have charged for it.',
+        context: tagged('user_text', job.promptSummary ?? ''),
+        require: ['may still have charged'],
+      })
     } catch (err) {
       this.logger.warn({ err, jobId: job.id }, 'Could not tell the user')
     }

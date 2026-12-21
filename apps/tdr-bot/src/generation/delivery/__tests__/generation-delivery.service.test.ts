@@ -13,6 +13,7 @@ import {
   GenerationJobsRepository,
 } from 'src/generation/jobs/generation-jobs.repository'
 import { MuapiResult } from 'src/generation/muapi/muapi.schemas'
+import type { Notice } from 'src/generation/voice/generation-voice.service'
 
 jest.mock('discord.js', () => ({
   Client: class Client {},
@@ -110,6 +111,7 @@ describe('GenerationDeliveryService', () => {
   let client: { channels: { fetch: jest.Mock } }
   let minio: { fPutObject: jest.Mock; fGetObject: jest.Mock }
   let orchestration: { appendToThread: jest.Mock }
+  let voice: { voice: jest.Mock }
   let fetchMock: jest.Mock
   const realFetch = global.fetch
 
@@ -128,6 +130,15 @@ describe('GenerationDeliveryService', () => {
       fGetObject: jest.fn().mockResolvedValue(undefined),
     }
     orchestration = { appendToThread: jest.fn().mockResolvedValue(undefined) }
+    // Voicing falls back: every notice comes back as its fixed text and tail.
+    voice = {
+      voice: jest.fn(async (_channelId: string, notice: Notice) => {
+        const text = notice.tail
+          ? `${notice.text}\n${notice.tail}`
+          : notice.text
+        return { thread: text, discord: text }
+      }),
+    }
     fetchMock = jest.fn().mockImplementation(async () => png())
     global.fetch = fetchMock as unknown as typeof fetch
   })
@@ -141,6 +152,7 @@ describe('GenerationDeliveryService', () => {
       repo as unknown as GenerationJobsRepository,
       client as never,
       orchestration as never,
+      voice as never,
       minio as never,
     )
 
@@ -277,7 +289,7 @@ describe('GenerationDeliveryService', () => {
       const message = arg.messages[0] as AIMessage
       expect(message).toBeInstanceOf(AIMessage)
       expect(message.content).toBe(
-        'Generated an image with z-image-turbo (job gen_th). Prompt: a red fox. Link: https://storage.test/generations/KEY21/gen_th-0.png',
+        "<@u1> here's your image (z-image-turbo, $0.007)\nGenerated an image with z-image-turbo (job gen_th). Prompt: a red fox. Link: https://storage.test/generations/KEY21/gen_th-0.png",
       )
       expect(message.additional_kwargs).toEqual({
         generation: { jobId: 'gen_th' },
@@ -472,7 +484,7 @@ describe('GenerationDeliveryService', () => {
       expect(channel.send).toHaveBeenCalledTimes(1)
       const sent = channel.send.mock.calls[0][0]
       expect(sent.content).toBe(
-        "<@u1> that one failed: the model crashed\nyou weren't charged.",
+        "<@u1> that one failed. you weren't charged.\nthe error was: the model crashed",
       )
       expect(sent.files).toBeUndefined()
       expect(repo.row.status).toBe('failed')
@@ -762,37 +774,67 @@ describe('GenerationDeliveryService', () => {
   })
 
   describe('notify', () => {
+    const notice: Notice = {
+      operation: 'generation.timeout',
+      text: 'heads up',
+      require: ['heads up'],
+    }
+
     it('sends the text as a reply and appends it without a follow-up', async () => {
       const repo = fakeRepo(makeJob({ id: 'gen_n1' }))
-      await build(repo).notify(repo.row, 'heads up')
+      await build(repo).notify(repo.row, notice)
 
       expect(channel.send).toHaveBeenCalledWith({
-        content: 'heads up',
+        content: '<@u1> heads up',
         reply: { messageReference: 'req1', failIfNotExists: false },
         allowedMentions: { users: ['u1'] },
       })
       const arg = orchestration.appendToThread.mock.calls[0][0]
       expect(arg.channelId).toBe('c1')
       expect(arg.followUp).toBeUndefined()
-      expect(arg.messages[0].content).toBe('heads up')
+      expect(arg.messages[0].content).toBe('<@u1> heads up')
       expect(arg.messages[0].additional_kwargs).toEqual({
         generation: { jobId: 'gen_n1' },
       })
     })
 
+    it('voices the notice for the job channel and posts the voiced text', async () => {
+      voice.voice.mockResolvedValueOnce({
+        thread: 'ugh, so sorry :sob:\nthe error was: boom',
+        discord: 'ugh, so sorry <:sob:1>\nthe error was: boom',
+      })
+      const repo = fakeRepo(makeJob({ id: 'gen_nv' }))
+      await build(repo).notify(repo.row, {
+        ...notice,
+        tail: 'the error was: boom',
+      })
+
+      expect(voice.voice).toHaveBeenCalledWith('c1', {
+        ...notice,
+        tail: 'the error was: boom',
+      })
+      expect(channel.send.mock.calls[0][0].content).toBe(
+        '<@u1> ugh, so sorry <:sob:1>\nthe error was: boom',
+      )
+      expect(
+        orchestration.appendToThread.mock.calls[0][0].messages[0].content,
+      ).toBe('<@u1> ugh, so sorry :sob:\nthe error was: boom')
+    })
+
     it('sends a plain message when the job has no request message', async () => {
       const repo = fakeRepo(makeJob({ id: 'gen_n0', requestMessageId: null }))
-      await build(repo).notify(repo.row, 'heads up')
+      await build(repo).notify(repo.row, notice)
 
       expect(channel.send.mock.calls[0][0]).not.toHaveProperty('reply')
     })
 
     it('passes the follow-up with the job user', async () => {
       const repo = fakeRepo(makeJob({ id: 'gen_n2', requestMessageId: null }))
-      await build(repo).notify(repo.row, 'continue?', {
-        skill: 'generation',
-        data: { jobId: 'gen_n2' },
-      })
+      await build(repo).notify(
+        repo.row,
+        { ...notice, text: 'continue?' },
+        { skill: 'generation', data: { jobId: 'gen_n2' } },
+      )
 
       expect(channel.send.mock.calls[0][0]).not.toHaveProperty('reply')
       expect(orchestration.appendToThread.mock.calls[0][0].followUp).toEqual({
@@ -805,7 +847,201 @@ describe('GenerationDeliveryService', () => {
     it('does not fail when the thread write fails', async () => {
       orchestration.appendToThread.mockRejectedValue(new Error('graph down'))
       const repo = fakeRepo(makeJob({ id: 'gen_n3' }))
-      await expect(build(repo).notify(repo.row, 'hi')).resolves.toBeUndefined()
+      await expect(
+        build(repo).notify(repo.row, notice),
+      ).resolves.toBeUndefined()
+    })
+  })
+
+  describe('voiced posts', () => {
+    const voiced = (thread: string, discord = thread) =>
+      voice.voice.mockResolvedValueOnce({ thread, discord })
+
+    it('posts the voiced result with the mention in front and the files', async () => {
+      voiced(
+        'ooh, a fox :fox: z-image-turbo, $0.007',
+        'ooh, a fox <:fox:1> z-image-turbo, $0.007',
+      )
+      await run(
+        makeJob({ id: 'gen_v1' }),
+        completed('https://cdn.muapi.test/a.png'),
+      )
+
+      expect(voice.voice).toHaveBeenCalledTimes(1)
+      const [channelId, notice] = voice.voice.mock.calls[0]
+      expect(channelId).toBe('c1')
+      expect(notice).toMatchObject({
+        operation: 'generation.result',
+        text: "here's your image (z-image-turbo, $0.007)",
+        require: ['z-image-turbo', '$0.007'],
+      })
+      expect(notice.context).toContain('<user_text>a red fox</user_text>')
+
+      const sent = channel.send.mock.calls[0][0]
+      expect(sent.content).toBe(
+        '<@u1> ooh, a fox <:fox:1> z-image-turbo, $0.007',
+      )
+      expect(sent.files).toHaveLength(1)
+      expect(sent.reply).toEqual({
+        messageReference: 'req1',
+        failIfNotExists: false,
+      })
+    })
+
+    it('requires only the model when the job has no estimate', async () => {
+      await run(
+        makeJob({ id: 'gen_v2', estimatedCostUsd: null }),
+        completed('https://cdn.muapi.test/a.png'),
+      )
+      expect(voice.voice.mock.calls[0][1].require).toEqual(['z-image-turbo'])
+    })
+
+    it('the thread note holds the voiced line, then the factual record', async () => {
+      voiced(
+        'nice one :fox: z-image-turbo, $0.007',
+        'nice one <:fox:1> z-image-turbo, $0.007',
+      )
+      await run(
+        makeJob({ id: 'gen_v3' }),
+        completed('https://cdn.muapi.test/a.png'),
+      )
+
+      const message = orchestration.appendToThread.mock.calls[0][0]
+        .messages[0] as AIMessage
+      expect(message.content).toBe(
+        '<@u1> nice one :fox: z-image-turbo, $0.007\nGenerated an image with z-image-turbo (job gen_v3). Prompt: a red fox. Link: https://storage.test/generations/KEY21/gen_v3-0.png',
+      )
+      expect(message.additional_kwargs).toEqual({
+        generation: { jobId: 'gen_v3' },
+      })
+    })
+
+    it('appends the links to the voiced line when the files are too large', async () => {
+      voiced('big one z-image-turbo, $0.007')
+      channel.send
+        .mockRejectedValueOnce(apiError(40005))
+        .mockResolvedValueOnce({ id: 'msg2' })
+      await run(
+        makeJob({ id: 'gen_v4' }),
+        completed('https://cdn.muapi.test/a.png'),
+      )
+
+      const retry = channel.send.mock.calls[1][0]
+      expect(retry.files).toBeUndefined()
+      expect(retry.content).toBe(
+        '<@u1> big one z-image-turbo, $0.007\nhttps://storage.test/generations/KEY21/gen_v4-0.png',
+      )
+      expect(retry.reply).toEqual({
+        messageReference: 'req1',
+        failIfNotExists: false,
+      })
+      expect(voice.voice).toHaveBeenCalledTimes(1)
+    })
+
+    it('posts the fixed result line when voicing falls back', async () => {
+      await run(
+        makeJob({ id: 'gen_v5' }),
+        completed('https://cdn.muapi.test/a.png'),
+      )
+      expect(channel.send.mock.calls[0][0].content).toBe(
+        "<@u1> here's your image (z-image-turbo, $0.007)",
+      )
+    })
+
+    it('does not voice a result again when its message was already sent', async () => {
+      const repo = await run(
+        makeJob({ id: 'gen_v6', deliveryMessageId: 'msg-old' }),
+        completed('https://cdn.muapi.test/a.png'),
+      )
+
+      expect(voice.voice).not.toHaveBeenCalled()
+      expect(channel.send).not.toHaveBeenCalled()
+      const message = orchestration.appendToThread.mock.calls[0][0]
+        .messages[0] as AIMessage
+      expect(message.content).toBe(
+        "<@u1> here's your image (z-image-turbo, $0.007)\nGenerated an image with z-image-turbo (job gen_v6). Prompt: a red fox. Link: https://storage.test/generations/KEY21/gen_v6-0.png",
+      )
+      expect(repo.row.status).toBe('completed')
+    })
+
+    it('voices a failure, keeping the charge wording and the error as the tail', async () => {
+      voiced(
+        "aw no, that one broke :sob: you weren't charged.\nthe error was: the model crashed",
+        "aw no, that one broke <:sob:1> you weren't charged.\nthe error was: the model crashed",
+      )
+      const repo = await run(
+        makeJob({ id: 'gen_v7' }),
+        failedResult('the model crashed'),
+      )
+
+      expect(voice.voice.mock.calls[0][1]).toMatchObject({
+        operation: 'generation.failure',
+        require: ["weren't charged"],
+        tail: 'the error was: the model crashed',
+      })
+      const sent = channel.send.mock.calls[0][0]
+      expect(sent.content).toBe(
+        "<@u1> aw no, that one broke <:sob:1> you weren't charged.\nthe error was: the model crashed",
+      )
+      expect(sent.reply).toEqual({
+        messageReference: 'req1',
+        failIfNotExists: false,
+      })
+      expect(
+        orchestration.appendToThread.mock.calls[0][0].messages[0].content,
+      ).toBe(
+        "<@u1> aw no, that one broke :sob: you weren't charged.\nthe error was: the model crashed",
+      )
+      expect(repo.row.status).toBe('failed')
+    })
+
+    it('requires the attach hint when the error is about fetching an input', async () => {
+      await run(
+        makeJob({ id: 'gen_v8' }),
+        failedResult('Failed to download input image'),
+      )
+      const notice = voice.voice.mock.calls[0][1]
+      expect(notice.text).toContain(
+        'try attaching the file instead of linking it',
+      )
+      expect(notice.require).toEqual(["weren't charged", /attach/i])
+    })
+
+    it('says a cancelled job was cancelled', async () => {
+      await run(makeJob({ id: 'gen_v9' }), failedResult('stopped', 'cancelled'))
+      expect(voice.voice.mock.calls[0][1].text).toBe(
+        "that one was cancelled. you weren't charged.",
+      )
+    })
+
+    it('voices an undeliverable job with the reason as the tail', async () => {
+      voiced(
+        "ugh, it got made but i can't post it.\nthe error was: the result link is not https",
+      )
+      const repo = await run(
+        makeJob({ id: 'gen_v10' }),
+        completed('http://cdn.muapi.test/a.png'),
+      )
+
+      expect(voice.voice.mock.calls[0][1]).toMatchObject({
+        operation: 'generation.undelivered',
+        text: "that one finished but i couldn't deliver it.",
+        tail: 'the error was: the result link is not https',
+      })
+      expect(channel.send.mock.calls[0][0].content).toBe(
+        "<@u1> ugh, it got made but i can't post it.\nthe error was: the result link is not https",
+      )
+      expect(repo.row.status).toBe('failed')
+    })
+
+    it('posts the fixed failure text when voicing falls back', async () => {
+      await run(
+        makeJob({ id: 'gen_v11' }),
+        completed('http://cdn.muapi.test/a.png'),
+      )
+      expect(channel.send.mock.calls[0][0].content).toBe(
+        "<@u1> that one finished but i couldn't deliver it.\nthe error was: the result link is not https",
+      )
     })
   })
 })

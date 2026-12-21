@@ -72,6 +72,11 @@ export const OPERATIONS = [
   'generation.refusal',
   'generation.status',
   'generation.submitted',
+  'generation.result',
+  'generation.failure',
+  'generation.undelivered',
+  'generation.lost',
+  'generation.timeout',
 ] as const
 
 // Registered at module scope against the default registry; module caching

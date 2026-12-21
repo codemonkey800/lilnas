@@ -22,6 +22,7 @@ import { GenerationSkill } from 'src/llm/skills/generation/skill'
 import { SkillInput } from 'src/llm/skills/skill.interface'
 import { FakeLlmClient } from 'src/llm/testing/fake-llm-client'
 import type { MessageMedia } from 'src/messages/message-media'
+import { PromptService } from 'src/messages/prompts/prompt.service'
 
 const recorded = muapiModelListSchema.parse(modelsResponse)
 
@@ -72,6 +73,7 @@ const setup = (models: MuapiModel[] | Error = recorded) => {
     catalog,
     {} as unknown as GenerationService,
     {} as unknown as GenerationSettingsService,
+    { getStyleNote: () => null } as unknown as PromptService,
   )
 
   return {

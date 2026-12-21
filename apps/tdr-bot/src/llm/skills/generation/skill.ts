@@ -22,6 +22,11 @@ import {
   RequestResult,
 } from 'src/generation/service/generation.service'
 import { GenerationSettingsService } from 'src/generation/settings/generation-settings.service'
+import {
+  keepsFacts,
+  openerNote,
+  recentOpeners,
+} from 'src/generation/voice/voice'
 import { dropOrphanedToolMessages } from 'src/llm/conversation/trim'
 import {
   Skill,
@@ -29,6 +34,7 @@ import {
   SkillInput,
   SkillOutput,
 } from 'src/llm/skills/skill.interface'
+import { PromptService } from 'src/messages/prompts/prompt.service'
 
 import {
   CANCELLED_TEXT,
@@ -50,6 +56,7 @@ import {
   listModelNotFound,
   listModels,
   listOverview,
+  longUserText,
   MAX_MODEL_LINES,
   MAX_REPLY_CHARS,
   NO_JOBS_TEXT,
@@ -182,11 +189,6 @@ const withNoteSay = (say: Say, note?: string): Say =>
       }
     : say
 
-const contains = (text: string, needle: string | RegExp) =>
-  typeof needle === 'string'
-    ? text.toLowerCase().includes(needle.toLowerCase())
-    : needle.test(text)
-
 const YES_WORD = /\byes\b/i
 const NO_WORD = /\bno\b/i
 
@@ -223,6 +225,7 @@ export class GenerationSkill implements Skill {
     private readonly catalog: MuapiCatalogService,
     private readonly service: GenerationService,
     private readonly settings: GenerationSettingsService,
+    private readonly prompts: PromptService,
   ) {}
 
   match({ message }: SkillInput): boolean {
@@ -277,10 +280,29 @@ export class GenerationSkill implements Skill {
 
   // ── voicing ───────────────────────────────────────────────────────────────
 
-  /** The system prompt that carries the bot's personality, when the history has it. */
-  private personality(input: SkillInput): BaseMessage[] {
-    const [first] = input.history
-    return first && SystemMessage.isInstance(first) ? [first] : []
+  /**
+   * What a reply call is sent: the whole history (led by the system prompt, so
+   * the cached prefix stays stable), the reply prompt, the style note and the
+   * opener note, then the facts with the user's message as data. The history
+   * and the notes are what keep one reply from sounding like the last.
+   */
+  private replyMessages(
+    input: SkillInput,
+    prompt: SystemMessage,
+    facts: string,
+  ): BaseMessage[] {
+    const styleNote = this.prompts.getStyleNote(input.history)
+    const openers = openerNote(recentOpeners(input.history))
+
+    return [
+      ...input.history,
+      prompt,
+      ...(styleNote ? [styleNote] : []),
+      ...(openers ? [openers] : []),
+      new HumanMessage(
+        `${facts}\n\nThe user's message: ${longUserText(input.message.text)}`,
+      ),
+    ]
   }
 
   /**
@@ -298,16 +320,12 @@ export class GenerationSkill implements Skill {
       const { output } = await ctx.llm.call({
         operation,
         role: 'chat',
-        messages: [
-          ...this.personality(input),
-          GENERATION_REPLY_PROMPT,
-          new HumanMessage(facts),
-        ],
+        messages: this.replyMessages(input, GENERATION_REPLY_PROMPT, facts),
         overrides: REPLY_TIMEOUT,
       })
       const voiced = output.trim()
 
-      if (voiced && require.every(needle => contains(voiced, needle))) {
+      if (voiced && keepsFacts(voiced, require)) {
         return reply(voiced, followUp)
       }
       ctx.logger.warn({ operation }, 'Voiced reply dropped a fact; using text')
@@ -333,11 +351,11 @@ export class GenerationSkill implements Skill {
       const { output } = await ctx.llm.call({
         operation,
         role: 'chat',
-        messages: [
-          ...this.personality(input),
+        messages: this.replyMessages(
+          input,
           GENERATION_LIST_REPLY_PROMPT,
-          new HumanMessage(listing.facts),
-        ],
+          listing.facts,
+        ),
         schema: ListReplySchema,
         overrides: REPLY_TIMEOUT,
       })
