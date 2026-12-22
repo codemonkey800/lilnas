@@ -1404,3 +1404,14 @@ Not run on the dev bot; only unit tests.
 
 ### 2026-12-21 · T42 · done
 The lost-job notice (generation.lost) and the row error now say MuAPI may have charged. grep over src found the old error text 'the job has no MuAPI request id' only in the poller and its test, both replaced; nothing else matches on it. The timeout path, spend, resend, delivery service and skill are unchanged. The dev stack was not touched. The jest run covered src/generation src/llm src/messages src/api src/app src/components src/commands/__tests__: 86 suites, 1527 tests, all passed.
+
+### 2026-12-21 · T39 · done
+Re-check on trial commit 7a0d2194b02ed1a64257595163b8d56abd413dfb (health: configured, sandbox, pollerRunning true).
+All 12 checks pass; no blocking defects. Report: https://files.lilnas.io/tdr-bot/plan-023/push-1/report.md (/storage/files/tdr-bot/plan-023/push-1/report.md).
+Table: 1 pass, 2 pass, 3 pass (3/3), 4 pass, 5 pass, 6 pass, 7 pass, 8 pass, 9a pass, 9b pass, 10 pass, 11 pass (0 error lines, 0 warn lines, 0 fallback posts), 12 pass.
+R9 fixed: all 4 storage links in the status reply are byte-identical to the rows' publicUrl, including a leading underscore and "gen__-".
+R10 fixed: a graceful SIGTERM while the request id was still empty (9b) ended completed with one result post. An extra hard restart on the first poll that saw "submitted" also completed. The lost-job path and its "MuAPI may have charged" post were not reproduced in this run (unit tests only).
+The "cozy cabin" subject in check 3 was swallowed by the existing "cabin" keyword handler ("wen cabin"), so another subject was used. Not a generation failure.
+Put back: dailyCapUsd was already 50 at the start, so it was restored to 10. The trial's GENERATION_ALLOWED_USER_IDS line is back byte-identical and the container was recreated. The dev bot is left running healthy on 7a0d2194. Nothing committed.
+
+No commits: nothing to integrate.
