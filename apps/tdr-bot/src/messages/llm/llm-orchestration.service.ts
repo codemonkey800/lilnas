@@ -107,6 +107,22 @@ export class LLMOrchestrationService implements OnModuleInit {
     }
   }
 
+  /**
+   * Resolves when every turn and thread write already queued for the channel
+   * has finished. Takes the channel's thread lock and releases it at once, so
+   * it resolves immediately when nothing is in flight, and never rejects.
+   *
+   * Nothing running inside a turn (a skill, an `onResponse` callback) may call
+   * this, {@link appendToThread}, or the generation delivery service: the
+   * mutex is not reentrant, so the call would wait for the turn that is
+   * waiting for it and never return.
+   */
+  async whenIdle(channelId: string): Promise<void> {
+    await this.withThreadLock(threadIdFor({ channelId }), async () => {}).catch(
+      () => undefined,
+    )
+  }
+
   /** Messages checkpointed for a channel's thread; empty for an unknown channel. */
   async getThreadMessages(channelId: string): Promise<BaseMessage[]> {
     const snapshot = await this.app.getState({
@@ -200,6 +216,11 @@ export class LLMOrchestrationService implements OnModuleInit {
    * @param params.replyTo - The message this one replies to, if any.
    * @param params.messageId - Discord id of the message being answered, so
    *   skills can reply to it later; omitted outside Discord.
+   * @param params.onResponse - Runs with the finished response while the
+   *   channel's thread lock is still held (the chat handler posts the reply
+   *   from it, so nothing queued behind the turn posts first). Not called when
+   *   the turn throws. If it rejects, so does this method, with the same
+   *   error; the turn itself still counts as a success.
    * @returns The AI-generated response text and any generated images.
    */
   async sendMessage({
@@ -212,6 +233,7 @@ export class LLMOrchestrationService implements OnModuleInit {
     media,
     replyTo,
     messageId,
+    onResponse,
   }: {
     message: string
     user: string
@@ -222,6 +244,8 @@ export class LLMOrchestrationService implements OnModuleInit {
     media?: MessageMedia[]
     replyTo?: ReplyContext
     messageId?: string
+    /** Runs with the finished response while the channel's thread lock is still held. */
+    onResponse?: (response: MessageResponse) => Promise<void>
   }): Promise<MessageResponse> {
     const finalUserId = userId || user
     const finalDiscord = discord ?? {
@@ -247,9 +271,10 @@ export class LLMOrchestrationService implements OnModuleInit {
     const startTime = Date.now()
 
     let skill = UNKNOWN_SKILL
+    let turnFailed = true
     try {
-      const result = await this.withThreadLock(threadId, () =>
-        this.app.invoke(
+      return await this.withThreadLock(threadId, async () => {
+        const result = await this.app.invoke(
           {
             messages: [humanMessage],
             userId: finalUserId,
@@ -263,29 +288,31 @@ export class LLMOrchestrationService implements OnModuleInit {
           // Checkpoint once, when the turn finishes: a failed turn leaves
           // nothing half-saved, and a turn stores one copy of the history.
           { configurable: { thread_id: threadId }, durability: 'exit' },
-        ),
-      )
+        )
+        skill = result.skill ?? skill
 
-      const { images, messages } = result
-      skill = result.skill ?? skill
-      const durationMs = Date.now() - startTime
+        const lastMessage = result.messages.at(-1)
+        if (!lastMessage) {
+          throw new Error('Did not receive a message')
+        }
+        const content = LLMStringContentSchema.parse(lastMessage.content)
+        const response: MessageResponse = {
+          images: result.images ?? [],
+          content,
+        }
 
-      const lastMessage = messages.at(-1)
+        turnFailed = false
+        this.metrics.llmRequest(skill, 'success')
+        this.metrics.observeLlmDuration(skill, Date.now() - startTime)
 
-      if (!lastMessage) {
-        throw new Error('Did not receive a message')
-      }
-
-      this.metrics.llmRequest(skill, 'success')
-      this.metrics.observeLlmDuration(skill, durationMs)
-
-      const content = LLMStringContentSchema.parse(lastMessage.content)
-
-      return { images: images ?? [], content }
+        await onResponse?.(response)
+        return response
+      })
     } catch (error) {
-      const durationMs = Date.now() - startTime
-      this.metrics.llmRequest(skill, 'error')
-      this.metrics.observeLlmDuration(skill, durationMs)
+      if (turnFailed) {
+        this.metrics.llmRequest(skill, 'error')
+        this.metrics.observeLlmDuration(skill, Date.now() - startTime)
+      }
       throw error
     }
   }

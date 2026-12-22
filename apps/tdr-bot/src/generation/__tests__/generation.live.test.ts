@@ -120,6 +120,7 @@ class Recorder {
   } as unknown as DiscordClient
 
   readonly orchestration = {
+    whenIdle: async () => {},
     appendToThread: async (write: ThreadWrite) => {
       this.thread.push(write)
     },

@@ -95,11 +95,11 @@ const REPLY_TIMEOUT = { timeoutMs: 15000, maxAttempts: 2 }
 
 /**
  * The "on it" acknowledgement. The job is already submitted when it is voiced,
- * and the poller posts the result as soon as MuAPI finishes (a few seconds for
- * a fast model), then voices that itself. A slow ack would land after the
- * result, so it gets a short, single try and the fixed text if that is missed.
+ * but the result post waits for this turn's reply to be sent, so the ack no
+ * longer races it. The cap is there to stop a stuck voice call from holding a
+ * finished result, not to win a race: one try, then the fixed text.
  */
-const ACK_TIMEOUT = { timeoutMs: 2500, maxAttempts: 1 }
+const ACK_TIMEOUT = { timeoutMs: 6000, maxAttempts: 1 }
 
 /** Names MuAPI, or asks which image or video models exist. */
 const GENERATION_MATCH = new RegExp(

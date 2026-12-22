@@ -165,13 +165,15 @@ export class GenerationDeliveryService {
    * Says `notice` in the bot's voice in the job's channel, with the user's
    * mention in front and replying to the request message when there is one,
    * and writes what was posted to the channel's thread. `followUp` makes the
-   * job's user's next message route to that skill.
+   * job's user's next message route to that skill. Waits for the channel's
+   * turn in flight first, so the post comes after that turn's reply.
    */
   async notify(
     job: GenerationJob,
     notice: Notice,
     followUp?: { skill: string; data: unknown },
   ): Promise<void> {
+    await this.orchestration.whenIdle(job.channelId)
     const voiced = await this.voice.voice(job.channelId, notice)
     const mention = `<@${job.userId}> `
 
@@ -297,6 +299,9 @@ export class GenerationDeliveryService {
     const mention = `<@${job.userId}> `
     let line = `${mention}${notice.text}`
     if (!job.deliveryMessageId) {
+      // Wait for the turn that submitted the job to post its reply; voicing
+      // comes after so the thread already holds the request and the ack.
+      await this.orchestration.whenIdle(job.channelId)
       const voiced = await this.voice.voice(job.channelId, notice)
       line = `${mention}${voiced.thread}`
       const messageId = await this.sendResult(

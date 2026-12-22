@@ -31,9 +31,12 @@ function makeClient(userId = BOT_USER_ID): jest.Mocked<Client> {
 
 function makeLLM(): jest.Mocked<LLMOrchestrationService> {
   return {
-    sendMessage: jest.fn().mockResolvedValue({
-      content: 'LLM response',
-      images: [],
+    // Like the real service, hands the response to `onResponse` before
+    // resolving, and rejects with whatever it rejects with.
+    sendMessage: jest.fn(async ({ onResponse }) => {
+      const response = { content: 'LLM response', images: [] }
+      await onResponse?.(response)
+      return response
     }),
   } as unknown as jest.Mocked<LLMOrchestrationService>
 }
@@ -382,6 +385,66 @@ describe('ChatHandler', () => {
         expect(responseService.sendReply).toHaveBeenCalled()
         expect(result.handled).toBe(true)
       })
+    })
+
+    it('sends the reply from inside onResponse with the turn response', async () => {
+      const response = {
+        content: 'the turn said this',
+        images: [{ title: 'cat', url: 'https://img.test/cat.png' }],
+      }
+      let insideTurn = false
+      let sentInsideTurn = false
+      llm.sendMessage.mockImplementation(async ({ onResponse }) => {
+        insideTurn = true
+        await onResponse?.(response)
+        insideTurn = false
+        return response
+      })
+      responseService.sendReply.mockImplementation(async () => {
+        sentInsideTurn = insideTurn
+      })
+
+      const message = new MessageBuilder()
+        .inGuild()
+        .withContent('hello')
+        .build()
+      const result = await handler.handle(message, makeContext())
+
+      expect(responseService.sendReply).toHaveBeenCalledTimes(1)
+      expect(responseService.sendReply).toHaveBeenCalledWith(message, response)
+      expect(sentInsideTurn).toBe(true)
+      expect(responseService.sendErrorReply).not.toHaveBeenCalled()
+      expect(result).toEqual({ handled: true, response })
+    })
+
+    it('sends the error reply when sending the reply throws', async () => {
+      responseService.sendReply.mockRejectedValue(new Error('discord down'))
+
+      const message = new MessageBuilder()
+        .inGuild()
+        .withContent('hello')
+        .build()
+      const result = await handler.handle(message, makeContext())
+
+      expect(responseService.sendReply).toHaveBeenCalledTimes(1)
+      expect(responseService.sendErrorReply).toHaveBeenCalledWith(
+        message,
+        expect.stringContaining('sorry something went wrong'),
+      )
+      expect(result).toEqual({ handled: true })
+    })
+
+    it('sends only the error reply when the turn throws', async () => {
+      llm.sendMessage.mockRejectedValue(new Error('graph failed'))
+
+      const message = new MessageBuilder()
+        .inGuild()
+        .withContent('hello')
+        .build()
+      await handler.handle(message, makeContext())
+
+      expect(responseService.sendReply).not.toHaveBeenCalled()
+      expect(responseService.sendErrorReply).toHaveBeenCalledTimes(1)
     })
 
     it('sends generic error reply when LLM throws a non-timeout error', async () => {

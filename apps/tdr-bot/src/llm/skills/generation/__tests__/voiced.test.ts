@@ -636,7 +636,7 @@ describe('the "on it" acknowledgement', () => {
     const [ack] = t.llm.calls.filter(
       call => call.operation === 'generation.submitted',
     )
-    expect(ack.overrides).toEqual({ timeoutMs: 2500, maxAttempts: 1 })
+    expect(ack.overrides).toEqual({ timeoutMs: 6000, maxAttempts: 1 })
   })
 
   it('leaves the other replies their longer timeout', async () => {

@@ -113,6 +113,9 @@ export class ChatHandler implements IMessageHandler {
           }
         : undefined
 
+      // The reply is posted from inside the turn, before the channel's thread
+      // lock is released, so a generation result queued behind the turn
+      // cannot reach Discord ahead of it.
       const response = await this.llm.sendMessage({
         message: content,
         user: message.author.displayName,
@@ -130,19 +133,21 @@ export class ChatHandler implements IMessageHandler {
         media,
         replyTo,
         messageId: message.id,
+        onResponse: async turn => {
+          this.logger.log(
+            {
+              id: context.requestId,
+              images: turn.images,
+              response: turn.content,
+              user: message.author.displayName,
+            },
+            'Sending response to user',
+          )
+
+          await this.responseService.sendReply(message, turn)
+        },
       })
 
-      this.logger.log(
-        {
-          id: context.requestId,
-          images: response.images,
-          response: response.content,
-          user: message.author.displayName,
-        },
-        'Sending response to user',
-      )
-
-      await this.responseService.sendReply(message, response)
       this.metrics.messageHandled('chat', 'success')
       return { handled: true, response }
     } catch (error) {

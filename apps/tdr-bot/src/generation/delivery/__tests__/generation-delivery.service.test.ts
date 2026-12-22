@@ -110,7 +110,7 @@ describe('GenerationDeliveryService', () => {
   let channel: { isSendable: () => boolean; send: jest.Mock }
   let client: { channels: { fetch: jest.Mock } }
   let minio: { fPutObject: jest.Mock; fGetObject: jest.Mock }
-  let orchestration: { appendToThread: jest.Mock }
+  let orchestration: { appendToThread: jest.Mock; whenIdle: jest.Mock }
   let voice: { voice: jest.Mock }
   let fetchMock: jest.Mock
   const realFetch = global.fetch
@@ -129,7 +129,10 @@ describe('GenerationDeliveryService', () => {
       fPutObject: jest.fn().mockResolvedValue({}),
       fGetObject: jest.fn().mockResolvedValue(undefined),
     }
-    orchestration = { appendToThread: jest.fn().mockResolvedValue(undefined) }
+    orchestration = {
+      appendToThread: jest.fn().mockResolvedValue(undefined),
+      whenIdle: jest.fn().mockResolvedValue(undefined),
+    }
     // Voicing falls back: every notice comes back as its fixed text and tail.
     voice = {
       voice: jest.fn(async (_channelId: string, notice: Notice) => {
@@ -850,6 +853,84 @@ describe('GenerationDeliveryService', () => {
       await expect(
         build(repo).notify(repo.row, notice),
       ).resolves.toBeUndefined()
+    })
+  })
+
+  describe('waiting for the turn in flight', () => {
+    /** A `whenIdle` the test settles by hand. */
+    const holdIdle = () => {
+      let release!: () => void
+      orchestration.whenIdle.mockReturnValueOnce(
+        new Promise<void>(resolve => {
+          release = resolve
+        }),
+      )
+      return release
+    }
+    const tick = () => new Promise(resolve => setTimeout(resolve, 10))
+
+    it('copies the outputs but does not voice or post until the channel is idle', async () => {
+      const release = holdIdle()
+      const job = makeJob({ id: 'gen_w1' })
+      const repo = fakeRepo(job)
+      const delivery = build(repo).deliver(
+        job,
+        completed('https://cdn.muapi.test/a.png'),
+      )
+      await tick()
+
+      expect(orchestration.whenIdle).toHaveBeenCalledWith('c1')
+      expect(minio.fPutObject).toHaveBeenCalledTimes(1)
+      expect(voice.voice).not.toHaveBeenCalled()
+      expect(channel.send).not.toHaveBeenCalled()
+
+      release()
+      await delivery
+
+      const order = [
+        voice.voice.mock.invocationCallOrder[0],
+        channel.send.mock.invocationCallOrder[0],
+        orchestration.appendToThread.mock.invocationCallOrder[0],
+      ]
+      expect(order).toEqual([...order].sort((a, b) => a - b))
+      expect(repo.row.status).toBe('completed')
+    })
+
+    it('does not wait for a row that was already posted', async () => {
+      const job = makeJob({ id: 'gen_w2', deliveryMessageId: 'msg0' })
+      await build(fakeRepo(job)).deliver(
+        job,
+        completed('https://cdn.muapi.test/a.png'),
+      )
+
+      expect(channel.send).not.toHaveBeenCalled()
+      expect(voice.voice).not.toHaveBeenCalled()
+    })
+
+    it('notify voices and posts only once the channel is idle', async () => {
+      const release = holdIdle()
+      const repo = fakeRepo(makeJob({ id: 'gen_w3' }))
+      const notice: Notice = {
+        operation: 'generation.timeout',
+        text: 'heads up',
+        require: ['heads up'],
+      }
+      const sent = build(repo).notify(repo.row, notice)
+      await tick()
+
+      expect(orchestration.whenIdle).toHaveBeenCalledWith('c1')
+      expect(voice.voice).not.toHaveBeenCalled()
+      expect(channel.send).not.toHaveBeenCalled()
+
+      release()
+      await sent
+
+      const order = [
+        voice.voice.mock.invocationCallOrder[0],
+        channel.send.mock.invocationCallOrder[0],
+        orchestration.appendToThread.mock.invocationCallOrder[0],
+      ]
+      expect(order).toEqual([...order].sort((a, b) => a - b))
     })
   })
 
