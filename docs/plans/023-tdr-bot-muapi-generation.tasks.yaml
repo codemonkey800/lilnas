@@ -2547,10 +2547,13 @@ phases:
           - T36
           - T37
           - T38
+          - R8
         files:
           - apps/tdr-bot/deploy.dev.yml
-        status: partial
-        commit: 417468cdd8698993c46aa0b0d5823e2926fd0fec
+        status: todo
+        round:
+          number: 2
+          after: R8
         body: |-
           The owner decides on the first push to `main` from a report, not by testing by hand.
           Run the whole text-generation checklist against the dev Discord bot with
@@ -3944,3 +3947,71 @@ phases:
              tree clean, commit nothing, and report `status: done` with `commits: []`.
              Open `notes` with `Not reproduced:` and say where the behaviour is covered.
              The runner drops the finding on your word.
+  - key: R3
+    name: Defects (T39)
+    tasks:
+      - id: R6
+        title: 'Fix: Listings post "* **" bullets instead of "- **"'
+        after: []
+        files:
+          - apps/tdr-bot/src/messages/response/response-sanitizer.ts
+        status: todo
+        body: |-
+          T39 · Automated push-1 checklist on the dev bot, with a report for the owner reported this blocking defect (attempt 1):
+
+          **Listings post "* **" bullets instead of "- **"**
+
+          - Where: `apps/tdr-bot/src/messages/response/response-sanitizer.ts`
+          - Observed: Sent 'what image models are available?' (1584719465264979970) and 'which image models can you make stuff with?' (1584719691526701107). Expected lines starting '- **'. Both replies came back with 46 lines starting '* **' and none with '- **' (1857 characters, a price on every line). The skill's own output (format.ts, logged) has '- **', so the change happens after the skill, in the reply sanitizer's markdown pass. It renders as a bullet list in Discord either way; the fix is to keep '-' bullets, or relax the checklist's condition.
+
+          T39's notes:
+
+          > Report: /storage/files/tdr-bot/plan-023/push-1/report.md (https://files.lilnas.io/tdr-bot/plan-023/push-1/report.md). First run, trial checkout at 5692e0fa8c9e6bd672113036ff774fb2fcaf307a, dev bot left running and healthy on it. Cap and GENERATION_ALLOWED_USER_IDS restored to what they were.
+          > Checks: 1 FAIL (bullets are "* **", not "- **"), 2 pass, 3 FAIL (the "underway" ack arrives after the result, twice), 4 pass, 5 pass, 6 pass, 7 pass, 8 pass, 9 flaky (attempt 1 restarted at the instant the row was submitted with no request id: job lost, row failed; attempt 2 restarted once the request id was stored: one result post, completed), 10 pass, 11 FAIL (one error line, "Submitted job has no request id", from check 9 attempt 1; 0 warnings, 0 fallback posts).
+          > Blocking: check 1, check 3, check 11. Not blocking: check 9 flaky, escaped underscores in the status-list links.
+
+          Fix only this defect. Add a test that fails without the fix where one can; then T39 runs again to re-check.
+      - id: R7
+        title: 'Fix: The ''underway'' ack can be posted after the finished result'
+        after:
+          - R6
+        files:
+          - apps/tdr-bot/src/llm/skills/generation/skill.ts
+        status: todo
+        body: |-
+          T39 · Automated push-1 checklist on the dev bot, with a report for the owner reported this blocking defect (attempt 1):
+
+          **The 'underway' ack can be posted after the finished result**
+
+          - Where: `apps/tdr-bot/src/llm/skills/generation/skill.ts`
+          - Observed: Sent 'generate an image of a red fox in snow' (1584719978597449829): result post 1584720023862251541 (10792 ms, attachment gen_L6aqClLFGfp8-0.jpeg), then the ack 1584720025749815372 (11242 ms, 'is underway ... I'll share it here when it's done'). Sent 'make me a picture of a lighthouse in a storm' (1584720309179650071): result 1584720351726932139 (10144 ms), ack 1584720353546993717 (10578 ms). Job rows gen_L6aqClLFGfp8 and gen_XX62nDXP2LdB are completed, z-image-turbo, 0.0070. Expected an immediate reply, then the result. It is a race: checks 4, 5 and 6 had the ack first. A sandbox job completes ~3 s after submit and the voiced ack takes ~10 s.
+
+          T39's notes:
+
+          > Report: /storage/files/tdr-bot/plan-023/push-1/report.md (https://files.lilnas.io/tdr-bot/plan-023/push-1/report.md). First run, trial checkout at 5692e0fa8c9e6bd672113036ff774fb2fcaf307a, dev bot left running and healthy on it. Cap and GENERATION_ALLOWED_USER_IDS restored to what they were.
+          > Checks: 1 FAIL (bullets are "* **", not "- **"), 2 pass, 3 FAIL (the "underway" ack arrives after the result, twice), 4 pass, 5 pass, 6 pass, 7 pass, 8 pass, 9 flaky (attempt 1 restarted at the instant the row was submitted with no request id: job lost, row failed; attempt 2 restarted once the request id was stored: one result post, completed), 10 pass, 11 FAIL (one error line, "Submitted job has no request id", from check 9 attempt 1; 0 warnings, 0 fallback posts).
+          > Blocking: check 1, check 3, check 11. Not blocking: check 9 flaky, escaped underscores in the status-list links.
+
+          Fix only this defect. Add a test that fails without the fix where one can; then T39 runs again to re-check.
+      - id: R8
+        title: 'Fix: Error-level log line when a job is lost to a restart during submit'
+        after:
+          - R7
+        files:
+          - apps/tdr-bot/src/generation/poller/generation-poller.service.ts
+        status: todo
+        body: |-
+          T39 · Automated push-1 checklist on the dev bot, with a report for the owner reported this blocking defect (attempt 1):
+
+          **Error-level log line when a job is lost to a restart during submit**
+
+          - Where: `apps/tdr-bot/src/generation/poller/generation-poller.service.ts`
+          - Observed: Loki {service="tdr-dev"}: '[16:05:32.607] ERROR (625): Submitted job has no request id  jobId: "gen_ozO1G8g4_yN-"', the only error-level line in the test window. It is the designed recovery for the check 9 attempt 1 job; the pass condition for check 11 is no error-level line from the generation code, so either log it at warn level or accept it.
+
+          T39's notes:
+
+          > Report: /storage/files/tdr-bot/plan-023/push-1/report.md (https://files.lilnas.io/tdr-bot/plan-023/push-1/report.md). First run, trial checkout at 5692e0fa8c9e6bd672113036ff774fb2fcaf307a, dev bot left running and healthy on it. Cap and GENERATION_ALLOWED_USER_IDS restored to what they were.
+          > Checks: 1 FAIL (bullets are "* **", not "- **"), 2 pass, 3 FAIL (the "underway" ack arrives after the result, twice), 4 pass, 5 pass, 6 pass, 7 pass, 8 pass, 9 flaky (attempt 1 restarted at the instant the row was submitted with no request id: job lost, row failed; attempt 2 restarted once the request id was stored: one result post, completed), 10 pass, 11 FAIL (one error line, "Submitted job has no request id", from check 9 attempt 1; 0 warnings, 0 fallback posts).
+          > Blocking: check 1, check 3, check 11. Not blocking: check 9 flaky, escaped underscores in the status-list links.
+
+          Fix only this defect. Add a test that fails without the fix where one can; then T39 runs again to re-check.
