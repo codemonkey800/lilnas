@@ -625,6 +625,34 @@ describe('the price confirmation follow-up after voicing', () => {
   })
 })
 
+describe('the "on it" acknowledgement', () => {
+  it('is voiced on a short single try, so it posts before the result', async () => {
+    const t = setup()
+    t.plan({ intent: 'generate' })
+    t.llm.script('generation.submitted', 'on it! flux-schnell, about $0.003')
+
+    await t.run('make a fox')
+
+    const [ack] = t.llm.calls.filter(
+      call => call.operation === 'generation.submitted',
+    )
+    expect(ack.overrides).toEqual({ timeoutMs: 2500, maxAttempts: 1 })
+  })
+
+  it('leaves the other replies their longer timeout', async () => {
+    const t = setup()
+    t.plan({ intent: 'status' })
+    t.llm.script('generation.status', 'nothing yet')
+
+    await t.run('what is the status')
+
+    const [status] = t.llm.calls.filter(
+      call => call.operation === 'generation.status',
+    )
+    expect(status.overrides).toEqual({ timeoutMs: 15000, maxAttempts: 2 })
+  })
+})
+
 describe('what a reply call is sent', () => {
   const STYLE = new SystemMessage('style: try :fox: today')
   const HISTORY = [

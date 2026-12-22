@@ -93,6 +93,14 @@ const PLAN_TIMEOUT = { timeoutMs: 30000 }
 const FILL_TIMEOUT = { timeoutMs: 30000 }
 const REPLY_TIMEOUT = { timeoutMs: 15000, maxAttempts: 2 }
 
+/**
+ * The "on it" acknowledgement. The job is already submitted when it is voiced,
+ * and the poller posts the result as soon as MuAPI finishes (a few seconds for
+ * a fast model), then voices that itself. A slow ack would land after the
+ * result, so it gets a short, single try and the fixed text if that is missed.
+ */
+const ACK_TIMEOUT = { timeoutMs: 2500, maxAttempts: 1 }
+
 /** Names MuAPI, or asks which image or video models exist. */
 const GENERATION_MATCH = new RegExp(
   [
@@ -174,6 +182,8 @@ interface Say {
   facts?: string
   /** What a voiced reply must still contain (names, prices, yes and no). */
   require?: (string | RegExp)[]
+  /** Timeout and retries of the LLM call; defaults to {@link REPLY_TIMEOUT}. */
+  overrides?: typeof REPLY_TIMEOUT
 }
 
 /** A note that goes in front of a reply, on its own line. */
@@ -313,7 +323,13 @@ export class GenerationSkill implements Skill {
   private async say(
     input: SkillInput,
     ctx: SkillContext,
-    { operation, text, facts = text, require = [] }: Say,
+    {
+      operation,
+      text,
+      facts = text,
+      require = [],
+      overrides = REPLY_TIMEOUT,
+    }: Say,
     followUp: GenerationFollowUp | null = null,
   ): Promise<SkillOutput> {
     try {
@@ -321,7 +337,7 @@ export class GenerationSkill implements Skill {
         operation,
         role: 'chat',
         messages: this.replyMessages(input, GENERATION_REPLY_PROMPT, facts),
-        overrides: REPLY_TIMEOUT,
+        overrides,
       })
       const voiced = output.trim()
 
@@ -802,6 +818,7 @@ export class GenerationSkill implements Skill {
                 estimatedCostUsd === null
                   ? [model]
                   : [model, formatUsd(estimatedCostUsd)],
+              overrides: ACK_TIMEOUT,
             },
             note,
           ),
