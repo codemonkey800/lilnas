@@ -14,6 +14,32 @@ describe('ResponseSanitizer', () => {
 
     expect(result).toBe(content)
   })
+
+  it.each([
+    [
+      'leading and trailing underscores',
+      'https://storage.lilnas.io/generations/_P-diMFY36kmDyo4MRo0J/gen_9VCJ-aRaNNw_-0.png',
+    ],
+    [
+      'underscores in the name',
+      'https://storage.lilnas.io/generations/gen_BOxtxEDXItHu-0.mp4',
+    ],
+  ])('leaves a storage link with %s untouched', async (_, url) => {
+    const content = `- **gen_x** done: ${url}\n- other: ${url}.\n`
+
+    const result = await new ResponseSanitizer().sanitizeResponse(content)
+
+    expect(result).toContain(`done: ${url}\n`)
+    expect(result).toContain(`other: ${url}.\n`)
+  })
+
+  it('keeps the destination of a markdown link', async () => {
+    const result = await new ResponseSanitizer().sanitizeResponse(
+      'see [here](https://example.com/a_b_c)',
+    )
+
+    expect(result).toBe('see [here](https://example.com/a_b_c)\n')
+  })
 })
 
 // Inputs are remark's actual output for each token.
