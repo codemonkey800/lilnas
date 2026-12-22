@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common'
+import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common'
 import { Mutex } from 'async-mutex'
 
 import {
@@ -82,6 +82,12 @@ const DEFAULT_RECENT_LIMIT = 5
  */
 export const SUBMIT_GRACE_MS = 60 * 1000
 
+/**
+ * How long a shutdown waits for submits already on the wire. bootstrapApp
+ * force-exits 8 s after a SIGTERM; this leaves time to store the request ids.
+ */
+export const SHUTDOWN_DRAIN_MS = 6 * 1000
+
 const NOT_FOUND_MESSAGE =
   "i can't find a generation waiting for your yes. it may have expired or already started."
 
@@ -110,9 +116,11 @@ function maxDurationOf(spec: ModelInputSpec): number | undefined {
  * it during a chat turn and a background worker calls it for jobs that waited.
  */
 @Injectable()
-export class GenerationService {
+export class GenerationService implements OnModuleDestroy {
   private readonly logger = new Logger(GenerationService.name)
   private readonly locks = new Map<string, Mutex>()
+  /** Submits to MuAPI that have not stored their request id yet. */
+  private readonly inFlight = new Set<Promise<unknown>>()
   private readonly now: () => number
 
   constructor(
@@ -123,6 +131,40 @@ export class GenerationService {
     @Optional() options?: { now?: () => number },
   ) {
     this.now = options?.now ?? Date.now
+  }
+
+  /**
+   * A restart (SIGTERM) waits for submits already sent to MuAPI so each one
+   * stores its request id. A row left without one cannot be told apart from a
+   * job MuAPI never got, and resending it could be charged twice, so the
+   * poller fails it. This runs before the database pool closes, because the
+   * module of a service that uses the pool is destroyed first.
+   */
+  async onModuleDestroy(): Promise<void> {
+    if (this.inFlight.size === 0) return
+
+    this.logger.log(
+      { submits: this.inFlight.size },
+      'Waiting for submits to MuAPI before shutting down',
+    )
+    let timer: NodeJS.Timeout | undefined
+    const timedOut = new Promise<'timeout'>(resolve => {
+      timer = setTimeout(() => resolve('timeout'), SHUTDOWN_DRAIN_MS)
+    })
+    try {
+      const outcome = await Promise.race([
+        Promise.allSettled([...this.inFlight]).then(() => 'drained' as const),
+        timedOut,
+      ])
+      if (outcome === 'timeout') {
+        this.logger.warn(
+          { submits: this.inFlight.size },
+          'Shutting down with submits to MuAPI still in flight',
+        )
+      }
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   /** The guard's precheck, for callers that want to refuse before doing any work. Null means go on. */
@@ -254,7 +296,7 @@ export class GenerationService {
         }),
       }
     })
-    return 'result' in locked ? locked.result : this.submit(locked.send)
+    return 'result' in locked ? locked.result : this.trackedSubmit(locked.send)
   }
 
   /** The user said yes to an awaiting_confirmation job. */
@@ -293,7 +335,7 @@ export class GenerationService {
         ? { send: claimed }
         : { result: refused('not_found', NOT_FOUND_MESSAGE) }
     })
-    return 'result' in locked ? locked.result : this.submit(locked.send)
+    return 'result' in locked ? locked.result : this.trackedSubmit(locked.send)
   }
 
   /** awaiting_confirmation, preparing or waiting become cancelled; a submitted job is marked cancelled and no longer polled. */
@@ -317,6 +359,14 @@ export class GenerationService {
     limit = DEFAULT_RECENT_LIMIT,
   ): Promise<GenerationJob[]> {
     return this.jobs.recentForUser(userId, channelId, limit)
+  }
+
+  private trackedSubmit(job: GenerationJob): Promise<RequestResult> {
+    const pending = this.submit(job)
+    this.inFlight.add(pending)
+    const done = () => this.inFlight.delete(pending)
+    pending.then(done, done)
+    return pending
   }
 
   /**

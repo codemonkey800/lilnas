@@ -26,6 +26,7 @@ import {
 import {
   GenerationDraft,
   GenerationService,
+  SHUTDOWN_DRAIN_MS,
   SUBMIT_GRACE_MS,
 } from 'src/generation/service/generation.service'
 
@@ -773,6 +774,105 @@ describe('GenerationService', () => {
       await service.request(draft())
 
       expect(jobs.spent(USER)).toBe(0)
+    })
+  })
+
+  describe('shutdown while a submit is in flight', () => {
+    /** Lets the request run until MuAPI has been called. */
+    async function untilSent(submit: jest.Mock): Promise<void> {
+      for (let i = 0; i < 50 && submit.mock.calls.length === 0; i++) {
+        await tick()
+      }
+      expect(submit).toHaveBeenCalledTimes(1)
+    }
+
+    function held() {
+      let release: (value: {
+        requestId: string
+        status: string
+      }) => void = () => undefined
+      const sent = new Promise<{ requestId: string; status: string }>(
+        resolve => {
+          release = resolve
+        },
+      )
+      return { sent, release }
+    }
+
+    it('waits for the request id to be stored before it lets the shutdown go on', async () => {
+      const { service, jobs, submit } = setup()
+      const { sent, release } = held()
+      submit.mockReturnValue(sent)
+
+      const request = service.request(draft())
+      await untilSent(submit)
+      expect(jobs.only().muapiRequestId).toBeNull()
+
+      let closed = false
+      const shutdown = service.onModuleDestroy().then(() => {
+        closed = true
+      })
+      await new Promise(resolve => setImmediate(resolve))
+      expect(closed).toBe(false)
+
+      release({ requestId: 'req_1', status: 'pending' })
+      await shutdown
+      expect(jobs.only()).toMatchObject({
+        status: 'submitted',
+        muapiRequestId: 'req_1',
+      })
+      await expect(request).resolves.toMatchObject({ kind: 'submitted' })
+    })
+
+    it('waits for a confirmed job the same way', async () => {
+      const { service, jobs, guard, submit } = setup()
+      pricey(guard, 1.5)
+      const asked = await service.request(draft())
+      if (asked.kind !== 'needs_confirmation') throw new Error('not asked')
+
+      const { sent, release } = held()
+      submit.mockReturnValue(sent)
+      const confirm = service.confirm(asked.job.id, USER)
+      await untilSent(submit)
+
+      let closed = false
+      const shutdown = service.onModuleDestroy().then(() => {
+        closed = true
+      })
+      await new Promise(resolve => setImmediate(resolve))
+      expect(closed).toBe(false)
+
+      release({ requestId: 'req_2', status: 'pending' })
+      await shutdown
+      await confirm
+      expect(jobs.only().muapiRequestId).toBe('req_2')
+    })
+
+    it('does not wait forever for a submit that never answers', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+      try {
+        const { service, submit } = setup()
+        submit.mockReturnValue(new Promise(() => undefined))
+        void service.request(draft())
+        await untilSent(submit)
+
+        let closed = false
+        const shutdown = service.onModuleDestroy().then(() => {
+          closed = true
+        })
+        await jest.advanceTimersByTimeAsync(SHUTDOWN_DRAIN_MS - 2)
+        expect(closed).toBe(false)
+        await jest.advanceTimersByTimeAsync(2)
+        await shutdown
+        expect(closed).toBe(true)
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it('returns at once when nothing is in flight', async () => {
+      const { service } = setup()
+      await expect(service.onModuleDestroy()).resolves.toBeUndefined()
     })
   })
 
