@@ -19,7 +19,7 @@ export type ServiceMeta = {
 export const SERVICE_META: Record<string, ServiceMeta> = {
   'files.lilnas.io': {
     name: 'Files',
-    description: 'File manager & sync',
+    description: 'File browser',
     icon: 'folder',
   },
   'radarr.lilnas.io': {
