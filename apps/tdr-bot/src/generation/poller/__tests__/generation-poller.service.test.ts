@@ -494,16 +494,20 @@ describe('GenerationPollerService', () => {
 
       expect(repo.transition).toHaveBeenCalledWith('gen_a', 'submitted', {
         status: 'failed',
-        error: 'the job has no MuAPI request id',
+        error:
+          'lost while it was being sent to MuAPI; it may have run and been charged',
       })
       expect(muapi.getResult).not.toHaveBeenCalled()
       expect(delivery.notify).toHaveBeenCalledWith(
         failed,
         expect.objectContaining({
           operation: 'generation.lost',
-          require: ['nothing should have been charged'],
+          require: ['may still have charged'],
         }),
       )
+      const notice = delivery.notify.mock.calls[0][1]
+      expect(notice.text).toContain('may still have charged')
+      expect(notice.text).not.toContain('nothing should have been charged')
     })
 
     it('logs the lost job as a warning, not an error', async () => {

@@ -168,20 +168,25 @@ export class GenerationPollerService implements OnModuleInit {
     if (!job.muapiRequestId) {
       const failed = await this.jobs.transition(job.id, 'submitted', {
         status: 'failed',
-        error: 'the job has no MuAPI request id',
+        error:
+          'lost while it was being sent to MuAPI; it may have run and been charged',
       })
       if (!failed) return
 
-      // The bot went down between counting the job and hearing from MuAPI.
-      // That is a restart's expected aftermath and the user is told, so it is
-      // a warning rather than an error.
+      // The bot went down after sending the request and before hearing back,
+      // so MuAPI may have received it and run it. It has no idempotency key
+      // and no lookup without a request id, so the bot cannot tell, and it
+      // does not resend: that could be charged twice. The notice and the row
+      // therefore say "may have charged", never "nothing was charged". This
+      // is a restart's expected aftermath and the user is told, so it is a
+      // warning rather than an error.
       this.logger.warn({ jobId: job.id }, 'Submitted job has no request id')
       try {
         await this.delivery.notify(failed, {
           operation: 'generation.lost',
-          text: "that one didn't start: i lost it while it was being sent to MuAPI. nothing should have been charged, try again.",
+          text: "i lost that one while it was being sent to MuAPI, so i can't tell if it started. MuAPI may still have charged for it. ask again if you still want it.",
           context: tagged('user_text', job.promptSummary ?? ''),
-          require: ['nothing should have been charged'],
+          require: ['may still have charged'],
         })
       } catch (err) {
         this.logger.warn({ err, jobId: job.id }, 'Could not tell the user')
