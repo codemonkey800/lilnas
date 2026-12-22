@@ -17,10 +17,26 @@ export function unescapeDiscordTokens(markdown: string): string {
   return markdown.replace(ESCAPED_DISCORD_TOKEN_RE, '$1')
 }
 
+/** The stringify settings sanitizeResponse sets on the remark processor. */
+interface StringifySettingsHost {
+  data(key: 'settings', value: { bullet: '-' | '*' | '+' }): unknown
+}
+
+/**
+ * Remark plugin that writes list bullets as '-', not remark's default '*', so
+ * a skill's '- **name**' lines reach Discord as written.
+ */
+export function remarkDashBulletsPlugin(this: StringifySettingsHost) {
+  this.data('settings', { bullet: '-' })
+}
+
 @Injectable()
 export class ResponseSanitizer {
   async sanitizeResponse(content: string): Promise<string> {
-    const result = await remark().use(remarkFixLinkPlugin).process(content)
+    const result = await remark()
+      .use(remarkFixLinkPlugin)
+      .use(remarkDashBulletsPlugin)
+      .process(content)
     return unescapeDiscordTokens(result.toString())
   }
 }

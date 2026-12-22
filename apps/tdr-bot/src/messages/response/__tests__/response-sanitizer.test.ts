@@ -1,4 +1,20 @@
-import { unescapeDiscordTokens } from 'src/messages/response/response-sanitizer'
+import {
+  ResponseSanitizer,
+  unescapeDiscordTokens,
+} from 'src/messages/response/response-sanitizer'
+
+// setup.ts mocks remark; these tests need the real one.
+jest.unmock('remark')
+
+describe('ResponseSanitizer', () => {
+  it('keeps "-" list bullets instead of rewriting them to "*"', async () => {
+    const content = '- **flux** — $0.01\n- **sdxl** — $0.02\n'
+
+    const result = await new ResponseSanitizer().sanitizeResponse(content)
+
+    expect(result).toBe(content)
+  })
+})
 
 // Inputs are remark's actual output for each token.
 describe('unescapeDiscordTokens', () => {
