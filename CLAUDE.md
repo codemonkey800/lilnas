@@ -300,7 +300,7 @@ The `@lilnas/tdr-bot` package includes sophisticated AI capabilities:
 - **AI Workflows:** LangGraph for complex conversation flows
 - **Tool Integration:** Tavily search, Discord.js, Docker management
 - **Graph Testing Mode:** `pnpm run dev:graph-test` for AI workflow development
-- **End-to-end testing in Discord:** `pnpm ai-test "<message>"` in `apps/tdr-bot` posts as the dev-only TDR Bot Tester bot and prints tdr-bot's replies as JSON (setup and loop in `apps/tdr-bot/README.md`, "AI end-to-end testing"; agent workflow, including testing a branch or a run's trial checkout, in skill `plugins/lilnas/skills/tdr-bot-test/`)
+- **End-to-end testing in Discord:** `pnpm ai-test "<message>"` in `apps/tdr-bot` posts as the dev-only TDR Bot Tester bot and prints tdr-bot's replies as JSON (setup and loop in `apps/tdr-bot/README.md`, "AI end-to-end testing"; agent workflow, including testing a branch or a run's trial checkout, in skill `.claude/skills/tdr-bot-test/`)
 
 ### Message Handling
 
