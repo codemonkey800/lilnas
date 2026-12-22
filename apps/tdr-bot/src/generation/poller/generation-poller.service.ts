@@ -173,7 +173,9 @@ export class GenerationPollerService implements OnModuleInit {
       if (!failed) return
 
       // The bot went down between counting the job and hearing from MuAPI.
-      this.logger.error({ jobId: job.id }, 'Submitted job has no request id')
+      // That is a restart's expected aftermath and the user is told, so it is
+      // a warning rather than an error.
+      this.logger.warn({ jobId: job.id }, 'Submitted job has no request id')
       try {
         await this.delivery.notify(failed, {
           operation: 'generation.lost',

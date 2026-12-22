@@ -506,6 +506,23 @@ describe('GenerationPollerService', () => {
       )
     })
 
+    it('logs the lost job as a warning, not an error', async () => {
+      repo.listDuePolls.mockResolvedValue([makeJob({ muapiRequestId: null })])
+      repo.transition.mockResolvedValue(
+        makeJob({ status: 'failed', muapiRequestId: null }),
+      )
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation()
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation()
+
+      await tick()
+
+      expect(warn).toHaveBeenCalledWith(
+        { jobId: 'gen_a' },
+        'Submitted job has no request id',
+      )
+      expect(error).not.toHaveBeenCalled()
+    })
+
     it('does not tell the user when someone else already moved the job', async () => {
       repo.listDuePolls.mockResolvedValue([makeJob({ muapiRequestId: null })])
       repo.transition.mockResolvedValue(null)
