@@ -2735,13 +2735,10 @@ phases:
           - T38
           - T41
           - T42
-          - R10
         files:
           - apps/tdr-bot/deploy.dev.yml
-        status: todo
-        round:
-          number: 3
-          after: R10
+        status: done
+        commit: aed158fb504ee22606926257146aa65c0c5eafaa
         body: |-
           The owner decides on the first push to `main` from a report, not by testing by hand.
           Run the whole text-generation checklist against the dev Discord bot with
