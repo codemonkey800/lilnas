@@ -3955,7 +3955,8 @@ phases:
         after: []
         files:
           - apps/tdr-bot/src/messages/response/response-sanitizer.ts
-        status: todo
+        status: done
+        commit: aad7e3eec2435c83f0fe8b511010c20a7bdf10ad
         body: |-
           T39 · Automated push-1 checklist on the dev bot, with a report for the owner reported this blocking defect (attempt 1):
 
