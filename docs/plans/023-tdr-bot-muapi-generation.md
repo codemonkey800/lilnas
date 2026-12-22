@@ -1268,3 +1268,21 @@ T39 should re-run check 11. Check 9 attempt 1 (restart exactly at submit) will n
 
 ### 2026-12-21 · T41 · done
 Orchestration tests are in a new file beside append-to-thread.test.ts (on-response.test.ts). The chat handler's llm.sendMessage mock now calls the onResponse it is given. The delivery tests' orchestration fake has whenIdle. A delivery retry for a row that already has deliveryMessageId skips the wait. The dev stack was not touched, so the order is untested on the dev bot; that is the next task's job.
+
+### 2026-12-21 · T39 · partial
+Report: /storage/files/tdr-bot/plan-023/push-1/report.md (https://files.lilnas.io/tdr-bot/plan-023/push-1/report.md).
+Trial commit: b5f65e1536207504643c557992a592895cb47935 (tip of feat/tdr-bot-muapi-generation, includes T41). The T39 worktree HEAD ca1f7f9b was behind the run branch tip, so I ran on the tip; a first pass on ca1f7f9b is summarised in the report.
+Pass: 1, 2, 3, 4, 5, 6, 7, 10, 11, 12. FAIL: 8 (corrupted link) and 9 (job lost on restart at submit). The R6, R7 and R8 defects are fixed.
+Check 11: 0 error lines, 2 warnings (both the lost job of check 9), 0 fallback posts.
+Check 3 voice: all three acks were in the bot's own voice, each posted before its result.
+Not a defect: the word "cabin" in a request hits the existing keyword handler (keywords.handler.ts), which answers "wen cabin" before generation runs.
+Restored: dailyCapUsd 50 → 10 (it was already 50 at start), GENERATION_ALLOWED_USER_IDS identical to before. Dev bot healthy on b5f65e15.
+
+Defects:
+
+- blocking · Status reply corrupts a storage link that contains underscores · apps/tdr-bot/src/messages/response/response-sanitizer.ts
+  Sent 'how are my generations doing?' (1584735641541808350) and 'what's the status of my recent generations?' (1584735833217310767). Job gen_9VCJ-aRaNNw_ has outputs[0].publicUrl https://storage.lilnas.io/generations/_P-diMFY36kmDyo4MRo0J/gen_9VCJ-aRaNNw_-0.png. Both replies posted https://storage.lilnas.io/generations/*P-diMFY36kmDyo4MRo0J/gen\_9VCJ-aRaNNw*-0.png: the leading and trailing underscores became asterisks (read as emphasis by the markdown round trip) and the other underscore got a backslash, so the link 404s. Other rows' links only gained a backslash (gen\_BOxtxEDXItHu-0.mp4). Expected the exact stored URL. The skill's own text (format.ts listJobs) holds the plain URL; the change happens in the sanitizer's remark pass. Fails twice. Fix idea: keep URLs out of the markdown round trip (protect them, or stringify with unsafe/escape rules that leave them alone).
+- blocking · A restart right after submit loses the job (row failed, no request id) · apps/tdr-bot/src/generation/service/generation.service.ts
+  Check 9, two attempts on b5f65e15, restart issued on the first poll that saw the row 'submitted' (about 50 ms after insert). Attempt 1: row gen_1IUxwjQIIac3, request 1584736105868300404, restarted 00:55:37.385Z, status before restart 'submitted' with no muapi_request_id; ended failed, error 'the job has no MuAPI request id'; the only post was 1584736405379088538 'the sleepy owl request got lost while it was being sent to MuAPI … Try again~'. Attempt 2: row gen_DXswauItZFgf, request 1584737459189715031, restarted 01:01:05.092Z, reqid NULL; ended failed, same error, post 1584737771472294070. Log: 'WARN Submitted job has no request id' twice. Expected the job to complete after the restart with one result post. Cause: request() 'run' branch and confirm() write the row as 'submitted' before the MuAPI submit returns a request id; generation-poller.service.ts:165-178 then fails any submitted job without a request id. Control: with the restart fired after muapi_request_id was set (row gen_jnIQf-S29VHs, 01:06:26.334Z) the job completed with exactly one result post (1584738898599354500). Fix idea: recover a request-id-less job by resubmitting it when it is safe (for example mark it 'preparing' until the id is stored, or keep a client-side idempotency token), or accept the loss and change the check's trigger.
+
+No commits: nothing to integrate.
