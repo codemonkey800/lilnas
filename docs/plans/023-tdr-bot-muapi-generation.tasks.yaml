@@ -2668,13 +2668,14 @@ phases:
           `ACK_TIMEOUT` of 6 seconds.
           Proven by: the orchestration, chat handler, delivery and skill tests named above.
       - id: T42
-        title: 'The lost-job post says MuAPI may have charged, not that nothing was charged'
+        title: The lost-job post says MuAPI may have charged, not that nothing was charged
         after:
           - T38
         files:
           - apps/tdr-bot/src/generation/poller/generation-poller.service.ts
           - apps/tdr-bot/src/generation/poller/__tests__/generation-poller.service.test.ts
-        status: todo
+        status: done
+        commit: b4f497ef0fa564093cbe666aa590f0a4e82c6988
         body: |-
           A job row is written `submitted` before MuAPI has answered, and gets its
           `muapiRequestId` when the answer arrives. When the bot process dies in between (a

@@ -1401,3 +1401,6 @@ Decision: no resubmit. MuAPI has no idempotency key and no lookup of a request w
 Not covered: SIGKILL/crash mid-submit still ends 'failed' ("the job has no MuAPI request id"), by design. T39's check 9 should use a graceful restart (docker restart / SIGTERM). If it still loses the job, the likely cause is SIGTERM not reaching the node process under `nest start -w | pino-pretty` in the dev container. Verify that and change the trigger or the dev start command if so.
 The poller's lost-job notice says "nothing should have been charged", which may not hold when MuAPI did receive the request; left untouched (poller file outside this task).
 Not run on the dev bot; only unit tests.
+
+### 2026-12-21 · T42 · done
+The lost-job notice (generation.lost) and the row error now say MuAPI may have charged. grep over src found the old error text 'the job has no MuAPI request id' only in the poller and its test, both replaced; nothing else matches on it. The timeout path, spend, resend, delivery service and skill are unchanged. The dev stack was not touched. The jest run covered src/generation src/llm src/messages src/api src/app src/components src/commands/__tests__: 86 suites, 1527 tests, all passed.
