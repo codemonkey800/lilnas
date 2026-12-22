@@ -228,15 +228,17 @@ Research on 2026-12-12, so a cleared context does not lose it.
 - The owner started the run with tasks on `sonnet` at high effort, 4 in parallel, reviewer
   `strong` (not `frontier` as first written). Phases 1 and 2 are done and reviewed (R1 to R5
   fixed the P1 findings; P2 findings F3 to F23 are noted, not fixed, F20 excepted).
-- Phase 3: T24, T36 and T37 done (T37's retest passed: results reply to the original request
-  on the direct, price-confirm and model-pick paths); H3 open at round 1 (gated); T38 added
-  and dispatched on 2026-12-21, later the same day; T25 pending, `after` H3, T36, T37, T38.
-  Phases 4 and 5 pending.
+- Phase 3: T24, T36, T37 and T38 done (T38 at f9f8cbf4, no defects; no voice fallback seen in
+  its two rounds). H3 is skipped by a plan edit and replaced by H5; T39 (the automated
+  checklist) runs first; T25 is `after` H5, T36, T37, T38, T39. Phases 4 and 5 pending. See
+  "Report tasks replace hand testing" below.
 - Requests now come from the parent session `ede26a25-52b8-4c16-acb3-182ecc38003c`, acting for
-  the owner, and it expects a reply in this chat. The last one (add T38) is answered. Next
-  expected step, not mine: T38 reports its reply texts, the owner retests on the dev bot, then
-  approves H3. If T38 fails or reports `defects:`, check its notes before anything lets T25
-  run.
+  the owner, and it expects a reply in this chat. The last one (report tasks T39 and T40, H5
+  for H3, H4 rewritten) is answered. Next expected step, not mine: T39 writes its report, any
+  blocking defect goes through the runner's own fix round, then the owner reads the report
+  and approves H5.
+- T38 found the dev guild has no custom emojis, so shortcode-to-emoji rendering is proven by
+  unit tests only; a report cannot show `<:name:id>` until the dev guild has emojis.
 - No change request is open (C1 was resolved with T35 on 2026-12-12). The uncommitted mockup
   edits I flagged in the run worktree on 2026-12-12 are gone; the worktree was clean on
   2026-12-21 apart from the plan files, which the runner commits as "record plan edits".
@@ -255,6 +257,93 @@ Research on 2026-12-12, so a cleared context does not lose it.
   (`apps/tdr-bot/scripts/dev-container.sh`), so a fresh trial checkout needs
   `docker exec lilnas-tdr-dev sh -c 'pnpm --filter @lilnas/ui build'` and a restart.
 - The owner's instructions ask for Nexus sub-sessions, not native subagents, when delegating.
+
+### Report tasks replace hand testing (2026-12-21, owner-approved, via the parent session)
+- The human gates stay; the testing moved into agent tasks that drive the dev bot with
+  `pnpm ai-test`. T39 (phase 3, `after` T24, T36, T37, T38) runs H3's old list; T40 (phase 5,
+  `after` T33) runs H4's old list plus the admin page with `playwright-cli`. Both hold the
+  dev-stack lock (`apps/tdr-bot/deploy.dev.yml`), commit nothing, and move the trial checkout
+  to their own `HEAD` (the run branch's tip).
+- Reports are files outside the repository, behind the lilnas login:
+  `/storage/files/tdr-bot/plan-023/push-1/report.md` and `…/push-2/` (report and screenshots),
+  at `https://files.lilnas.io/tdr-bot/plan-023/…`. Planner picks, not the owner's: that
+  location (the repository is public and the Log is pushed, so only the table goes in the
+  task notes), and the per-check pass conditions.
+- An open H card's text is fixed when it opens (`openHumanTask` in nexus-code
+  `packages/server/src/plan-run/gates.ts` returns early when the checkpoint is open), so H3
+  could not be rewritten. H3 is `status: skipped` in the tasks file (the runner then resolves
+  its checkpoint as "settled by an edit to the plan", `reparse.ts`) and H5 is the new card.
+  H4 was still pending, so it was rewritten in place and is now `after` T40.
+- Objective failures: the task reports them as blocking `defects:`. The runner then adds one
+  R task per defect in a phase "Defects (T39)" and runs the task again as a re-check
+  (`defects.ts`; only while `review-gate` is `auto` and under 2 rounds). The R task sees the
+  defect and 4 KB of the notes, so the bodies tell the task to put the evidence in the
+  defect. After the round cap the H card opens with `FAIL` rows; the card says not to approve.
+- Neither card can take "request changes" (no mockup): to hold a push the owner does not
+  approve and asks here; add a fix task, set the report task back to `status: todo` (delete
+  its `commit`), and it writes a fresh report.
+- False-failure risks I wrote around: the tester's 24-hour spend against the $10 cap (both
+  tasks raise the dev cap to 50 and put it back); sandbox jobs finish on the first poll, so
+  the restart check polls the row and uses `docker restart -t 1`, with `inconclusive` after 3
+  tries; the refusal check edits `GENERATION_ALLOWED_USER_IDS` in the trial's `.env.dev`
+  (`ownerUserIds()` reads the env on every call, so a recreate is enough) and runs last.
+- The trial's `.env.dev` differs from the main checkout's (it has the tester in
+  `GENERATION_ALLOWED_USER_IDS`; main's has no such line), so T33 no longer copies over it.
+- T32 lost its admin click-through (its live test's jobs sit in a scratch database, so the
+  page never listed them); it keeps the live test and the mockup comparison. T40 does the
+  click-through against jobs made through Discord.
+- Dispatch, 2026-12-21: `nexus_plan_check` ok with no warnings (50 tasks, 5 human); `pause`
+  then `resume` made the runner re-read the plan: H3 skipped and its card closed, T39
+  running, T25 still pending. If T39 comes back with `FAIL` rows that are really a wrong pass
+  condition of mine, fix T39's body and set it back to `status: todo`, not the code.
+- T40's pass conditions come from the bodies of T26 to T29, which are not built yet: input
+  sources `attachment`, `reply`, `link`, `result`, `step`; intermediate chain steps posted
+  without a mention and marked "step 1 of 2". If those tasks change the design, fix T40's
+  checks before it runs. Its video check uses a plain ffmpeg MP4 (index at the end of the
+  file); if the length reader cannot read that, the check fails on purpose.
+- The summary the parent session asked for was given in this chat on 2026-12-21 (new ids,
+  ordering, what H5 and H4 ask). Open threads, all planner picks the owner has not confirmed:
+  the report location on files.lilnas.io; raising the dev cap to 50 during the test tasks; the
+  restart check being allowed to end `inconclusive` (not blocking); the extra off-switch check
+  in T40 (check 18); H5 replacing H3 instead of leaving the stale card open.
+- Ruled out, and why:
+  - Leaving H3 open with its old try-it list and only adding T39 to T25's `after`: safe, but
+    the owner would see the wrong instructions and could approve before the report existed.
+  - A report committed under `docs/` with an Open button on the card: the repository is
+    public, the transcript and admin screenshots (guild member names, spend) would be pushed.
+  - The report only in the task's notes: notes go to the Log, which is pushed, and a result
+    block is capped at 32 KB (`MAX_RESULT_BLOCK_BYTES`), too small for a full transcript.
+  - Merging T33 into T40: the owner asked to keep the full-suite run as its own step.
+  - Repeating the not-on-the-list refusal in T40: T39 covers it.
+- Facts gathered for these tasks, for judging a result or writing a fix:
+  - `pnpm ai-test` options: `--file <path>` (repeatable), `--reply-to <id>`, `--idle`,
+    `--timeout`, `--no-mention`, `--expect-none`; exit 1 means no reply. Tester id
+    `1583203573058109442`.
+  - Dev database: `docker exec lilnas-tdr-dev-db psql -U tdr_bot -d tdr_bot`; it is tmpfs and
+    is wiped only when `lilnas-tdr-dev-db` restarts (restarting `lilnas-tdr-dev` keeps it).
+    Recreate only the bot with `up -d --force-recreate --no-deps tdr-dev`.
+  - Settings: `UsdSchema` allows 0 to 1000, concurrency 1 to 20; a database edit is seen
+    within 30 s (`SETTINGS_CACHE_MS`). Allowed = env `GENERATION_ALLOWED_USER_IDS` (read on
+    each call) plus `allowedUserIds` in the row.
+  - Job statuses: `awaiting_confirmation`, `preparing`, `waiting`, `submitted`, `delivering`,
+    `completed`, `failed`, `cancelled`, `expired`. Spend counts `waiting`, `submitted`,
+    `delivering`, `completed`, and cancelled rows with a `muapi_request_id`.
+  - Trial `.env.dev` keys: `DISCORD_API_TOKEN`, `DISCORD_CLIENT_ID`, `DISCORD_GUILD_ID`,
+    `MUAPI_SANDBOX_API_KEY`, `DISCORD_TEST_BOT_IDS`, `GENERATION_ALLOWED_USER_IDS` (two ids).
+    The main checkout's has `DOWNLOAD_API_URL` and `DOWNLOAD_URL` and no allowed-ids line.
+  - Links T16 proved through the download service on 2026-12-12: YouTube `jNQXAC9IVRw`
+    (19 s) and `https://www.instagram.com/reel/CbLrODBlxCE/` (15 s); yt-dlp fails on about
+    half of Instagram reels, so T40 accepts a clear error and falls back to the YouTube link.
+  - files.lilnas.io is copyparty over `/storage/files` behind `lilnas-auth`
+    (`infra/files.yml`); `/storage/files` is writable by jeremy; `ffmpeg` and `playwright-cli`
+    are on the host. Loopback `http://127.0.0.1:8091` skips the login for the dev admin UI.
+  - T38's fallback warnings in the logs read "dropped a fact" and "could not voice".
+- Runner behaviour seen in nexus-code (`~/dev/nexus-code/packages/server/src/plan-run/`):
+  the plan is re-read on every advance pass (a task settling triggers one, which is how T40
+  was picked up before I finished editing, so write dependency edits first); a gated or
+  failed task the file marks done or skipped is mirrored and its checkpoint resolved; a
+  partial task with blocking defects gets R tasks and a re-check with a fresh attempt
+  counter. Not checked: whether a `partial` task satisfies its dependents' `after`.
 
 ### State of the plan (2026-12-12)
 - Written by the planner session `54172a05-ee53-4adc-a4d4-54d911f40e65` from the brief of chat

@@ -2006,8 +2006,13 @@ phases:
         after:
           - T24
         files: []
-        status: todo
+        status: skipped
         body: |-
+          Replaced by H5 on 2026-12-21, at the owner's request: an agent task (T39) now runs
+          this card's try-it list and writes a report, and H5 is the go/no-go for push 1. A
+          card's text is fixed when it opens, so the report review needed a new card. Nothing
+          depends on this one any more. What it asked, for the record:
+
           The dev bot is running this branch with a sandbox key: results are MuAPI's mock
           outputs and nothing is charged, but prices, limits and delivery are real. If it has
           been stopped for being idle, start it again with
@@ -2535,13 +2540,242 @@ phases:
           conversation, the style note and the user's message; voiced result, failure and
           timeout posts with a fixed-text fallback; the dev bot running the fix.
           Proven by: the new tests, and the `ai-test` reply texts from the dev guild.
-      - id: T25
-        title: Push 1 to main, watch the deploy, verify production
+      - id: T39
+        title: Automated push-1 checklist on the dev bot, with a report for the owner
         after:
-          - H3
+          - T24
           - T36
           - T37
           - T38
+        files:
+          - apps/tdr-bot/deploy.dev.yml
+        status: todo
+        body: |-
+          The owner decides on the first push to `main` from a report, not by testing by hand.
+          Run the whole text-generation checklist against the dev Discord bot with
+          `pnpm ai-test`, write the report, and report every objective failure as a blocking
+          defect. Fix no code and commit nothing: `apps/tdr-bot/deploy.dev.yml` is in `files`
+          only as a lock on the dev stack.
+
+          **Setup.**
+          - Read `plugins/lilnas/skills/tdr-bot-test/SKILL.md` and follow it. `pnpm ai-test`
+            posts as a dev-only tester bot (Discord id `1583203573058109442`) in the dev guild
+            and prints JSON: `sent.id`, and for each entry of `replies` its `id`, `content`,
+            `attachments`, `replyTo` and `msSinceSent`. It records every message tdr-bot posts
+            until the channel has been quiet for `--idle` seconds, so a result that arrives
+            later is in the same output. Use `--idle 60 --timeout 300` for anything that makes
+            a job. Always run it from `/home/jeremy/lilnas/apps/tdr-bot` (the main checkout,
+            which holds the tester's token; never print that directory's `.env`). Never run
+            `apps/tdr-bot/scripts/clear-chats.ts`.
+          - Put the trial checkout on the run branch's latest commit, which is your worktree's
+            `HEAD` (you commit nothing), and restart the dev bot:
+            ```bash
+            TRIAL=/home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi
+            git -C "$TRIAL" checkout --detach "$(git rev-parse HEAD)"
+            docker compose -p lilnas-dev -f "$TRIAL/apps/tdr-bot/deploy.dev.yml" up -d
+            docker restart lilnas-tdr-dev
+            ```
+            Wait for `lilnas-tdr-dev` to be healthy.
+            `curl -s http://127.0.0.1:8091/api/generation/health` must show `configured: true`,
+            `sandbox: true`, `pollerRunning: true`. If `sandbox` is not `true`, send nothing:
+            stop and report it. If the logs show "Can't resolve '@lilnas/ui'", run
+            `docker exec lilnas-tdr-dev sh -c 'pnpm --filter @lilnas/ui build'` and restart
+            again. Never run compose against the `lilnas` project (production).
+          - The trial's gitignored `apps/tdr-bot/.env.dev` holds a Discord token and a key:
+            never print it whole. `grep` only the two lines you need: it must have
+            `DISCORD_TEST_BOT_IDS=1583203573058109442` and the tester id in
+            `GENERATION_ALLOWED_USER_IDS`. If the tester id is missing from that list (an
+            earlier attempt of this task may have stopped half-way through check 10), add it,
+            run `docker compose -p lilnas-dev -f "$TRIAL/apps/tdr-bot/deploy.dev.yml" up -d --force-recreate --no-deps tdr-dev`
+            and wait for healthy again.
+          - Dev database (scratch data, dev-only credentials):
+            `docker exec lilnas-tdr-dev-db psql -U tdr_bot -d tdr_bot -c "<sql>"`. Table
+            `generation_jobs` has `id, user_id, status, task_type, model, estimated_cost_usd,
+            request_message_id, delivery_message_id, error, created_at`; statuses are
+            `awaiting_confirmation`, `submitted`, `delivering`, `completed`, `failed`,
+            `cancelled`, `expired`. `generation_settings` has one row whose `data` holds
+            `enabled`, `allowedUserIds`, `autoRunMaxUsd` (0.25) and `dailyCapUsd` (10).
+          - **Room under the cap.** The guard counts the tester's estimates over a rolling 24
+            hours against `dailyCapUsd`, and earlier tasks used some of it. Record the
+            current settings row, then set the dev cap to 50 for this task:
+            `update generation_settings set data = jsonb_set(data, '{dailyCapUsd}', '50')`
+            (the bot sees it within 30 seconds). Put the row back as you found it at the end.
+          - Send one request at a time and wait for its result before the next (the tester may
+            have 2 jobs in flight). After each one, read its job row.
+
+          **A result post passes when** it starts with `<@1583203573058109442>`, carries an
+          attachment or a `https://storage.lilnas.io/generations/…` link, names the model and
+          the price of its job row, has `replyTo` equal to the `sent.id` of the message that
+          first asked for it (never the id of a later "yes" or pick), is the only result post
+          for that job, and the row ends `completed` with that `request_message_id`.
+
+          **Checks.** Word the requests yourself, with a different subject each time; these
+          are the cases:
+          1. *Listing by kind.* "what image models are available?". Pass: one reply holding a
+             bullet list (lines starting `- **`) with a price on each line, under 2000
+             characters.
+          2. *Listing with the provider's name.* "what muapi video edit models are there?".
+             Pass: a bullet list of video models; the reply does not say that nothing matched
+             "muapi".
+          3. *A direct image.* "generate an image of a red fox in snow". Pass: an immediate
+             reply naming the model and the price, then a result post that passes.
+          4. *A loose model name.* An image request ending "with flux schnell". Pass: the job
+             row's `model` is `flux-schnell` and the result passes.
+          5. *An ambiguous model name, with a pick.* A 5 second video request ending "with
+             wan". Pass: the bot lists candidate models and asks which one, and no job row
+             exists yet. Then send a pick (the number or the name of the cheapest one listed).
+             Pass: the job runs on the picked model (if the bot asks the price first, answer
+             "yes"), and the result passes with `replyTo` equal to the first message's
+             `sent.id`.
+          6. *Over $0.25, answered yes.* Name a model whose estimate is between $0.25 and
+             about $1 (find one in `curl -s https://api.muapi.ai/api/v1/models`, no key
+             needed: about 700 KB of JSON with `models[].name`, `category` and `cost`; a
+             10 second video on `kling-v2.1-master-t2v` was $2.40 on 2026-12-15 and also
+             works). Pass: the bot names the price and asks yes or no, the row is
+             `awaiting_confirmation`, and nothing is submitted. Send "yes". Pass: the result
+             passes, names the same price as the question, and its `replyTo` is the first
+             message's `sent.id`.
+          7. *Over $0.25, answered no.* The same kind of request, then "no". Pass: the bot
+             says it is cancelled, the row ends `cancelled`, and no result post arrives
+             within 60 seconds.
+          8. *Status.* "how are my generations doing?". Pass: the reply lists recent jobs by
+             model and state, and agrees with the rows.
+          9. *A restart in the middle of a job.* Sandbox jobs finish on the first poll, about
+             3 seconds after they are submitted, so time it: start
+             `pnpm ai-test --idle 240 --timeout 900 "<an image request>"` in the background
+             with its output in a file, poll the newest job row several times a second, and
+             the moment it is `submitted` run `docker restart -t 1 lilnas-tdr-dev`. Note the
+             row's status just before the restart and the time the container stopped. Pass:
+             the row was `submitted` or `delivering` at the restart, exactly one result post
+             arrives after the bot is back, it passes, and the row ends `completed`. If the
+             job had already been delivered before the container stopped, the case was not
+             exercised: try again, up to 3 times, then mark it `inconclusive` and report that
+             as a not blocking defect.
+          10. *Not on the allowed list.* Do this last. Check that `allowedUserIds` in the
+              settings row does not hold the tester id (if it does, take it out for this
+              check and put it back). Record the ids on the `GENERATION_ALLOWED_USER_IDS` line
+              of the trial's `.env.dev`, remove only the tester id from that line, and
+              recreate the container (a restart does not re-read the file):
+              `docker compose -p lilnas-dev -f "$TRIAL/apps/tdr-bot/deploy.dev.yml" up -d --force-recreate --no-deps tdr-dev`.
+              When it is healthy, ask for an image with `--idle 45`. Pass: the bot refuses,
+              no job row is made and no result arrives. Then put the line back exactly as it
+              was, recreate the container again, wait for healthy, and confirm with one cheap
+              image request that the tester can generate again. The trial's `.env.dev` is a
+              dev-only file outside the repository; change nothing else in it and never touch
+              `apps/tdr-bot/.env.prod`.
+          11. *Logs.* Read `docker logs lilnas-tdr-dev` for the test window. Pass: no
+              error-level line from the generation code. Also count the posts that went out as
+              fixed fallback text (a warning about voicing or a dropped fact); that count is
+              for the report and is not a failure unless every post fell back.
+
+          **Objective failures are blocking defects; taste is not.** A check fails when a pass
+          condition above is not met: no reply (ai-test exit 1), a wrong `replyTo`, a missing or
+          duplicate result, a wrong model, a price that differs between the question, the row
+          and the result, no question at or above $0.25, a job that runs after "no", a job lost
+          by the restart, no refusal for a person off the list, an error-level log line, or
+          the tester unable to generate after you put the list back. Replies are LLM output:
+          repeat a failing check once. Failing twice is a failure; failing then passing is
+          "flaky", reported as a not blocking defect with both outputs.
+          - Report each failure under `defects:` as blocking, one defect per failure. The
+            fix task sees only your defect and the first 4 KB of your notes, so put the
+            evidence in the defect: the message sent, what was expected, what came back, the
+            job row and the log line, and under `where` the source file under
+            `apps/tdr-bot/src/` you believe is at fault.
+          - With a blocking defect the task is not done: finish every other check, write
+            the report, and say so in your result.
+          - Wording, tone, emoji choice, repeated openers and length are never failures. Do
+            not judge them: quote them, and the owner will.
+          - If this is a re-check after fix tasks, run the whole checklist again and rewrite
+            the whole report: a fix can break another check.
+
+          **Report.** Write `/storage/files/tdr-bot/plan-023/push-1/report.md` (`mkdir -p`;
+          overwrite an earlier one). It is served behind the lilnas login at
+          `https://files.lilnas.io/tdr-bot/plan-023/push-1/report.md`. It has:
+          - the date and time, the trial checkout's commit, the health output, and whether this
+            is a first run or a re-check
+          - a table with one row per check: number, name, `pass`, `FAIL`, `flaky` or
+            `inconclusive`, and one line of evidence
+          - for each check, in order: every message you sent with its `sent.id`, and every
+            message the bot posted, word for word in a fenced block, with its `id`, `replyTo`,
+            `msSinceSent` and attachment names; the price the bot named; the job row (id,
+            model, status, estimate, `request_message_id`)
+          - for check 9: the row's status at the restart and the times
+          - error and warning lines from the logs in the test window, and the count of
+            fallback posts
+          - what you changed and put back (the cap, the allowed list)
+          No token or key in it; Discord ids are fine.
+
+          **Before you finish:** the settings row and the `GENERATION_ALLOWED_USER_IDS` line
+          are as you found them, and the dev bot is left running on this commit. Keep your
+          result's notes short: the table, the report's link and path, the trial commit and
+          the defects. The transcript belongs in the file.
+
+          Provides: `/storage/files/tdr-bot/plan-023/push-1/report.md`; a finding, which of
+          the 11 checks pass on the run branch's latest commit; the dev bot left running on
+          that commit.
+          Proven by: the report's table and the job rows it quotes.
+      - id: H5
+        title: Read the automated push-1 report, then go/no-go for push 1
+        after:
+          - T39
+        files: []
+        status: todo
+        body: |-
+          This card replaces H3. T39 ran H3's whole try-it list on the dev bot (sandbox key:
+          mock outputs, nothing charged; prices, limits and delivery are real), so there is
+          nothing you have to try by hand.
+
+          Read the report: https://files.lilnas.io/tdr-bot/plan-023/push-1/report.md (on disk
+          at `/storage/files/tdr-bot/plan-023/push-1/report.md`). T39's result on the run page
+          has the same table.
+          - The table should be all `pass`. Objective failures (a wrong reply target, a missing
+            result, a wrong price, a crash, no refusal) already went through fix tasks and a
+            re-check before this card opened, so a `FAIL` here means that loop ran out of
+            rounds: do not approve.
+          - Every bot message is quoted word for word. Tone, variety and emojis are yours to
+            judge; nothing checked them.
+          - The checks: both model listings, a direct image, a loose and an ambiguous model
+            name with a pick, a request over $0.25 answered yes and no, the status question, a
+            container restart in the middle of a job, results replying to the message that
+            asked, and the refusal for someone not on the list.
+          - If you want to try something yourself, the dev bot is still on this commit. If it
+            was stopped for being idle:
+            `docker compose -p lilnas-dev -f /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi/apps/tdr-bot/deploy.dev.yml up -d`
+            (the Start button on dev.lilnas.io would start your main checkout instead, without
+            this feature).
+
+          Approving lets the next task push this branch to `main`, which deploys tdr-bot:
+          - production gets the `generation` skill for text to image and text to video, model
+            listings, the spending guard, the poller and delivery, with the real MuAPI key
+          - only the Discord user in `GENERATION_ALLOWED_USER_IDS` can generate; under $0.25
+            runs at once, anything else asks; $10 per person per 24 hours
+          - a database migration adds two tables and changes none
+          - `tdr-bot` and `tdr-bot-db` are both recreated (they load the same env file); the
+            bot is away for about a minute
+          - attachments, links, video editing, chains and the admin page are not in this push
+
+          Do not push anything else to `main` until the push task has finished.
+
+          To switch generation off in production without a deploy (it takes effect within 30
+          seconds; the admin page with a switch comes in the second push):
+          ```bash
+          docker exec -i lilnas-tdr-bot-db-1 sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+          update generation_settings set data = jsonb_set(data, '{enabled}', 'false');
+          SQL
+          ```
+          Full rollback, by you: revert the pushed commits on `main` and push; the new tables
+          can stay.
+
+          To hold the push, do not approve: say what should change in the planner chat, which
+          adds a fix task and a fresh report.
+      - id: T25
+        title: Push 1 to main, watch the deploy, verify production
+        after:
+          - H5
+          - T36
+          - T37
+          - T38
+          - T39
         files:
           - apps/tdr-bot/deploy.dev.yml
         status: todo
@@ -3164,11 +3398,11 @@ phases:
           **Admin page**, on the loopback port, which skips the login:
           `http://127.0.0.1:8091/generation`. With `playwright-cli` (if no browser is available,
           use `curl` against `http://127.0.0.1:8091/api/generation/…` and say so): the page
-          loads with real data; change a limit, save, reload and see it kept; add and remove a
-          guild member; the jobs from the live test are listed with the right statuses; open a
-          row; cancel a job waiting for confirmation. Take screenshots at 1280 and 390 wide and
+          loads with real data and no console error. Take screenshots at 1280 and 390 wide and
           compare them with `docs/features/tdr-bot/designs/generation.html`; list visible
-          differences. Put the settings back as you found them.
+          differences. Change nothing on the page. Clicking through settings, people, job
+          history and cancel is a later task's work, done against jobs made through Discord
+          (the live test's jobs sit in a scratch database, so this page does not list them).
 
           **Clean up:** stop `tdr-dev`
           (`docker compose -p lilnas-dev -f apps/tdr-bot/deploy.dev.yml stop tdr-dev`), remove
@@ -3179,8 +3413,9 @@ phases:
           and every failure under `defects:`.
 
           Provides: the extended live test and a report of whether inputs, video pricing,
-          chains, page links and the admin page work against the real services.
-          Proven by: the live test's `Tests:` line and the page checks.
+          chains and page links work against the real services, and of how the admin page
+          differs from its mockup.
+          Proven by: the live test's `Tests:` line and the screenshots' comparison.
   - key: '5'
     name: 'Ship 2: inputs, video, chains and the admin page'
     tasks:
@@ -3212,19 +3447,31 @@ phases:
              # if it exists:         git -C "$TRIAL" checkout --detach "$(git rev-parse HEAD)"
              pnpm lilnas secrets decrypt --keys /home/jeremy/lilnas/.env.keys
              cp apps/tdr-bot/.env.prod.decrypted "$TRIAL/apps/tdr-bot/.env.prod.decrypted"
-             cp /home/jeremy/lilnas/apps/tdr-bot/.env.dev "$TRIAL/apps/tdr-bot/.env.dev"
+             # keep the trial's own .env.dev; copy one only when it has none
+             [ -f "$TRIAL/apps/tdr-bot/.env.dev" ] || cp /home/jeremy/lilnas/apps/tdr-bot/.env.dev "$TRIAL/apps/tdr-bot/.env.dev"
              docker compose -p lilnas-dev -f "$TRIAL/apps/tdr-bot/deploy.dev.yml" up -d
+             docker restart lilnas-tdr-dev
              ```
-             In the trial copy of `.env.dev`, delete the `DOWNLOAD_API_URL` and `DOWNLOAD_URL`
-             lines if present, so page links use the production download service. Remove the
-             `*.decrypted` files from your own worktree.
+             The trial's `.env.dev` was edited by hand for the tester bot that the next task
+             uses, so never overwrite it, and never print it whole (it holds a Discord token
+             and a key): `grep` single lines. It must have no `DOWNLOAD_API_URL` or
+             `DOWNLOAD_URL` line (delete them if present, so page links use the production
+             download service), the line `DISCORD_TEST_BOT_IDS=1583203573058109442`, and that
+             same id in `GENERATION_ALLOWED_USER_IDS` beside the ids already there. If you had
+             to copy a fresh file, add both: the list is the value of
+             `GENERATION_ALLOWED_USER_IDS` in `.env.prod.decrypted` plus the tester id. Recreate
+             the container after any edit
+             (`docker compose -p lilnas-dev -f "$TRIAL/apps/tdr-bot/deploy.dev.yml" up -d --force-recreate --no-deps tdr-dev`).
+             Remove the `*.decrypted` files from your own worktree.
           3. **Wait and check.** `lilnas-tdr-dev` healthy;
              `curl -s http://127.0.0.1:8091/api/generation/health` shows `configured: true`,
              `sandbox: true`, `pollerRunning: true`; `http://127.0.0.1:8091/generation` answers
-             200; the dev bot logged in to Discord.
+             200 (if the logs show "Can't resolve '@lilnas/ui'", run
+             `docker exec lilnas-tdr-dev sh -c 'pnpm --filter @lilnas/ui build'` and restart
+             the container); the dev bot logged in to Discord.
 
-          Leave the stack running. Report the commit the trial checkout is on, the health
-          output and the restart command.
+          Leave the stack running: the next task runs the push-2 checklist on it. Report the
+          commit the trial checkout is on, the health output and the restart command.
 
           Provides: the dev Discord bot and admin UI running this branch from
           `/home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi`, and the full-suite result.
@@ -3255,7 +3502,7 @@ phases:
             be downloaded first. `--file <path>` attaches a file (repeatable);
             `--reply-to <messageId>` sends a Discord reply. Always run it from
             `/home/jeremy/lilnas/apps/tdr-bot` (the main checkout, which holds the tester's
-            token; never print that directory's `.env`). Never run `scripts/clear-chats.ts`.
+            token; never print that directory's `.env`). Never run `apps/tdr-bot/scripts/clear-chats.ts`.
           - Put the trial checkout on the run branch's latest commit, which is your worktree's
             `HEAD` (you commit nothing), and restart the dev bot:
             ```bash
@@ -3332,12 +3579,15 @@ phases:
           7. *Capability check.* With `--file photo.png`: "replace the person in
              https://www.instagram.com/reel/CbLrODBlxCE/ with the person I pasted using happy
              wan prime video edit". Pass: the bot says that model takes no reference image and
-             offers models that do, and no job has been submitted. Pick one of the offered
-             models. Pass: the bot fetches the video (row `preparing`), then posts the price
-             and asks; answer "no"; the row ends `cancelled` and no result arrives. If the
-             Instagram download fails (yt-dlp fails on some reels), the bot must say so with
-             the reason: that is a pass for the error path; repeat the case with
-             `https://www.youtube.com/watch?v=jNQXAC9IVRw` and record both.
+             offers models that do, as a numbered list with prices, and no job row exists
+             yet. Pick one of the offered models. Pass: the bot fetches the video (row
+             `preparing`), then posts the price and asks, with `replyTo` equal to the first
+             message's `sent.id`; answer "no"; the row ends `cancelled` and no result arrives.
+             (If the price is under $0.25 it starts without asking: then the result must
+             pass.) If the Instagram download fails (yt-dlp fails on some reels), the bot must
+             say so with the reason and suggest attaching the video: that is a pass for the
+             error path; repeat the case with `https://www.youtube.com/watch?v=jNQXAC9IVRw`
+             and record both.
           8. *A video page link on its own.* "make
              https://www.youtube.com/watch?v=jNQXAC9IVRw black and white" (a 19 second public
              video). Pass: an immediate reply saying it is fetching the video; the row goes
@@ -3345,10 +3595,12 @@ phases:
              (or for the model's longest allowed length); the price question arrives as a
              later post; answer "yes"; the result passes with `replyTo` equal to the first
              message's `sent.id`.
-          9. *A chain.* "generate an image of a knight, then animate it". Pass: two job rows
-             with the same `chain_id` and `step_index` 0 and 1; the second step's input has
-             source `step`; both end `completed`; each post the bot makes for the chain passes
-             the result rule above.
+          9. *A chain.* "generate an image of a knight, then animate it". Pass: the first reply
+             names both steps, their models and prices, and the total; two job rows with the
+             same `chain_id` and `step_index` 0 and 1; the second step's input has source
+             `step`; both end `completed`. The first step's picture is posted marked "step 1
+             of 2" and, by design, without a mention; the last step's post passes the result
+             rule above; both have `replyTo` equal to the request's `sent.id`.
           10. *Status.* "how are my generations doing?". Pass: the reply lists recent jobs by
               model and state, and agrees with the rows.
           11. *Voice.* Read `docker logs lilnas-tdr-dev` for the test window: count the posts
