@@ -1296,3 +1296,9 @@ T39 reported 2 blocking defects at attempt 4, sent to R9, R10; it runs again at 
 ### 2026-12-21 · R9 · done
 Bare URLs are replaced with placeholders (zzurlprotect<N>zz) before the remark pass and restored afterwards, so underscores in storage links can no longer be read as emphasis or escaped. Markdown link destinations and <url> autolinks are left to remark, and their output is unchanged.
 Not exercised on the dev bot. T39's re-run should check the status reply on Discord.
+
+### 2026-12-21 · R10 · done
+Decision: no resubmit. MuAPI has no idempotency key and no lookup of a request without its id, so a row 'submitted' with no request id cannot be told apart from one MuAPI accepted; resending could charge twice. Instead GenerationService implements onModuleDestroy and waits (up to SHUTDOWN_DRAIN_MS, 6 s; bootstrapApp force-exits at 8 s) for in-flight submits to store their request id. This covers SIGTERM restarts (/restart, docker restart) and runs before DrizzleService closes the pool, because Nest destroys the dependent module first.
+Not covered: SIGKILL/crash mid-submit still ends 'failed' ("the job has no MuAPI request id"), by design. T39's check 9 should use a graceful restart (docker restart / SIGTERM). If it still loses the job, the likely cause is SIGTERM not reaching the node process under `nest start -w | pino-pretty` in the dev container. Verify that and change the trigger or the dev start command if so.
+The poller's lost-job notice says "nothing should have been charged", which may not hold when MuAPI did receive the request; left untouched (poller file outside this task).
+Not run on the dev bot; only unit tests.
