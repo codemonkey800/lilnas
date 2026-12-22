@@ -4001,7 +4001,8 @@ phases:
           - R7
         files:
           - apps/tdr-bot/src/generation/poller/generation-poller.service.ts
-        status: todo
+        status: done
+        commit: 40925d54761ee65acc40f129ed175a585dc00832
         body: |-
           T39 · Automated push-1 checklist on the dev bot, with a report for the owner reported this blocking defect (attempt 1):
 
