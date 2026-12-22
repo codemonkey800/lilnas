@@ -3978,7 +3978,8 @@ phases:
           - R6
         files:
           - apps/tdr-bot/src/llm/skills/generation/skill.ts
-        status: todo
+        status: done
+        commit: 43f64d6561e637b8cf8ef4c08b6a6a9d5460ff64
         body: |-
           T39 · Automated push-1 checklist on the dev bot, with a report for the owner reported this blocking defect (attempt 1):
 
