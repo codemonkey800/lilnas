@@ -2667,6 +2667,64 @@ phases:
           released; result, failure and timeout posts that wait for the turn in flight;
           `ACK_TIMEOUT` of 6 seconds.
           Proven by: the orchestration, chat handler, delivery and skill tests named above.
+      - id: T42
+        title: 'The lost-job post says MuAPI may have charged, not that nothing was charged'
+        after:
+          - T38
+        files:
+          - apps/tdr-bot/src/generation/poller/generation-poller.service.ts
+          - apps/tdr-bot/src/generation/poller/__tests__/generation-poller.service.test.ts
+        status: todo
+        body: |-
+          A job row is written `submitted` before MuAPI has answered, and gets its
+          `muapiRequestId` when the answer arrives. When the bot process dies in between (a
+          crash, a hard kill, or a shutdown whose 6 second wait in
+          `GenerationService.onModuleDestroy` runs out), the row is left `submitted` with no
+          request id. About a minute later `pollJob` in
+          `apps/tdr-bot/src/generation/poller/generation-poller.service.ts` fails it and
+          posts the `generation.lost` notice. The bot does not resend such a job, on
+          purpose: MuAPI has no idempotency key and no way to look a request up without its
+          id, so the bot cannot know whether MuAPI received it, and a resend could be
+          charged twice.
+
+          The notice says "nothing should have been charged, try again". That is not known:
+          MuAPI may have received the request and run it. Change what is said and what is
+          stored; change nothing else about the path.
+
+          **The change, all in `pollJob`'s branch for a row without a request id**
+          - The notice (operation `generation.lost`, unchanged) gets the fixed text
+            `i lost that one while it was being sent to MuAPI, so i can't tell if it started. MuAPI may still have charged for it. ask again if you still want it.`
+            and `require: ['may still have charged']`, the same phrase the
+            `generation.timeout` notice in this file requires. `GenerationVoiceService`
+            posts the fixed text whenever the voiced line lacks a `require` phrase, so the
+            money statement cannot be reworded away. `context` stays as it is.
+          - The row's `error` becomes
+            `lost while it was being sent to MuAPI; it may have run and been charged`
+            (it is shown in the job history later). Nothing in `src` matches on the old
+            text `the job has no MuAPI request id`; check with `grep` and say so in your
+            result.
+          - Rewrite the comment above the warning to say why the claim is "may": the bot
+            went down after sending and before hearing back. The log stays a warning
+            (`Submitted job has no request id`), and a failing `notify` stays a warning.
+          - Do not add the row to the 24-hour spend and do not resend it. Do not touch the
+            timeout path, the delivery service or the skill.
+
+          **Tests must cover** (in
+          `apps/tdr-bot/src/generation/poller/__tests__/generation-poller.service.test.ts`,
+          the block "a job stranded before its submit returned")
+          - the transition is called with the new `error` text
+          - `delivery.notify` gets `operation: 'generation.lost'`,
+            `require: ['may still have charged']`, and a `text` that holds
+            "may still have charged" and does not hold "nothing should have been charged"
+          - the existing test that the lost job is logged as a warning and not as an error
+            still passes
+
+          Do not start, stop or restart the dev stack: the next task checks the branch on
+          the dev bot.
+
+          Provides: a `generation.lost` notice and a row `error` that say MuAPI may have
+          charged; no claim anywhere on this path that nothing was charged.
+          Proven by: the poller tests named above.
       - id: T39
         title: Automated push-1 checklist on the dev bot, with a report for the owner
         after:
@@ -2675,6 +2733,7 @@ phases:
           - T37
           - T38
           - T41
+          - T42
           - R10
         files:
           - apps/tdr-bot/deploy.dev.yml
@@ -2779,17 +2838,52 @@ phases:
              within 60 seconds.
           8. *Status.* "how are my generations doing?". Pass: the reply lists recent jobs by
              model and state, and agrees with the rows.
-          9. *A restart in the middle of a job.* Sandbox jobs finish on the first poll, about
-             3 seconds after they are submitted, so time it: start
+          9. *A restart in the middle of a job.* Two cases, rows `9a` and `9b` in the table.
+             A job row is written `submitted` before MuAPI has answered and gets its
+             `muapi_request_id` when the answer arrives, a few hundred milliseconds later;
+             a sandbox job then finishes on the first poll, about a second after that. For
+             each try of either case, start
              `pnpm ai-test --idle 240 --timeout 900 "<an image request>"` in the background
-             with its output in a file, poll the newest job row several times a second, and
-             the moment it is `submitted` run `docker restart -t 1 lilnas-tdr-dev`. Note the
-             row's status just before the restart and the time the container stopped. Pass:
-             the row was `submitted` or `delivering` at the restart, exactly one result post
-             arrives after the bot is back, it passes, and the row ends `completed`. If the
-             job had already been delivered before the container stopped, the case was not
-             exercised: try again, up to 3 times, then mark it `inconclusive` and report that
-             as a not blocking defect.
+             with its output in a file, and poll the newest row several times a second:
+             `select id, status, muapi_request_id from generation_jobs order by created_at desc limit 1`.
+             - *9a, a hard restart while MuAPI has the job.* The moment the row is
+               `submitted` with a `muapi_request_id`, or `delivering`, run
+               `docker restart -t 1 lilnas-tdr-dev`. Note the row just before the restart
+               and the time the container stopped. Pass: exactly one result post arrives
+               after the bot is back, it passes, and the row ends `completed`. A try was
+               not exercised when the job had already been delivered before the container
+               stopped, or when the request id was still empty at the restart: try again,
+               up to 3 times, then mark 9a `inconclusive` and report that as a not
+               blocking defect. A job killed outright before its request id is stored is
+               lost by design: the bot cannot know whether MuAPI received it, and a
+               resend could be charged twice. So a row that ends `failed` in such a try is
+               not a failure. Quote the post the bot makes for it (about a minute after
+               the restart): it must say that MuAPI may still have charged. A post that
+               claims nothing was charged is a blocking defect.
+             - *9b, a graceful stop while the request is on its way to MuAPI.* On SIGTERM
+               the bot waits up to 6 seconds for a submit it has already sent, so the
+               request id is stored before it exits. `docker restart` does not show this
+               on the dev stack: the backend runs under `pnpm`, `run-p` and
+               `nest start -w` there, and it is killed without a clean shutdown (measured
+               on 2026-12-21). Production signals the backend process directly, so do the
+               same. The moment the newest row is `submitted`, whatever its request id:
+               ```bash
+               docker exec lilnas-tdr-dev sh -c 'kill -TERM "$(pgrep -f "^node --enable-source-maps .*dist/main")"'
+               ```
+               Note whether `muapi_request_id` was empty in your last poll before the
+               signal. Wait until that `pgrep` prints nothing (at most 10 seconds), then
+               read the row. `nest start -w` does not start the backend again by itself
+               (the health endpoint answers "Internal Server Error" meanwhile), so run
+               `docker restart lilnas-tdr-dev` and wait for the health endpoint. Pass: the
+               row had a `muapi_request_id` once the process was gone, exactly one result
+               post arrives after the bot is back, it passes, and the row ends
+               `completed`. The "on it" reply of that turn may be missing, because the
+               bot shut down in the middle of the turn; that is not a failure. A row that
+               ends `failed` without a request id after this graceful stop is a blocking
+               defect (`where`: `apps/tdr-bot/src/generation/service/generation.service.ts`).
+               If the request id was already stored before the signal, the wait was not
+               exercised: try again, up to 3 times, then mark 9b `inconclusive` and report
+               that as a not blocking defect.
           10. *Not on the allowed list.* Do this last. Check that `allowedUserIds` in the
               settings row does not hold the tester id (if it does, take it out for this
               check and put it back). Record the ids on the `GENERATION_ALLOWED_USER_IDS` line
@@ -2803,7 +2897,9 @@ phases:
               dev-only file outside the repository; change nothing else in it and never touch
               `apps/tdr-bot/.env.prod`.
           11. *Logs.* Read `docker logs lilnas-tdr-dev` for the test window. Pass: no
-              error-level line from the generation code. Also count the posts that went out as
+              error-level line from the generation code. Error lines logged between the
+              SIGTERM of check 9b and the backend's exit come from a shutdown in the
+              middle of a turn: list them in the report, they are not failures. Also count the posts that went out as
               fixed fallback text (a warning about voicing or a dropped fact); that count is
               for the report and is not a failure unless every post fell back.
           12. *Plain chat still answers.* Run this one before check 10. Every reply of the
@@ -2815,9 +2911,10 @@ phases:
           **Objective failures are blocking defects; taste is not.** A check fails when a pass
           condition above is not met: no reply (ai-test exit 1), a wrong `replyTo`, a missing or
           duplicate result, a wrong model, a price that differs between the question, the row
-          and the result, no question at or above $0.25, a job that runs after "no", a job lost
-          by the restart, no refusal for a person off the list, an error-level log line, or
-          the tester unable to generate after you put the list back. Replies are LLM output:
+          and the result, no question at or above $0.25, a job that runs after "no", a job that
+          had its request id and was lost by the hard restart, a job lost by the graceful
+          stop, no refusal for a person off the list, an error-level log line, or the
+          tester unable to generate after you put the list back. Replies are LLM output:
           repeat a failing check once. Failing twice is a failure; failing then passing is
           "flaky", reported as a not blocking defect with both outputs.
           - Report each failure under `defects:` as blocking, one defect per failure. The
@@ -2843,7 +2940,8 @@ phases:
             message the bot posted, word for word in a fenced block, with its `id`, `replyTo`,
             `msSinceSent` and attachment names; the price the bot named; the job row (id,
             model, status, estimate, `request_message_id`)
-          - for check 9: the row's status at the restart and the times
+          - for every try of 9a and 9b: the row's status and request id just before the
+            restart or the signal, and the times
           - error and warning lines from the logs in the test window, and the count of
             fallback posts
           - what you changed and put back (the cap, the allowed list)
@@ -2882,6 +2980,13 @@ phases:
             name with a pick, a request over $0.25 answered yes and no, the status question, a
             container restart in the middle of a job, results replying to the message that
             asked, and the refusal for someone not on the list.
+          - One loss is accepted on purpose; say so in the planner chat if you disagree. A
+            job whose request was on its way to MuAPI when the bot was killed outright (a
+            crash or a `kill -9`, not a deploy) is not sent again: MuAPI cannot be asked
+            whether it arrived, and a second send could be charged twice. The person who
+            asked gets a post saying it was lost and may still have been charged. A deploy
+            or a normal restart first waits up to 6 seconds for such a request (row 9b of
+            the table; 9a is the hard restart of a job MuAPI already has).
           - If you want to try something yourself, the dev bot is still on this commit. If it
             was stopped for being idle:
             `docker compose -p lilnas-dev -f /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi/apps/tdr-bot/deploy.dev.yml up -d`

@@ -225,6 +225,8 @@ Research on 2026-12-12, so a cleared context does not lose it.
   bucket in `infra/init-minio.sh` for the dev MinIO; audio and lipsync models.
 
 ### State on 2026-12-21 (read this first; the 2026-12-12 sections below are history)
+- **Newest first:** read "C3, T42 and the restart check" below before this list. The
+  "Latest" bullet here is one step behind it.
 - The owner started the run with tasks on `sonnet` at high effort, 4 in parallel, reviewer
   `strong` (not `frontier` as first written). Phases 1 and 2 are done and reviewed (R1 to R5
   fixed the P1 findings; P2 findings F3 to F23 are noted, not fixed, F20 excepted).
@@ -268,6 +270,103 @@ Research on 2026-12-12, so a cleared context does not lose it.
   (`apps/tdr-bot/scripts/dev-container.sh`), so a fresh trial checkout needs
   `docker exec lilnas-tdr-dev sh -c 'pnpm --filter @lilnas/ui build'` and a restart.
 - The owner's instructions ask for Nexus sub-sessions, not native subagents, when delegating.
+
+### C3, T42 and the restart check (2026-12-21 night; newer than "State" above)
+- Since the "Latest" bullet above: T41 landed; T39 ran again (its attempt 4, on b5f65e15)
+  and reported two blocking defects, which the runner sent to R9 (links with underscores,
+  1eb29ef0) and R10 (job lost by a restart during submit, f28d8b12). The round cap of 2
+  did not stop that: T39 is now `round: { number: 3, after: R10 }`. Run branch tip
+  7a0d2194.
+- R10 chose not to resend a row left `submitted` without a request id (MuAPI has no
+  idempotency key and no lookup without the id, so a resend could charge twice). It added
+  `GenerationService.onModuleDestroy`: on SIGTERM the bot waits up to 6 s
+  (`SHUTDOWN_DRAIN_MS`) for submits already sent; `bootstrapApp` force-exits at 8 s. A hard
+  kill or crash in that window still loses the job, by design. R10 raised C3: the lost
+  notice claims "nothing should have been charged", and check 9 should restart gracefully.
+- C3 is resolved as `planned` with T42 and T39:
+  - T42 (phase 3, `after` T38, files: the poller service and its test) changes the
+    `generation.lost` notice to "MuAPI may still have charged for it" with
+    `require: ['may still have charged']`, and the row's `error` to "lost while it was
+    being sent to MuAPI; it may have run and been charged". Planner pick: the row is not
+    added to the 24-hour spend (the query counts by status and request id; a rare
+    undercount of one estimate falls under the residual risk above). This also settles the
+    wording half of review finding F22; F18 and F23 stay noted.
+  - T39 is `after` T42 too. Check 9 is now two rows. 9a: `docker restart -t 1` once the row
+    has its request id (the case that already passed as T39's control); a try with an empty
+    id or an already delivered job is not exercised, 3 tries, then `inconclusive`. 9b:
+    SIGTERM straight to the backend process at the moment the row is `submitted`, wait for
+    the exit, then `docker restart`; a row that ends `failed` without a request id is
+    blocking. Check 11 does not count error lines between that SIGTERM and the exit. H5
+    gained a paragraph naming the accepted loss.
+- Measured on 2026-12-21, which is why 9b signals the process and does not use docker:
+  - Dev container: the backend is `node --enable-source-maps /source/apps/tdr-bot/dist/main`
+    under pnpm, `run-p`, pnpm, `nest start -w` and a shell. `kill -TERM` on that process
+    gives a clean close ("Closing database pool", exit code 0, gone in under a second);
+    `nest start -w` then waits for a file change, so the backend stays down (health says
+    "Internal Server Error") until `docker restart`, which is back in about 15 s.
+    `docker restart -t 15` took 11 s and logged no clean close, so docker's own stop does
+    not show the wait on dev.
+  - Production image: a throwaway container from `ghcr.io/codemonkey800/lilnas-tdr-bot`
+    running a toy `pnpm start` → `run-s` → `node` chain got SIGTERM 40 ms after
+    `docker stop` and its 3 s handler ran to the end (the container exited after 3.2 s,
+    code 143). So R10's wait works behind production's entrypoint;
+    `apps/tdr-bot/bin/start-servers.mjs` forwards SIGTERM to the backend's process group
+    and waits 10 s. The toy's stdout was lost once pnpm's children died, so judge such a
+    test by a file, not by `docker logs`.
+- A stranded row is failed about 60 s after it was written (`SUBMIT_GRACE_MS` in the
+  service sets its first poll), so the lost notice arrives about a minute after a restart.
+- How I stopped T39 this time: R10 landed while I was reading, and the runner dispatched
+  T39's re-check with the old check 9 seconds before my plain `pause`. A second `pause`
+  with `interrupt: true` is refused on a paused run (`paused` to `paused`), so `resume`
+  then at once `pause` with `interrupt: true`. The interrupted attempt had moved the trial
+  checkout to 7a0d2194 and restarted the dev bot; it may have left the dev cap at 50
+  (T39's setup covers that). I restarted `lilnas-tdr-dev` three times for the measurements
+  and left it healthy.
+- Left on 2026-12-21 at 17:45: C3 resolved, `nexus_plan_check` ok (57 tasks), run resumed
+  and `running` with T42 in progress; T39 (round 3) waits for it, then H5 opens. No change
+  request is open.
+- The summary of C3 was given in this chat on 2026-12-21 (what T42 and the new check 9 do,
+  the two measurements, the interrupted T39 attempt, the three unconfirmed picks). Nothing
+  from the owner or the parent session `ede26a25-52b8-4c16-acb3-182ecc38003c` is
+  unanswered.
+- Code facts behind T42 and 9b, checked at 7a0d2194:
+  - The lost branch is in `pollJob` of
+    `apps/tdr-bot/src/generation/poller/generation-poller.service.ts` (a row without
+    `muapiRequestId`): `jobs.transition(id, 'submitted', { status: 'failed', error })`, a
+    warning "Submitted job has no request id", then `delivery.notify` with a `Notice`
+    (`operation`, `text`, `context`, `require`). Only the poller and its test hold the old
+    error text and the old phrase; `generation.lost` is already in `OPERATIONS` in
+    `llm-metrics.service.ts`, so T42 does not need that file.
+  - The timeout notice in the same file already requires "may still have charged"; T42
+    reuses the phrase. `keepsFacts` in `apps/tdr-bot/src/generation/voice/voice.ts` is what
+    checks `require`.
+  - The spend query in `apps/tdr-bot/src/generation/jobs/generation-jobs.repository.ts`
+    counts cancelled rows only when `muapiRequestId` is not null; a failed row is never
+    counted. Counting the lost row would need a match on its error text, which is why I
+    left it out.
+  - `GenerationService.submit` marks a row failed and says "nothing was charged" when the
+    submit call throws (review finding F18, still noted, not part of T42).
+  - The backend's process inside the dev container is found with
+    `pgrep -f "^node --enable-source-maps .*dist/main"` (one pid; the wrapping
+    `/bin/sh -c node …` does not match the anchor). `pgrep` and `ps` exist in the dev
+    image; the production runtime image has no `ps`.
+- Ruled out for C3: `no_change` (the post would keep a money claim the bot cannot know);
+  resending a row without a request id, or a `preparing` state until the id is stored
+  (R10 ruled both out: no idempotency key at MuAPI, and the second needs the same
+  recovery decision); adding the lost row to the spend; changing the dev start command so
+  `docker restart` is graceful (a wider change to `apps/tdr-bot/scripts/dev-container.sh`
+  than a test needs); a blocking 9b when the signal lands after the request id is stored
+  (that is timing, not a defect).
+- If the owner rejects the accepted loss: the fix is a new task, not a T39 change. The
+  only safe forms are an idempotency token MuAPI honours (it has none today) or leaving
+  such a row for a person to settle on the admin page.
+- Not confirmed by the owner: accepting the hard-kill loss instead of resending (R10's
+  decision, which I kept); the notice wording; leaving the lost row out of the spend; 9b
+  being allowed to end `inconclusive`.
+- If T39 fails 9b: first check that the signal hit while the request id was empty and
+  that the process logged "Waiting for submits to MuAPI before shutting down". If the
+  process exited without that line, the submit was not tracked (`trackedSubmit` covers
+  `request()`'s run branch and `confirm()`).
 
 ### C2 and T41: result posts wait for the turn's reply (2026-12-21, planner pick)
 - T39 round 1 reported three blocking defects; the runner made R6 (bullets), R7 (ack after
