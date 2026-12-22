@@ -1265,3 +1265,6 @@ Cause: the ack is voiced after service.request has submitted the job, and the po
 Decision: I kept the recovery as is and changed only the level. 'Submitted job has no request id' (a job found with no MuAPI request id) now logs with logger.warn instead of logger.error. The job is still failed and the user is still told ("nothing should have been charged"). T39's check 11 passes only if the generation code logs no error-level line, and this was the one it saw.
 Test: 'logs the lost job as a warning, not an error' asserts warn is called with { jobId } and the message, and error is never called. I did not run it against the old code to see it fail, but the old code called error, so it would.
 T39 should re-run check 11. Check 9 attempt 1 (restart exactly at submit) will now show one warning for the lost job, so a pass condition of "0 warnings" would need to allow that line.
+
+### 2026-12-21 · T41 · done
+Orchestration tests are in a new file beside append-to-thread.test.ts (on-response.test.ts). The chat handler's llm.sendMessage mock now calls the onResponse it is given. The delivery tests' orchestration fake has whenIdle. A delivery retry for a row that already has deliveryMessageId skips the wait. The dev stack was not touched, so the order is untested on the dev bot; that is the next task's job.

@@ -2552,7 +2552,8 @@ phases:
           - apps/tdr-bot/src/generation/__tests__/generation.live.test.ts
           - apps/tdr-bot/src/llm/skills/generation/skill.ts
           - apps/tdr-bot/src/llm/skills/generation/__tests__/voiced.test.ts
-        status: todo
+        status: done
+        commit: accafadcb92e89682ef43fcf4bcbab28784b345b
         body: |-
           A generation request gets two posts in Discord: the "on it" reply of the chat turn
           (operation `generation.submitted`, voiced by the skill's `say()`), then the result,
