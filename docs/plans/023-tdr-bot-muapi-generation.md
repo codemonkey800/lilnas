@@ -229,14 +229,25 @@ Research on 2026-12-12, so a cleared context does not lose it.
   `strong` (not `frontier` as first written). Phases 1 and 2 are done and reviewed (R1 to R5
   fixed the P1 findings; P2 findings F3 to F23 are noted, not fixed, F20 excepted).
 - Phase 3: T24, T36, T37 and T38 done (T38 at f9f8cbf4, no defects; no voice fallback seen in
-  its two rounds). H3 is skipped by a plan edit and replaced by H5; T39 (the automated
-  checklist) runs first; T25 is `after` H5, T36, T37, T38, T39. Phases 4 and 5 pending. See
-  "Report tasks replace hand testing" below.
-- Requests now come from the parent session `ede26a25-52b8-4c16-acb3-182ecc38003c`, acting for
-  the owner, and it expects a reply in this chat. The last one (report tasks T39 and T40, H5
-  for H3, H4 rewritten) is answered. Next expected step, not mine: T39 writes its report, any
-  blocking defect goes through the runner's own fix round, then the owner reads the report
-  and approves H5.
+  its two rounds). H3 is skipped by a plan edit and replaced by H5; T25 is `after` H5, T36,
+  T37, T38, T39. Phases 4 and 5 pending. See "Report tasks replace hand testing" below.
+- **Latest, 2026-12-21 evening (read "C2 and T41" below):** T39 round 1 ended partial with
+  three blocking defects; R6, R7 and R8 are done (run branch at ca1f7f9b). C2 (from R7) is
+  resolved as `planned` with T41 and T39. I stopped T39's round-2 re-check, added T41, and
+  resumed: when my context was cleared the run was `running` with T41 in progress and T39
+  (`status: todo`, round 2, `after` T41) waiting. No change request is open. The plan doc
+  and tasks file were uncommitted in the run worktree; the runner commits them itself as
+  "record plan edits".
+- Next expected steps, not mine: T41 lands, T39 moves the trial checkout to the new tip and
+  writes a fresh report (`/storage/files/tdr-bot/plan-023/push-1/report.md`, 12 checks now),
+  then H5 opens for the owner. Round 2 is T39's last automatic defect round
+  (`maxReviewCycles` 2): if it reports a blocking defect again, no R task is made and H5
+  opens with `FAIL` rows. Then I add the fix task by hand and set T39 back to `status: todo`
+  (delete its `commit`).
+- The summary of the C2 decision was given in this chat on 2026-12-21, with three planner
+  picks the owner has not confirmed (listed under "C2 and T41"). The parent session
+  `ede26a25-52b8-4c16-acb3-182ecc38003c` acts for the owner and expects replies in this chat;
+  nothing from it is unanswered.
 - T38 found the dev guild has no custom emojis, so shortcode-to-emoji rendering is proven by
   unit tests only; a report cannot show `<:name:id>` until the dev guild has emojis.
 - No change request is open (C1 was resolved with T35 on 2026-12-12). The uncommitted mockup
@@ -257,6 +268,72 @@ Research on 2026-12-12, so a cleared context does not lose it.
   (`apps/tdr-bot/scripts/dev-container.sh`), so a fresh trial checkout needs
   `docker exec lilnas-tdr-dev sh -c 'pnpm --filter @lilnas/ui build'` and a restart.
 - The owner's instructions ask for Nexus sub-sessions, not native subagents, when delegating.
+
+### C2 and T41: result posts wait for the turn's reply (2026-12-21, planner pick)
+- T39 round 1 reported three blocking defects; the runner made R6 (bullets), R7 (ack after
+  result) and R8 (error-level log), all done. R7 could only edit `skill.ts`, so it capped the
+  ack's voice call at 2.5 s and raised C2: a certain order needs delivery to wait.
+- Measured in Loki (`{service="tdr-dev"}`, 15:30 to 16:20 on 2026-12-21, about 14 requests):
+  the `generation.submitted` voice call takes 1.7 to 3.9 s (it sends about 15k input tokens),
+  the `generation.result` call starts 0.3 to 1.5 s after it and takes 1.5 to 2.8 s. So the
+  2.5 s cap falls back to the fixed "on it: …" text about half the time, which undoes what
+  the owner asked for in T38, and the order is still a coin flip on close runs.
+- Answer: T41 (phase 3, `after` T38; it cannot list R7, a phase-3 task may not name an R
+  phase). The chat reply is sent inside the channel's thread lock (`sendMessage` gets
+  `onResponse`), delivery awaits a new `LLMOrchestrationService.whenIdle(channelId)` before it
+  voices and posts, and `ACK_TIMEOUT` goes to 6 s, one try. No schema change: C2 suggested a
+  flag on the job row, but the bot and the worker are one process and the job is submitted
+  inside the turn, so the existing per-thread mutex is enough.
+- T39's round-2 re-check had already been dispatched on R7's commit (ca1f7f9b) when C2
+  reached me. I stopped it with `pause` and `interrupt: true` (not counted as an attempt) so
+  the last allowed defect round is not spent on a fix that would likely fail check 3 again,
+  added T41 to T39's `after`, then resumed. The interrupted attempt left the dev cap at 50;
+  T39's setup now says the value to restore is 10.
+- T39 body edits: check 3 runs three times and a result ahead of its reply is a failure, not
+  a flake; new check 12 (a plain chat message still gets one reply), because T41 changes how
+  every reply is sent. T28 and T29 got a line: posts keep the wait, and nothing inside a
+  turn may call delivery, `whenIdle` or `appendToThread` (the mutex is not reentrant).
+- Not confirmed by the owner: holding the lock during the Discord send (a next message in
+  the channel waits a few hundred ms longer), a result held behind an unrelated turn in the
+  same channel, and the 6 s ack cap.
+- Ruled out: a flag on the job row set by the message handler (schema change, and the
+  handler would need to know about jobs); an in-memory gate keyed by request message id
+  (more code, covers only the ack); leaving R7's cap and waiting for T39 (spends the last
+  defect round, and a pass would still ship mostly fixed-text acks).
+- If T41 comes back failed or partial, T39 stays blocked behind it: fix T41's body or drop
+  T41 from T39's `after` and accept R7's behaviour.
+- Code facts behind T41, checked at ca1f7f9b, for judging its result or a follow-up:
+  - `LLMOrchestrationService` (`apps/tdr-bot/src/messages/llm/llm-orchestration.service.ts`)
+    has `withThreadLock` (one `async-mutex` `Mutex` per thread, not reentrant, with a
+    `holders` count in `threadLocks`), `sendMessage`, `appendToThread` and
+    `getThreadMessages` (no lock). Only `ChatHandler` and `graph-test.module.ts` call
+    `sendMessage`. Before T41 the lock covered the graph only, and `ChatHandler.handle`
+    sent the Discord reply after it was released.
+  - Only the poller calls `GenerationDeliveryService` (`deliver` through a fire-and-forget
+    `startDelivery`; `notify` awaited inside the tick for the lost and timed-out posts). No
+    skill calls it, so the wait cannot deadlock today. `ResponseService.sendReply` uses the
+    LLM client directly (shortening), never the orchestration service.
+  - The result post is `deliverCompleted`: `copyOutputs`, `voice.voice`, `sendResult`,
+    `appendToThread`, `finish`. The poller's first poll is due at submit time (`TICK_MS`
+    1000), so a sandbox job is `delivering` about 1 s after submit.
+  - R7 added `overrides` to `Say` and `ACK_TIMEOUT` in the skill, and two assertions in
+    `apps/tdr-bot/src/llm/skills/generation/__tests__/voiced.test.ts` (line 639 expects
+    2500 and 1; T41 changes it to 6000 and 1). The fixed ack text is `formatSubmitted`:
+    "on it: <model>, about <price>. i'll post it here when it's done."
+  - `apps/tdr-bot/src/generation/__tests__/generation.live.test.ts` builds delivery with a
+    hand-made `orchestration` that had only `appendToThread`; T41 adds `whenIdle` there.
+- How I measured, to repeat it: Loki is the container `lilnas-loki-1` (IP from
+  `docker inspect`, port 3100), `query_range` on `{service="tdr-dev"}` filtered to
+  `Executing generation.(submitted|result)`, `operation:` and `durationMs` lines; the pino
+  lines are separate entries, so pair an `operation:` line with the next `durationMs`.
+  The chat role on dev is `gpt-6-luna`.
+- Runner behaviour seen today: `nexus_run_control` `pause` with `interrupt: true` stops a
+  live task without counting an attempt, and after `resume` the task waits for a
+  dependency added to its `after` meanwhile (T39 did not restart; only T41 ran). A phase-3
+  task may not list an R-phase task in `after` (`after_forward_phase`); the runner's own
+  link from T39 to R8 is the `round: { number: 2, after: R8 }` block, which I left alone.
+  A re-check can be dispatched while a change request from its fix task is still open, so
+  answer a request from an R task fast or pause first.
 
 ### Report tasks replace hand testing (2026-12-21, owner-approved, via the parent session)
 - The human gates stay; the testing moved into agent tasks that drive the dev bot with

@@ -2540,6 +2540,132 @@ phases:
           conversation, the style note and the user's message; voiced result, failure and
           timeout posts with a fixed-text fallback; the dev bot running the fix.
           Proven by: the new tests, and the `ai-test` reply texts from the dev guild.
+      - id: T41
+        title: Hold a result post until the reply of the turn in flight is sent; give the ack its voice back
+        after:
+          - T38
+        files:
+          - apps/tdr-bot/src/messages/llm/
+          - apps/tdr-bot/src/messages/handlers/chat.handler.ts
+          - apps/tdr-bot/src/messages/handlers/__tests__/chat-handler.test.ts
+          - apps/tdr-bot/src/generation/delivery/
+          - apps/tdr-bot/src/generation/__tests__/generation.live.test.ts
+          - apps/tdr-bot/src/llm/skills/generation/skill.ts
+          - apps/tdr-bot/src/llm/skills/generation/__tests__/voiced.test.ts
+        status: todo
+        body: |-
+          A generation request gets two posts in Discord: the "on it" reply of the chat turn
+          (operation `generation.submitted`, voiced by the skill's `say()`), then the result,
+          posted later by `GenerationDeliveryService`. On the dev bot the result sometimes
+          arrived first: a sandbox job is finished about 1 second after it is submitted, and
+          both posts then wait on an LLM call of 2 to 4 seconds. An earlier fix capped the
+          ack's voice call at 2.5 seconds (`ACK_TIMEOUT` in
+          `apps/tdr-bot/src/llm/skills/generation/skill.ts`). Measured on the dev bot on
+          2026-12-21, that call takes 1.7 to 3.9 seconds, so the cap sends the fixed text about
+          half the time and the order is still a race. Make the order certain and give the ack
+          its voice back.
+
+          **How the two paths run today**
+          - `LLMOrchestrationService.sendMessage`
+            (`apps/tdr-bot/src/messages/llm/llm-orchestration.service.ts`) runs the graph
+            inside `withThreadLock`, one `async-mutex` `Mutex` per channel thread. The job is
+            submitted inside that turn. The lock is released when the graph returns; only
+            then does `ChatHandler.handle`
+            (`apps/tdr-bot/src/messages/handlers/chat.handler.ts`) call
+            `ResponseService.sendReply`, which posts the reply to Discord.
+          - `GenerationDeliveryService`
+            (`apps/tdr-bot/src/generation/delivery/generation-delivery.service.ts`) voices and
+            posts without the lock (`deliverCompleted` and `notify`), then calls
+            `appendToThread`, which does wait for the lock. So the thread is already in the
+            right order and only Discord is not.
+
+          **The change**
+          ```ts
+          // LLMOrchestrationService
+          sendMessage(params: {
+            /* …every field it has today… */
+            /** Runs with the finished response while the channel's thread lock is still held. */
+            onResponse?: (response: MessageResponse) => Promise<void>
+          }): Promise<MessageResponse>
+
+          /** Resolves when every turn and thread write already queued for the channel has finished. */
+          whenIdle(channelId: string): Promise<void>
+          ```
+          1. `sendMessage` calls `onResponse`, when given, after the graph has returned and the
+             response is parsed, still inside the thread lock, and resolves after it settles.
+             Record the turn's success metric and duration before calling it. If it rejects,
+             `sendMessage` rejects with the same error, the lock is released, and no `error`
+             LLM request is counted for it (the turn itself worked). It is not called when the
+             turn throws. Callers that pass nothing (`apps/tdr-bot/src/graph-test.module.ts`)
+             behave as today.
+          2. `whenIdle` takes the channel's thread lock and releases it at once, through
+             `withThreadLock` so the `threadLocks` map is left clean. It resolves at once when
+             nothing is in flight and never rejects. Say in its doc comment that nothing
+             running inside a turn (a skill, `onResponse`) may call it, `appendToThread`, or
+             the delivery service: the mutex is not reentrant and the call would never
+             return. Today only the poller calls the delivery service; keep it that way.
+          3. `ChatHandler.handle` sends the reply through `onResponse` (the "Sending response
+             to user" log line moves with it), so the Discord reply is posted before the lock
+             is released. Everything else stays: a failed send still ends in
+             `sendErrorReply`, the metrics and the returned `HandlerResult` are the same.
+          4. The delivery service awaits `this.orchestration.whenIdle(job.channelId)` before
+             it voices and posts: in `notify`, and in `deliverCompleted` after `copyOutputs`
+             and before `voice.voice` (only on the branch that posts, where the row has no
+             `deliveryMessageId`). The copy still runs while the turn is in flight. Voicing
+             comes after the wait on purpose: `GenerationVoiceService` reads the channel's
+             thread, and after the wait that thread holds the request and the ack, so the
+             result's opener can differ from the ack's. No timeout on the wait:
+             `appendToThread` waits on the same lock right after the post anyway.
+          5. In `skill.ts`, change `ACK_TIMEOUT` to `{ timeoutMs: 6000, maxAttempts: 1 }` and
+             rewrite its comment: the result now waits for the ack, so the cap is there to
+             stop a stuck voice call from holding a finished result, not to win a race. Keep
+             the `overrides` field on `Say` and the fixed-text fallback.
+          6. `apps/tdr-bot/src/generation/__tests__/generation.live.test.ts` builds the
+             delivery service with a hand-made `orchestration` object that has only
+             `appendToThread`. Give it a `whenIdle` that resolves, so the test (skipped
+             unless `MUAPI_LIVE=1`) still runs when a later task turns it on.
+
+          **Edge cases**
+          - A turn in the same channel that has nothing to do with the job also holds the
+            result back until its reply is sent. That is wanted: posts in a channel come out
+            in the order of the thread.
+          - Two results for one channel: each waits on its own; the mutex is first in, first
+            out, so neither can starve.
+          - `sendReply` can take a few seconds (retries, a shortened reply). The lock is held
+            for that time; do not add a timeout around it.
+          - A delivery retry for a row that already has `deliveryMessageId` posts nothing; it
+            may skip the wait or do it, either is fine.
+
+          **Tests must cover**
+          - Orchestration (beside `apps/tdr-bot/src/messages/llm/__tests__/append-to-thread.test.ts`,
+            which shows how to build the service with a fake LLM): `onResponse` gets the
+            response `sendMessage` resolves with; a `whenIdle` and an `appendToThread` started
+            while `onResponse` is still pending (use a promise the test resolves by hand)
+            settle only after it resolves; `whenIdle` resolves at once on a channel with no
+            turn; a rejecting `onResponse` rejects `sendMessage` with that error, a later
+            `whenIdle` still resolves, and the `error` request metric is not called;
+            `onResponse` is not called when the graph throws.
+          - Chat handler (`apps/tdr-bot/src/messages/handlers/__tests__/chat-handler.test.ts`;
+            its `llm.sendMessage` mock must now call the `onResponse` it is given): the reply
+            is sent from inside `onResponse` with the turn's response; when the send throws
+            the error reply is sent; when the turn throws no reply is sent, only the error
+            reply.
+          - Delivery (`apps/tdr-bot/src/generation/delivery/__tests__/generation-delivery.service.test.ts`,
+            whose `orchestration` fake needs `whenIdle`): with `whenIdle` pending, the outputs
+            are copied but `voice.voice` and the channel's `send` have not been called; once
+            it resolves the order is voice, send, `appendToThread`. The same for `notify`.
+          - Skill (`apps/tdr-bot/src/llm/skills/generation/__tests__/voiced.test.ts`): the
+            existing assertion on the ack's overrides becomes `{ timeoutMs: 6000, maxAttempts: 1 }`;
+            other replies keep `{ timeoutMs: 15000, maxAttempts: 2 }`.
+
+          Do not start, stop or restart the dev stack: the next task checks this on the dev
+          bot. Change no schema and no other skill.
+
+          Provides: `LLMOrchestrationService.whenIdle(channelId)`; `sendMessage`'s optional
+          `onResponse`; a chat reply that is posted before the channel's thread lock is
+          released; result, failure and timeout posts that wait for the turn in flight;
+          `ACK_TIMEOUT` of 6 seconds.
+          Proven by: the orchestration, chat handler, delivery and skill tests named above.
       - id: T39
         title: Automated push-1 checklist on the dev bot, with a report for the owner
         after:
@@ -2548,6 +2674,7 @@ phases:
           - T37
           - T38
           - R8
+          - T41
         files:
           - apps/tdr-bot/deploy.dev.yml
         status: todo
@@ -2604,6 +2731,8 @@ phases:
             current settings row, then set the dev cap to 50 for this task:
             `update generation_settings set data = jsonb_set(data, '{dailyCapUsd}', '50')`
             (the bot sees it within 30 seconds). Put the row back as you found it at the end.
+            If `dailyCapUsd` is already 50 when you start, an earlier attempt of this task
+            was stopped before it could put it back: the value to restore at the end is 10.
           - Send one request at a time and wait for its result before the next (the tester may
             have 2 jobs in flight). After each one, read its job row.
 
@@ -2621,8 +2750,13 @@ phases:
           2. *Listing with the provider's name.* "what muapi video edit models are there?".
              Pass: a bullet list of video models; the reply does not say that nothing matched
              "muapi".
-          3. *A direct image.* "generate an image of a red fox in snow". Pass: an immediate
-             reply naming the model and the price, then a result post that passes.
+          3. *A direct image, three times.* "generate an image of a red fox in snow", then two
+             more with other subjects. Pass, for each of the three: a reply naming the model
+             and the price, then a result post that passes, in that order (the reply's
+             `msSinceSent` is the smaller one). One result ahead of its reply is a failure,
+             not a flake: the bot holds a result until the reply is out. Quote each reply and
+             say in the report whether it reads as the bot's voice or as the fixed
+             "on it: …" text.
           4. *A loose model name.* An image request ending "with flux schnell". Pass: the job
              row's `model` is `flux-schnell` and the result passes.
           5. *An ambiguous model name, with a pick.* A 5 second video request ending "with
@@ -2671,6 +2805,11 @@ phases:
               error-level line from the generation code. Also count the posts that went out as
               fixed fallback text (a warning about voicing or a dropped fact); that count is
               for the report and is not a failure unless every post fell back.
+          12. *Plain chat still answers.* Run this one before check 10. Every reply of the
+              bot, not only generation, goes out through the code that orders the posts, so
+              send one question that has nothing to do with generation (ask its opinion on
+              something). Pass: exactly one reply, with `replyTo` equal to `sent.id`, and no
+              new job row.
 
           **Objective failures are blocking defects; taste is not.** A check fails when a pass
           condition above is not met: no reply (ai-test exit 1), a wrong `replyTo`, a missing or
@@ -2715,7 +2854,7 @@ phases:
           the defects. The transcript belongs in the file.
 
           Provides: `/storage/files/tdr-bot/plan-023/push-1/report.md`; a finding, which of
-          the 11 checks pass on the run branch's latest commit; the dev bot left running on
+          the 12 checks pass on the run branch's latest commit; the dev bot left running on
           that commit.
           Proven by: the report's table and the job rows it quotes.
       - id: H5
@@ -3077,7 +3216,11 @@ phases:
             in `tail`, and list each new `operation` in `OPERATIONS`
             (`apps/tdr-bot/src/llm/observability/llm-metrics.service.ts`; its test fails
             on one that is missing). The price question's `require` holds the price and the
-            words "yes" and "no"
+            words "yes" and "no". `notify` first waits for the channel's turn in flight
+            (`LLMOrchestrationService.whenIdle`), so a post never lands ahead of the reply to
+            the message that caused it: never call `notify`, `whenIdle` or `appendToThread`
+            from inside a chat turn (a skill), where that wait would never end, and do not
+            post to Discord any other way
           - `GenerationJobsRepository`, `GenerationPollerService`
 
           **Service.** Split `request` so that everything after the guard's precheck (ready the
@@ -3193,7 +3336,11 @@ phases:
           charge wording in `require`, and a way to leave the mention off. The skill's new
           replies go through its `say()` and `sayList()`. A new `operation` literal must be
           listed in `OPERATIONS` (`apps/tdr-bot/src/llm/observability/llm-metrics.service.ts`);
-          its test fails on one that is missing.
+          its test fails on one that is missing. The delivery service awaits
+          `LLMOrchestrationService.whenIdle(job.channelId)` before it voices and posts, so a
+          post never lands ahead of the reply of the chat turn in flight: a post you add
+          keeps that wait, and nothing inside a chat turn (the skill) may call the delivery
+          service, `whenIdle` or `appendToThread`, where the wait would never end.
 
           **Replies.** The first reply names every step, its model and price, and the total. The
           confirmation question gives the total.
