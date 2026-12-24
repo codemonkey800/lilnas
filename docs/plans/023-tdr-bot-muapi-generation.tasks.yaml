@@ -3966,7 +3966,8 @@ phases:
           - T33
         files:
           - apps/tdr-bot/deploy.dev.yml
-        status: todo
+        status: partial
+        commit: a1b44d5d909143332b59ca92ccc47d76e9413afb
         body: |-
           The owner decides on the second push to `main` from a report, not by testing by hand.
           Run the whole checklist for inputs, video, chains and the admin page against the dev
