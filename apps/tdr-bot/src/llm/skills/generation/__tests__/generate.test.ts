@@ -26,6 +26,8 @@ import {
 } from 'src/generation/service/generation.service'
 import { GenerationSettingsService } from 'src/generation/settings/generation-settings.service'
 import {
+  BALANCE_NOT_ALLOWED_TEXT,
+  BALANCE_UNAVAILABLE_TEXT,
   CATALOG_UNAVAILABLE_TEXT,
   NO_JOBS_TEXT,
   NOTHING_WAITING_TEXT,
@@ -101,6 +103,8 @@ const setup = (
   options: { models?: Error; defaultModels?: Record<string, string> } = {},
 ) => {
   const client = {
+    configured: true,
+    getBalance: jest.fn(async () => ({ balanceUsd: 60.797008 })),
     listModels: jest.fn(async () => {
       if (options.models) throw options.models
       return recorded
@@ -136,6 +140,7 @@ const setup = (
     get: jest.fn(async () => ({
       defaultModels: options.defaultModels ?? DEFAULT_MODELS,
     })),
+    isAllowed: jest.fn(async () => true),
   }
   const llm = new FakeLlmClient()
   const logger = new Logger('test')
@@ -146,6 +151,7 @@ const setup = (
     { getStyleNote: () => null } as unknown as PromptService,
     { available: async () => [] } as unknown as GenerationInputResolver,
     {} as unknown as GenerationJobsRepository,
+    client as unknown as MuapiClient,
   )
 
   llm.script('generation.fill', fillOf('a fox in snow'))
@@ -933,6 +939,46 @@ describe('GenerationSkill, confirm, cancel and status without a follow-up', () =
 
       expect(textOf(await run('how is my video'))).toBe(NO_JOBS_TEXT)
     })
+  })
+})
+
+describe('GenerationSkill, the account balance', () => {
+  const ask = (t: ReturnType<typeof setup>) => {
+    t.plan({ intent: 'balance', prompt: null })
+    return t.run('how much do I have left on muapi?')
+  }
+
+  it('tells an allowed user what is left', async () => {
+    const t = setup()
+
+    expect(textOf(await ask(t))).toBe(
+      "there's $60.80 left on the muapi account.",
+    )
+    expect(t.settings.isAllowed).toHaveBeenCalledWith('u')
+    expect(t.service.precheck).not.toHaveBeenCalled()
+  })
+
+  it('does not read it for a user who may not generate', async () => {
+    const t = setup()
+    t.settings.isAllowed.mockResolvedValue(false)
+
+    expect(textOf(await ask(t))).toBe(BALANCE_NOT_ALLOWED_TEXT)
+    expect(t.client.getBalance).not.toHaveBeenCalled()
+  })
+
+  it('says so when MuAPI cannot be read', async () => {
+    const t = setup()
+    t.client.getBalance.mockRejectedValue(new Error('timeout'))
+
+    expect(textOf(await ask(t))).toBe(BALANCE_UNAVAILABLE_TEXT)
+  })
+
+  it('says so when there is no key', async () => {
+    const t = setup()
+    t.client.configured = false
+
+    expect(textOf(await ask(t))).toBe(BALANCE_UNAVAILABLE_TEXT)
+    expect(t.client.getBalance).not.toHaveBeenCalled()
   })
 })
 

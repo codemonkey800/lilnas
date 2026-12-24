@@ -73,6 +73,7 @@ export const ROUTER_CASES: readonly RouterCase[] = [
   },
   { input: 'what image models are available?', expected: 'generation' },
   { input: 'what muapi video edit models are there?', expected: 'generation' },
+  { input: 'how much do I have left on muapi?', expected: 'generation' },
   {
     input: 'draw me a watercolor lighthouse at dusk',
     expected: 'generation',

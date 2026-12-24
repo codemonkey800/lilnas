@@ -49,12 +49,17 @@ describe('PlanSchema', () => {
     expect(PlanSchema.parse(plan)).toEqual(plan)
   })
 
-  it.each(['generate', 'list_models', 'confirm', 'cancel', 'status', 'other'])(
-    'accepts the intent %s',
-    intent => {
-      expect(PlanSchema.safeParse({ ...FULL_NULL, intent }).success).toBe(true)
-    },
-  )
+  it.each([
+    'generate',
+    'list_models',
+    'confirm',
+    'cancel',
+    'status',
+    'balance',
+    'other',
+  ])('accepts the intent %s', intent => {
+    expect(PlanSchema.safeParse({ ...FULL_NULL, intent }).success).toBe(true)
+  })
 
   it.each([
     'taskType',

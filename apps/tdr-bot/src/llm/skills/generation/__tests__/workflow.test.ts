@@ -97,6 +97,7 @@ async function ask(plan: Partial<Plan>, followUp?: GenerationFollowUp) {
     { getStyleNote: () => null } as never,
     { available: async () => AVAILABLE } as never,
     {} as never,
+    {} as never,
   )
   const output = await skill.run(
     {

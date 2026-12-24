@@ -379,6 +379,17 @@ export const MISSING_MEDIA_TEXT = (kind: 'image' | 'video') =>
 export const MISSING_FRAME_TEXT =
   "i need two pictures for that, the first frame and the last frame, so i didn't make anything. attach both and ask again."
 
+// ── balance ─────────────────────────────────────────────────────────────────
+
+export const BALANCE_NOT_ALLOWED_TEXT =
+  'only people who can generate images and videos can see the muapi balance.'
+
+export const BALANCE_UNAVAILABLE_TEXT =
+  "i couldn't read the muapi balance right now. try again in a bit."
+
+export const formatBalance = (balanceUsd: number) =>
+  `there's ${formatUsd(balanceUsd)} left on the muapi account.`
+
 export const NO_JOBS_TEXT = "you haven't made anything in this channel yet."
 
 export const CANCELLED_TEXT = 'ok, cancelled. nothing was charged.'

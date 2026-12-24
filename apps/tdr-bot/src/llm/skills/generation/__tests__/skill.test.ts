@@ -81,6 +81,7 @@ const setup = (models: MuapiModel[] | Error = recorded) => {
     { getStyleNote: () => null } as unknown as PromptService,
     { available: async () => [] } as unknown as GenerationInputResolver,
     {} as unknown as GenerationJobsRepository,
+    client as unknown as MuapiClient,
   )
 
   return {

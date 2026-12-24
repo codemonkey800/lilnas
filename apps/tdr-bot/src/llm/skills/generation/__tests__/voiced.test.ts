@@ -154,6 +154,7 @@ const setup = (models: MuapiModel[] | Error = recorded) => {
     prompts as unknown as PromptService,
     { available: async () => [] } as unknown as GenerationInputResolver,
     {} as unknown as GenerationJobsRepository,
+    {} as unknown as MuapiClient,
   )
 
   llm.script('generation.fill', {

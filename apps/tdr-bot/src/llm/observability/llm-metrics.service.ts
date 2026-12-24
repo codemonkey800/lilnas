@@ -55,6 +55,8 @@ export const OPERATIONS = [
   'generation.plan',
   'generation.fill',
   'generation.ambiguous',
+  'generation.balance',
+  'generation.balanceUnavailable',
   'generation.cancelled',
   'generation.catalogUnavailable',
   'generation.detailsUnavailable',

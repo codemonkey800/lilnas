@@ -11,7 +11,7 @@ import {
 import type { PlanOptions } from './schemas'
 
 export const GENERATION_SKILL_DESCRIPTION =
-  'Generate or edit images and videos (text to image or video, editing or animating an attached or linked image or video), list the available image and video models and their prices, and confirm, cancel or check a generation job'
+  'Generate or edit images and videos (text to image or video, editing or animating an attached or linked image or video), list the available image and video models and their prices, confirm, cancel or check a generation job, and report how much MuAPI credit is left'
 
 /** Longest slice of a replied-to message shown to the plan step. */
 const REPLY_QUOTE_CHARS = 200
@@ -69,6 +69,7 @@ export function buildPlanPrompt(
     - "confirm": the user says yes to a generation the bot just priced ("yes", "go ahead", "do it").
     - "cancel": the user withdraws a generation ("cancel that", "never mind", "stop it").
     - "status": the user asks how a generation is going ("is it done", "how's my video").
+    - "balance": the user asks how much money or credit is left on the MuAPI account ("what's my muapi balance", "how much do we have left"). What a model or a generation costs is not "balance".
     - "other": the message is not about generating media or its jobs. Chatting about an image or video someone sent, or asking about image formats or photography, is "other".
 
     taskType, only for "generate" and "list_models" (null for everything else):

@@ -26,6 +26,7 @@ import {
 import { GenerationInputResolver } from 'src/generation/inputs/generation-input-resolver.service'
 import { GenerationJobsRepository } from 'src/generation/jobs/generation-jobs.repository'
 import { formatUsd } from 'src/generation/money'
+import { MuapiClient } from 'src/generation/muapi/muapi.client'
 import {
   describeFields,
   ModelInputSpec,
@@ -53,6 +54,8 @@ import {
 import { PromptService } from 'src/messages/prompts/prompt.service'
 
 import {
+  BALANCE_NOT_ALLOWED_TEXT,
+  BALANCE_UNAVAILABLE_TEXT,
   CANCELLED_AFTER_SEND_TEXT,
   CANCELLED_TEXT,
   CATALOG_UNAVAILABLE_TEXT,
@@ -60,6 +63,7 @@ import {
   closestFamilies,
   DETAILS_UNAVAILABLE_TEXT,
   fitsWhole,
+  formatBalance,
   formatCheapestForJob,
   formatDefaultFallback,
   formatDefaultReplaced,
@@ -352,6 +356,7 @@ export class GenerationSkill implements Skill {
     private readonly prompts: PromptService,
     private readonly resolver: GenerationInputResolver,
     private readonly jobs: GenerationJobsRepository,
+    private readonly client: MuapiClient,
   ) {}
 
   match({ message }: SkillInput): boolean {
@@ -387,6 +392,8 @@ export class GenerationSkill implements Skill {
         return this.cancelWaiting(input, ctx)
       case 'status':
         return this.status(input, ctx)
+      case 'balance':
+        return this.balance(input, ctx)
       case 'other':
         return REROUTE
     }
@@ -1610,5 +1617,34 @@ export class GenerationSkill implements Skill {
           operation: 'generation.status',
           text: NO_JOBS_TEXT,
         })
+  }
+
+  /** The account's credit, for those on the allowlist: it is the owner's money. */
+  private async balance(
+    input: SkillInput,
+    ctx: SkillContext,
+  ): Promise<SkillOutput> {
+    const unavailable: Say = {
+      operation: 'generation.balanceUnavailable',
+      text: BALANCE_UNAVAILABLE_TEXT,
+    }
+    if (!(await this.settings.isAllowed(input.userId))) {
+      return this.refuse(BALANCE_NOT_ALLOWED_TEXT, input, ctx)
+    }
+    if (!this.client.configured) return this.say(input, ctx, unavailable)
+
+    let balanceUsd: number
+    try {
+      balanceUsd = (await this.client.getBalance()).balanceUsd
+    } catch (error) {
+      ctx.logger.warn({ error }, 'Could not read the MuAPI balance')
+      return this.say(input, ctx, unavailable)
+    }
+
+    return this.say(input, ctx, {
+      operation: 'generation.balance',
+      text: formatBalance(balanceUsd),
+      require: [formatUsd(balanceUsd)],
+    })
   }
 }

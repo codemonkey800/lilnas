@@ -106,6 +106,7 @@ function setup(planned: Plan, available: GenerationInput[] = []) {
     { getStyleNote: () => null } as unknown as PromptService,
     { available: async () => available } as never,
     h.jobs as never,
+    {} as never,
   )
   const run = async (text = 'make a knight, then animate it') => {
     const output = await skill.run(

@@ -13,6 +13,7 @@ export const PLAN_INTENTS = [
   'confirm',
   'cancel',
   'status',
+  'balance',
   'other',
 ] as const
 

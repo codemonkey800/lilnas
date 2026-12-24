@@ -156,6 +156,7 @@ const setup = (
     { getStyleNote: () => null } as unknown as PromptService,
     new GenerationInputResolver(jobs),
     jobs,
+    client as unknown as MuapiClient,
   )
   llm.script('generation.fill', {
     values: [{ name: 'prompt', value: 'darker' }],
