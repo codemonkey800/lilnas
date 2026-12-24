@@ -10,6 +10,7 @@ export const NAV_LINKS = [
   { href: '/settings', label: 'Settings' },
   { href: '/transcript', label: 'Transcript' },
   { href: '/reminders', label: 'Reminders' },
+  { href: '/generation', label: 'Generation' },
   { href: '/emojis', label: 'Emojis' },
   { href: '/playground', label: 'Playground' },
 ]

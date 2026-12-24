@@ -1,3 +1,5 @@
+import type { JobStatus, TaskType } from 'src/generation/generation.types'
+import type { GenerationSettingsPatch } from 'src/generation/settings/generation-settings.schema'
 import type { ModelSpec } from 'src/llm/models/catalog'
 import type { ModelRole } from 'src/llm/models/roles'
 import type { SettingsPatch } from 'src/llm/settings/settings.schema'
@@ -8,6 +10,12 @@ import {
   CreateReminderBody,
   EmojiListResponse,
   EmojiView,
+  GenerationJobDetail,
+  GenerationJobsResponse,
+  GenerationJobView,
+  GenerationModelOption,
+  GenerationSettingsResponse,
+  GenerationSummary,
   MemberInfo,
   PlaygroundChatBody,
   PlaygroundChatResponse,
@@ -54,6 +62,14 @@ async function parseOrThrow<T>(response: Response): Promise<T> {
   }
 
   return body as T
+}
+
+export interface GenerationJobsPage {
+  status?: JobStatus
+  userId?: string
+  /** `nextCursor` of the page before; absent for the newest page. */
+  cursor?: string
+  limit?: number
 }
 
 let instance: ApiClient | null = null
@@ -255,6 +271,68 @@ export class ApiClient {
     })
 
     return await parseOrThrow<PlaygroundChatResponse>(response)
+  }
+
+  async getGenerationSettings(): Promise<GenerationSettingsResponse> {
+    const response = await this.request('/generation/settings')
+    return await parseOrThrow<GenerationSettingsResponse>(response)
+  }
+
+  async updateGenerationSettings(
+    patch: GenerationSettingsPatch,
+  ): Promise<GenerationSettingsResponse> {
+    const response = await this.request('/generation/settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    })
+
+    return await parseOrThrow<GenerationSettingsResponse>(response)
+  }
+
+  async getGenerationModels(
+    taskType: TaskType,
+  ): Promise<GenerationModelOption[]> {
+    const response = await this.request(
+      `/generation/models?taskType=${encodeURIComponent(taskType)}`,
+    )
+
+    return await parseOrThrow<GenerationModelOption[]>(response)
+  }
+
+  async getGenerationSummary(): Promise<GenerationSummary> {
+    const response = await this.request('/generation/summary')
+    return await parseOrThrow<GenerationSummary>(response)
+  }
+
+  async getGenerationJobs(
+    page: GenerationJobsPage = {},
+  ): Promise<GenerationJobsResponse> {
+    const params = new URLSearchParams()
+    if (page.status) params.set('status', page.status)
+    if (page.userId) params.set('userId', page.userId)
+    if (page.cursor) params.set('cursor', page.cursor)
+    if (page.limit !== undefined) params.set('limit', String(page.limit))
+    const query = params.size ? `?${params}` : ''
+    const response = await this.request(`/generation/jobs${query}`)
+
+    return await parseOrThrow<GenerationJobsResponse>(response)
+  }
+
+  async getGenerationJob(id: string): Promise<GenerationJobDetail> {
+    const response = await this.request(
+      `/generation/jobs/${encodeURIComponent(id)}`,
+    )
+
+    return await parseOrThrow<GenerationJobDetail>(response)
+  }
+
+  async cancelGenerationJob(id: string): Promise<GenerationJobView> {
+    const response = await this.request(
+      `/generation/jobs/${encodeURIComponent(id)}/cancel`,
+      { method: 'POST' },
+    )
+
+    return await parseOrThrow<GenerationJobView>(response)
   }
 
   static getInstance(): ApiClient {

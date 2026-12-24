@@ -9,7 +9,14 @@ jest.mock('next/navigation', () => ({
   usePathname: () => mockPathname(),
 }))
 
-const LABELS = ['Settings', 'Transcript', 'Reminders', 'Emojis', 'Playground']
+const LABELS = [
+  'Settings',
+  'Transcript',
+  'Reminders',
+  'Generation',
+  'Emojis',
+  'Playground',
+]
 
 describe('AppShell', () => {
   beforeEach(() => {
@@ -39,6 +46,9 @@ describe('AppShell', () => {
     expect(
       within(nav).getByRole('link', { name: 'Reminders' }),
     ).toHaveAttribute('href', '/reminders')
+    expect(
+      within(nav).getByRole('link', { name: 'Generation' }),
+    ).toHaveAttribute('href', '/generation')
   })
 
   it('marks the link for the current path, including nested paths', () => {
