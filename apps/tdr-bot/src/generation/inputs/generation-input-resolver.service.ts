@@ -64,6 +64,9 @@ const storedMediaSchema = z.object({
 
 type StoredItem = z.infer<typeof storedMediaSchema>
 
+/** A history item with the Discord id stamped on the message that holds it. */
+type HistoryItem = StoredItem & { senderId?: string }
+
 /** An input before its group gives it a ref. */
 type Candidate = Omit<GenerationInput, 'ref'>
 
@@ -108,13 +111,15 @@ function fromOutputs(job: GenerationJob): Candidate[] {
 }
 
 /** The media stored on the user messages of the history, newest message first. */
-function storedMediaOf(history: BaseMessage[]): StoredItem[] {
+function storedMediaOf(history: BaseMessage[]): HistoryItem[] {
   return history.toReversed().flatMap(message => {
     const media: unknown = message.additional_kwargs?.media
     if (!HumanMessage.isInstance(message) || !Array.isArray(media)) return []
+    const stamp: unknown = message.additional_kwargs.senderId
+    const senderId = typeof stamp === 'string' ? stamp : undefined
     return media.flatMap((item: unknown) => {
       const parsed = storedMediaSchema.safeParse(item)
-      return parsed.success ? [parsed.data] : []
+      return parsed.success ? [{ ...parsed.data, senderId }] : []
     })
   })
 }
@@ -229,8 +234,10 @@ export class GenerationInputResolver {
   }
 
   /**
-   * History is the whole channel's and does not say who wrote a message by id,
-   * so Discord is asked who did.
+   * History is the whole channel's. A stamped message says who sent it, and all
+   * its media is theirs to use, what they replied to included. For an unstamped
+   * one Discord is asked who posted the file, which only answers that for an
+   * attachment: a reply's `messageId` is the replied-to message.
    */
   private async fromHistory(
     history: BaseMessage[],
@@ -244,13 +251,17 @@ export class GenerationInputResolver {
       if (found.length >= MAX_HISTORY_INPUTS) break
       if (offered.has(item.attachmentId)) continue
 
-      let author = authors.get(item.messageId)
-      if (author === undefined) {
-        if (authors.size >= MAX_HISTORY_LOOKUPS) break
-        author = await this.authorOf(item.channelId, item.messageId)
-        authors.set(item.messageId, author)
+      let owner: string | null | undefined = item.senderId
+      if (owner === undefined) {
+        if (item.origin !== 'attachment') continue
+        owner = authors.get(item.messageId)
+        if (owner === undefined) {
+          if (authors.size >= MAX_HISTORY_LOOKUPS) break
+          owner = await this.authorOf(item.channelId, item.messageId)
+          authors.set(item.messageId, owner)
+        }
       }
-      if (author !== userId) continue
+      if (owner !== userId) continue
 
       offered.add(item.attachmentId)
       found.push(fromAttachment(item, 'history'))

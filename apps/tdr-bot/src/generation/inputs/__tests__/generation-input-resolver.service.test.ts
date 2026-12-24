@@ -59,6 +59,14 @@ function said(...items: StoredMedia[]): HumanMessage {
   })
 }
 
+/** A history message as the orchestrator stores it, stamped with its sender. */
+function sentBy(senderId: string, ...items: StoredMedia[]): HumanMessage {
+  return new HumanMessage({
+    content: 'look',
+    additional_kwargs: { senderId, media: items },
+  })
+}
+
 function job(
   id: string,
   over: Partial<GenerationJob> = {},
@@ -407,6 +415,38 @@ describe('GenerationInputResolver', () => {
       expect(refs(inputs)).toEqual(['H1', 'H2', 'H3', 'H4', 'H5'])
       expect(inputs.every(input => input.source === 'history')).toBe(true)
       expect(inputs.some(input => 'url' in input)).toBe(false)
+    })
+
+    it('offers what the user reached by replying to someone else', async () => {
+      const { available, messages, fetchMessage } = setup()
+      // the items point at the replied-to messages, which others posted
+      messages.set('m-mine', message(OTHER))
+      messages.set('m-theirs', message(USER))
+
+      const inputs = await available({
+        history: [
+          sentBy(USER, stored('mine', { origin: 'reply' })),
+          sentBy(OTHER, stored('theirs', { origin: 'reply' })),
+        ],
+      })
+
+      expect(inputs).toMatchObject([
+        {
+          ref: 'H1',
+          source: 'history',
+          discord: { messageId: 'm-mine', attachmentId: 'mine' },
+        },
+      ])
+      expect(fetchMessage).not.toHaveBeenCalled()
+    })
+
+    it('does not offer replied-to media of an unstamped message', async () => {
+      const { available, messages } = setup()
+      messages.set('m-old', message(USER))
+
+      await expect(
+        available({ history: [said(stored('old', { origin: 'reply' }))] }),
+      ).resolves.toEqual([])
     })
 
     it('does not list in history what the message already offers', async () => {

@@ -264,6 +264,8 @@ export class LLMOrchestrationService implements OnModuleInit {
       name: toMessageName(user),
       additional_kwargs: {
         displayName: user,
+        // who wrote the message, so later turns know whose media it holds
+        senderId: finalUserId,
         ...(media?.length ? { media: toStoredMedia(media) } : {}),
       },
     })

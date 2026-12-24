@@ -579,6 +579,7 @@ describe('LLMOrchestrationService - Integration', () => {
         expect(humans[0].content).toBe('hello there')
         expect(humans[0].name).toBe('Alice_Display')
         expect(humans[0].additional_kwargs.displayName).toBe('Alice Display')
+        expect(humans[0].additional_kwargs.senderId).toBe('u-1')
       },
       TEST_TIMEOUT,
     )
