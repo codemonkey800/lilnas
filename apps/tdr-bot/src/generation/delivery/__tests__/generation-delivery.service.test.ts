@@ -870,6 +870,10 @@ describe('GenerationDeliveryService', () => {
       return release
     }
     const tick = () => new Promise(resolve => setTimeout(resolve, 10))
+    /** The copy before it reads and writes files, so no fixed wait is enough. */
+    const idleAsked = async () => {
+      while (orchestration.whenIdle.mock.calls.length === 0) await tick()
+    }
 
     it('copies the outputs but does not voice or post until the channel is idle', async () => {
       const release = holdIdle()
@@ -879,7 +883,7 @@ describe('GenerationDeliveryService', () => {
         job,
         completed('https://cdn.muapi.test/a.png'),
       )
-      await tick()
+      await idleAsked()
 
       expect(orchestration.whenIdle).toHaveBeenCalledWith('c1')
       expect(minio.fPutObject).toHaveBeenCalledTimes(1)
