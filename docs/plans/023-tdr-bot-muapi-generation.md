@@ -2074,3 +2074,9 @@ F36 reproduced by the new tests, then fixed.
 - PAGE_IN_LATER_STEP_MESSAGE is gone. The test that expected the refusal was replaced, as the finding suggested.
 - Test harness: added a `swap` model (video + image). `tick()` now waits up to 3 s on the clock instead of 200 setImmediate turns. With the old wait, one new test and the existing poller chain test "runs the steps one after the other to the end" failed in the full run and passed alone.
 - Unit tests only; nothing was tried against Discord or MuAPI.
+
+### 2026-12-23 · T44 · done
+No exported name, type or public signature changed. The repository, skill, delivery and poller are untouched.
+- `submit` now writes its outcome with `transition` from `submitted`. If MuAPI accepted a job whose row has moved on, it stores only `muapiRequestId` and `submittedAt`.
+- `request` / `confirm` / `continuePrepared` can now return `{ kind: 'submitted', job }` with `job.status === 'cancelled'` (an admin cancel during the call). The skill's wording for that case is unchanged, as the task asked.
+- In the service test, `held` and `untilSent` moved to module level (`held` also has `fail`), and `FakeJobs` gained `listDuePolls`.

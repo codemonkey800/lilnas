@@ -3823,7 +3823,8 @@ phases:
           - apps/tdr-bot/src/generation/service/generation.service.ts
           - apps/tdr-bot/src/generation/service/__tests__/generation.service.test.ts
           - apps/tdr-bot/src/generation/service/__tests__/generation.chain.test.ts
-        status: todo
+        status: done
+        commit: 3c1b71450314982b55d69237e8d30eab050907f2
         body: |-
           `GenerationService` (`apps/tdr-bot/src/generation/service/generation.service.ts`)
           sends a job to MuAPI in its private `submit(job)`. The row is already `submitted`
