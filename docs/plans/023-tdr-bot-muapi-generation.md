@@ -1515,3 +1515,25 @@ a no-op in the sanitizer tests. The file now unmocks it, so the existing
 - `render()` now voices 'error' under the new operation `generation.error` (added to OPERATIONS), and requires "may still have charged" when the flag is set. 'refused' is unchanged.
 - HTTP rejections, including 402, keep their old message. That includes 5xx: a 502 or 504 from a gateway could also have reached MuAPI, but the task named only the three codes, so it is left as is.
 - Unchanged: a 'failed' row does not count against the daily cap, including one MuAPI may have charged for.
+
+### 2026-12-24 · Phase 3 · review cycle 2
+Both P1 findings (F24, F25) are fixed with regression tests, and the remediation diff introduces no new defects. The six earlier P2 notes are untouched by this diff and remain open.
+
+Earlier findings: F24 fixed, F25 fixed.
+
+Suspicions:
+- A gateway 502/504 on submit is treated as a definite failure — apps/tdr-bot/src/generation/service/generation.service.ts:98 · UNANSWERED_CODES covers only TIMEOUT, NETWORK_ERROR and INVALID_RESPONSE. A 502 or 504 from a proxy in front of MuAPI can also arrive after MuAPI accepted the job, but the user is told 'i couldn't start that generation: ... failed with 504' with no charge warning. R11's note acknowledges this and leaves it because the finding named only the three codes. · confirm by: Check whether MuAPI's submit endpoint sits behind a proxy that returns 502/504 after forwarding the request, for example by comparing a 5xx submit with the MuAPI account history.
+
+Declined to judge:
+- A failed job that MuAPI may have charged for does not count against the 24-hour cap. — The failed-status rule existed before this diff, and T42 explicitly said not to add the equivalent lost-job row to the spend.
+- A plain HTTP rejection has no `require`, so the voiced reply could omit the status or reason. — F24's fix asked for a required phrase only in the ambiguous case; the full message is still given to the model as facts and is the fallback.
+- A bare URL containing '](' or '][' is now protected only up to that point. — Deliberate trade-off documented in the comment; such URLs are outside normal use.
+
+Checked:
+- The three ambiguous error codes match what the client throws on submit — apps/tdr-bot/src/generation/muapi/muapi.client.ts: request() throws TIMEOUT or NETWORK_ERROR with status 0, and INVALID_RESPONSE for a non-JSON 2xx; parse() throws INVALID_RESPONSE for a wrong shape. NOT_CONFIGURED and INVALID_ENDPOINT are raised before anything is sent and stay definite failures.
+- Changed contract: consumers of RequestResult kind 'error' — apps/tdr-bot/src/llm/skills/generation/skill.ts: Results from both request and confirm go through render(), which now has its own 'error' case. The new field is optional, so the model-detail failure still compiles and is no longer told as a refusal.
+- The charge warning is lost in voicing — apps/tdr-bot/src/llm/skills/generation/skill.ts: keepsFacts compares case-insensitively and the fixed text contains 'may still have charged', so a reply that drops the phrase falls back to text that has it. withNoteSay keeps `require`.
+- New operation name missing from metrics — apps/tdr-bot/src/llm/observability/llm-metrics.service.ts: generation.error is in OPERATIONS.
+- Boundary cases of the new BARE_URL_RE — apps/tdr-bot/src/messages/response/response-sanitizer.ts: Ran the regex and a real remark round trip on [url](url), [text url](url), [text url text](url), reference links, link definitions and titles; all kept their structure. '?f[_a_]=1' still matches whole.
+- Sanitizer tests ran against a mocked plugin — apps/tdr-bot/src/messages/response/__tests__/response-sanitizer.test.ts: setup.ts mocks unist-util-visit, which made the link plugin a no-op. Unmocking it makes the changed expectation '(<url>)' match what remarkFixLinkPlugin does in production, so the test is stronger, not weaker.
+- Whether F28 to F31 were resolved elsewhere on the branch — apps/tdr-bot/src/messages/llm/__tests__, generate.test.ts, format.ts, docs/plans/023-tdr-bot-muapi-generation.tasks.yaml: No sendMessage test passes a messageId of its own, the 'asks again' test still uses empty alternatives, plural() still yields 'familys', and line 3751 still names the old skill path.
