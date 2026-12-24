@@ -299,6 +299,7 @@ file. Run `pnpm lilnas secrets decrypt` locally so your dev tree's
 2. `pnpm exec dotenvx encrypt -fk .env.keys -f <file>` — the file is now
    encrypted in place; a new `DOTENV_PRIVATE_KEY_<NAME>` is appended to
    `.env.keys` if the file did not share an existing key.
+   `git add` it now: the commands below only see tracked env files.
 3. Point compose at the decrypted sibling: `env_file: ./.env.prod.decrypted`
    (or `infra/.env.<name>.decrypted`), never at the encrypted file.
 4. `pnpm lilnas secrets verify && pnpm lilnas secrets decrypt`, then validate:
