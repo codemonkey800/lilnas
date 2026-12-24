@@ -3477,7 +3477,8 @@ phases:
           - apps/tdr-bot/src/api/api.types.ts
           - apps/tdr-bot/src/api/__tests__/generation.controller.test.ts
           - apps/tdr-bot/src/api/__tests__/generation-views.test.ts
-        status: todo
+        status: done
+        commit: 665c959a6da5e97ff038f840fabe467afbd97dd9
         body: |-
           Add the routes the generation admin page needs to
           `apps/tdr-bot/src/api/generation.controller.ts` (it has `GET /generation/health`

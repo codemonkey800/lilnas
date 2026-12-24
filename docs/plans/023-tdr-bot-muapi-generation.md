@@ -1537,3 +1537,19 @@ Checked:
 - Boundary cases of the new BARE_URL_RE — apps/tdr-bot/src/messages/response/response-sanitizer.ts: Ran the regex and a real remark round trip on [url](url), [text url](url), [text url text](url), reference links, link definitions and titles; all kept their structure. '?f[_a_]=1' still matches whole.
 - Sanitizer tests ran against a mocked plugin — apps/tdr-bot/src/messages/response/__tests__/response-sanitizer.test.ts: setup.ts mocks unist-util-visit, which made the link plugin a no-op. Unmocking it makes the changed expectation '(<url>)' match what remarkFixLinkPlugin does in production, so the test is stronger, not weaker.
 - Whether F28 to F31 were resolved elsewhere on the branch — apps/tdr-bot/src/messages/llm/__tests__, generate.test.ts, format.ts, docs/plans/023-tdr-bot-muapi-generation.tasks.yaml: No sendMessage test passes a messageId of its own, the 'asks again' test still uses empty alternatives, plural() still yields 'familys', and line 3751 still names the old skill path.
+
+### 2026-12-23 · T30 · done
+For the admin page task:
+- `GET /generation/jobs` returns `GenerationJobsResponse`; `GET /generation/jobs/:id` returns `GenerationJobDetail` (`chain` only when the job has a `chainId`). Both types are additions in `api.types.ts`.
+- `POST /generation/jobs/:id/cancel` returns the cancelled `GenerationJobView` with 200, 404 for an unknown id, and 409 when it can't be cancelled.
+- 400 bodies are `{ message, issues: [{ path, message }] }`, the same shape as `PUT /settings`. Errors from query validation also carry the pipe's message "Invalid request body".
+- A MuAPI catalog failure is 502 on `GET /generation/models`, and on a `PUT` that changes a default model. A balance failure leaves `balanceUsd: null`.
+- `GenerationHealth` is still exported from the controller, not `api.types.ts`.
+- `api/api.client.ts` has no methods for these routes; it is not in this task.
+Decisions:
+- `PUT /generation/settings` checks only default models that differ from the stored ones. The kill switch and limits can still be saved while MuAPI is down, or after it drops a current default, even if the page sends all five back.
+- A changed default is stored under the catalog's spelling.
+- `GET /generation/models` without `taskType` lists all five task types.
+- The job list reads `limit + 1` rows, so `nextCursor` is null on the last page.
+Known limit: the cursor is an ISO time with millisecond precision while `createdAt` can hold microseconds, so an older job created in the same millisecond as a page's last job would be skipped.
+Route tests run a Nest app on 127.0.0.1 with fakes, as the reminders controller tests do. No `api.module.ts` change was needed. I did not run the routes against the live app.
