@@ -3386,7 +3386,8 @@ phases:
           - apps/tdr-bot/src/generation/delivery/
           - apps/tdr-bot/src/generation/voice/
           - apps/tdr-bot/src/llm/observability/llm-metrics.service.ts
-        status: todo
+        status: done
+        commit: 58f26a374efa60d8903ec464e53842cde7dbe4d9
         body: |-
           One message can ask for more than one step: "generate an image of a knight, then
           animate it", or "make this photo a cartoon and then turn it into a 5 second video".

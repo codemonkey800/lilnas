@@ -1699,3 +1699,23 @@ Limits
 - Counts come from the first page of the current query, so the toolbar count and filter counts are absent while a newly picked filter is loading.
 - Existing page tests that expected "1+ jobs" and "2 jobs" now expect "1 of 2" and "2 of 2".
 - Not checked visually in a browser; layout of the filter counts and the at-cap line is covered only by jsdom tests.
+
+### 2026-12-23 · T29 · done
+Behaviour
+- A later step gets the finished step's public URL on our storage (T7: MuAPI can fetch it). There is no fallback to MuAPI's own output URL, so the tests cover only the storage branch.
+- A video page link works only in step 1. The chain is stored as `preparing` + `waiting` and priced as a whole once the video is fetched. A page link in a later step refuses the whole request.
+- A step whose model name is ambiguous or unknown stops the chain with a message. There is no pick-a-number follow-up, so the user asks again.
+- A later step that needs media but names none takes the previous step's result.
+- Starting a later step rechecks that generation is on and the user is still allowed. It does not reprice or ask again.
+- A chain counts one active job per step against the concurrency limits (default 2 per user), so a 2 or 3 step chain blocks new requests from that user until it shrinks.
+- A later step priced on an earlier video with no set length uses the unknown-length rule, so the chain asks for a yes.
+- The admin cancel and `confirm`/`cancel` on any row apply to the whole chain.
+
+For later tasks
+- `GenerationDeliveryService` now takes `GenerationService` as its 6th constructor argument. `notify` adds the "step N of M" wording and stops later steps when the job it is given is `failed` and part of a chain.
+- New LLM operations: generation.stepResult, generation.stepFailed, generation.stepBlocked, generation.tooManySteps.
+- No schema, migration or `generation.types.ts` change.
+
+Not verified
+- The planner prompt for `steps` has only run against the fake LLM. Try "generate an image of a knight, then animate it" on the dev bot.
+- A database error between marking a step failed and cancelling the steps after it could leave a `waiting` row. It can be cancelled from the admin page.
