@@ -2085,3 +2085,8 @@ No exported name, type or public signature changed. The repository, skill, deliv
 This is not a merge conflict: the run branch fails its own checks in the run worktree `/home/jeremy/.nexus-code/worktrees/lilnas/feat-tdr-bot-muapi-generation` (`pnpm --filter @lilnas/utils build && pnpm --filter @lilnas/ui build && pnpm --filter @lilnas/media build && NODE_OPTIONS='--experimental-vm-modules --no-warnings=ExperimentalWarning' pnpm --filter @lilnas/tdr-bot exec jest --maxWorkers=2 src/generation src/llm src/messages src/api src/app src/components src/commands/__tests__`), with or without the task.
 
 The run worktree `/home/jeremy/.nexus-code/worktrees/lilnas/feat-tdr-bot-muapi-generation` was fixed by hand; the integration is retried with R13’s work kept.
+
+### 2026-12-23 · R13 · done
+`DownloadClient.withDiscordIdentity` now omits a display name that has characters outside header-safe Latin-1, and sends the user id when `discordUsername` is not header-safe. `generation-prepare.service.ts` needed no change, because its lookup-failure fallback goes through the same method.
+All four plan checks pass (tdr-bot jest: 1825 passed). Also run: `@lilnas/utils` lint, type-check and `src/download` tests (558 passed), and the `download-client.factory` tests (5 passed). Rebuild `@lilnas/utils` before running tdr-bot tests.
+Unchanged: when the user lookup fails and the stored display name is header-safe, it is still sent as `x-discord-username`, although that field is meant to hold the handle.

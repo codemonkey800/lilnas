@@ -4643,7 +4643,8 @@ phases:
         after: []
         files:
           - apps/tdr-bot/src/generation/prepare/generation-prepare.service.ts
-        status: todo
+        status: done
+        commit: ba14f120e2564ab04afa2dc1c131db2809742bdb
         body: |-
           Finding: F32 (P1)
 
