@@ -1418,3 +1418,20 @@ No commits: nothing to integrate.
 
 ### 2026-12-23 · H5 · approved
 Approved.
+
+### 2026-12-23 · T25 · done
+Production runs text generation with the guard.
+Pushed sha: ec74c69f07dac27c20f2c4b41a30334bb5519c30
+Rollback sha: 40c221573cc3fa73a7ab7f8bc7041e3faa1ec556 (its tdr-bot image tag exists in GHCR)
+CI run (success, nothing held back): https://github.com/codemonkey800/lilnas/actions/runs/51513723225
+Pre-push: ancestor check ok; only apps/tdr-bot and docs changed; migration 0008 creates both tables; MUAPI_API_KEY non-empty; CI planned only the tdr-bot image; bucket returned 403; all four plan checks passed (86 suites, 1527 tests).
+Production: tdr-bot and tdr-bot-db up, db healthy, 0 restarts; migration applied; "TDR bot initialized"; skills include generation; 0 log lines at warn or higher; both tables exist (0 jobs, no settings row); health configured true, sandbox false, enabled true, catalogModels 688, pollerRunning true; https://tdr.lilnas.io/ 302 to the login page.
+The deploy also recreated tdr-bot-db (likely because the shared .env.prod changed); it came back healthy.
+The dev bot had no container before the push, so the stop was a no-op; lilnas-tdr-dev-db is still running.
+GENERATION_ALLOWED_USER_IDS in production holds one ID. Defaults apply: auto-run under $0.25, $10 per person per day, z-image-turbo for text-to-image.
+No MuAPI call was made with the production key, so the owner's first image is the first real charge and the first test of the key and balance.
+Owner to try in the production guild: "what muapi image models do you have?", then "generate an image of a red fox in the snow".
+Rollback, image only: cd /opt/lilnas && sudo -u deploy env LILNAS_TAG=40c221573cc3fa73a7ab7f8bc7041e3faa1ec556 docker compose up -d tdr-bot
+Rollback, lasting (not run; also undoes later tdr-bot commits): on a branch from origin/main, git restore --source=40c22157 --staged --worktree -- apps/tdr-bot, commit, push to main.
+
+No commits: nothing to integrate.
