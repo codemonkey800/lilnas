@@ -130,6 +130,13 @@ type WebSocketWithInit = new (
   init?: NodeWebSocketInit,
 ) => WebSocket
 
+/**
+ * What `fetch` accepts in a header value: tab, printable ASCII and the rest of
+ * Latin-1. Anything else (an emoji, Japanese text) makes it throw before the
+ * request is sent.
+ */
+const HEADER_SAFE = /^[\t\x20-\x7e\x80-\xff]*$/
+
 export interface WaitForJobOptions {
   /**
    * The deadline, and the only way to stop waiting. Rejects with
@@ -203,6 +210,11 @@ export class DownloadClient {
    * job row: it exists solely to make `apps/auth`'s linking roster legible
    * to the admin doing the linking, so it stops at the registration call.
    *
+   * Names are free text on Discord, and a header cannot carry all of it: a
+   * display name outside Latin-1 is omitted, and such a `discordUsername`
+   * (a caller standing a display name in for the handle) is replaced by the
+   * user id.
+   *
    * Composable: existing headers are carried over, so
    * `withForwardedIdentity(...).withDiscordIdentity(...)` sends both
    * identities.
@@ -212,12 +224,16 @@ export class DownloadClient {
     discordUsername: string
     displayName?: string | null
   }): DownloadClient {
+    const { discordUserId, discordUsername, displayName } = identity
+
     return new DownloadClient(this.baseUrl, {
       ...this.forwardedHeaders,
-      'x-discord-user-id': identity.discordUserId,
-      'x-discord-username': identity.discordUsername,
-      ...(identity.displayName
-        ? { 'x-discord-display-name': identity.displayName }
+      'x-discord-user-id': discordUserId,
+      'x-discord-username': HEADER_SAFE.test(discordUsername)
+        ? discordUsername
+        : discordUserId,
+      ...(displayName && HEADER_SAFE.test(displayName)
+        ? { 'x-discord-display-name': displayName }
         : {}),
     })
   }

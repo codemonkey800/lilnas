@@ -290,6 +290,48 @@ describe('DownloadClient', () => {
       },
     )
 
+    // `new Headers` refuses what Node's fetch would: any character above 0xFF.
+    const sentHeaders = async (identity: {
+      discordUsername?: string
+      displayName?: string
+    }) => {
+      const fetchSpy = mockFetchJson(buildJob(VIDEO_MEDIA))
+
+      await DownloadClient.localInstance
+        .withDiscordIdentity({ ...DISCORD_IDENTITY, ...identity })
+        .getJob('1')
+
+      return new Headers(
+        (fetchSpy.mock.calls.at(-1)?.[1] as RequestInit).headers,
+      )
+    }
+
+    it.each([
+      ['an emoji', 'Alice 🎉'],
+      ['Japanese characters', 'アリス'],
+      ['a line break', 'Alice\nA.'],
+    ])(
+      'omits x-discord-display-name when the display name has %s',
+      async (_label, displayName) => {
+        const headers = await sentHeaders({ displayName })
+
+        expect(headers.has('x-discord-display-name')).toBe(false)
+        expect(headers.get('x-discord-username')).toBe('alice.codes')
+      },
+    )
+
+    it('keeps a display name with Latin-1 accents', async () => {
+      const headers = await sentHeaders({ displayName: 'Zoë Muñoz' })
+
+      expect(headers.get('x-discord-display-name')).toBe('Zoë Muñoz')
+    })
+
+    it('sends the user id when the username cannot go in a header', async () => {
+      const headers = await sentHeaders({ discordUsername: 'Alice 🎉' })
+
+      expect(headers.get('x-discord-username')).toBe('123456789012345678')
+    })
+
     // Composability: the Discord headers are layered on top of whatever the
     // client already carried, so a web caller that also knows the Discord
     // handle can send both identities on one request.

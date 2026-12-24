@@ -20,6 +20,8 @@ import {
 } from 'src/generation/service/generation.service'
 import type { Notice } from 'src/generation/voice/generation-voice.service'
 import { keepsFacts } from 'src/generation/voice/voice'
+import { DownloadClientFactory } from 'src/media-operations/request-handling/download-client.factory'
+import { DiscordIdentity } from 'src/media-operations/request-handling/types/request-context.type'
 
 const USER = '111111111111111111'
 const PAGE_URL = 'https://www.instagram.com/reel/abc/'
@@ -167,7 +169,11 @@ function fakeDownload() {
 function setup(options: { timeoutMs?: number; service?: unknown } = {}) {
   const jobs = new FakeJobs()
   const download = fakeDownload()
-  const downloads = { forDiscord: jest.fn(() => download.client) }
+  const downloads = {
+    forDiscord: jest.fn<typeof download.client, [DiscordIdentity]>(
+      () => download.client,
+    ),
+  }
   const discord = {
     isReady: jest.fn(() => true),
     users: {
@@ -216,6 +222,27 @@ function setup(options: { timeoutMs?: number; service?: unknown } = {}) {
     run,
     notice,
   }
+}
+
+/**
+ * Creates the download job through the real client, so the identity becomes
+ * real headers: `new Headers` refuses what Node's fetch would.
+ */
+function useRealCreateJob(t: ReturnType<typeof setup>) {
+  const sent: Headers[] = []
+  jest.spyOn(global, 'fetch').mockImplementation(async (_url, init) => {
+    sent.push(new Headers(init?.headers))
+    return {
+      ok: true,
+      json: async () => downloadJob(DownloadJobStatus.Pending),
+    } as Response
+  })
+  const factory = new DownloadClientFactory()
+  t.download.client.createJob.mockImplementation(async () => {
+    const [identity] = t.downloads.forDiscord.mock.calls[0]
+    return factory.forDiscord(identity).createJob({ url: PAGE_URL })
+  })
+  return sent
 }
 
 /** The notice posts as it is, so its fixed text must carry what it requires. */
@@ -290,6 +317,41 @@ describe('GenerationPrepareService', () => {
       userId: USER,
       username: 'Jeremy',
     })
+  })
+
+  it.each([
+    ['an emoji', 'Jeremy 🎉'],
+    ['Japanese characters', 'ジェレミー'],
+  ])('fetches the video for a display name with %s', async (_label, name) => {
+    const t = setup()
+    const sent = useRealCreateJob(t)
+    t.jobs.add(row({ userName: name }))
+    t.discord.users.fetch.mockResolvedValue({
+      username: 'jeremy_h',
+      globalName: name,
+    })
+
+    await t.run()
+
+    expect(t.notify).not.toHaveBeenCalled()
+    expect(t.jobs.only.inputs[0].downloadJobId).toBe('d1')
+    expect(sent).toHaveLength(1)
+    expect(sent[0].get('x-discord-username')).toBe('jeremy_h')
+    expect(sent[0].has('x-discord-display-name')).toBe(false)
+  })
+
+  it('fetches the video when the lookup fails and the stored name has an emoji', async () => {
+    const t = setup()
+    const sent = useRealCreateJob(t)
+    t.jobs.add(row({ userName: 'Jeremy 🎉' }))
+    t.discord.users.fetch.mockRejectedValue(new Error('unknown user'))
+
+    await t.run()
+
+    expect(t.notify).not.toHaveBeenCalled()
+    expect(t.jobs.only.inputs[0].downloadJobId).toBe('d1')
+    expect(sent).toHaveLength(1)
+    expect(sent[0].get('x-discord-username')).toBe(USER)
   })
 
   describe('after the download', () => {
