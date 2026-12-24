@@ -2264,3 +2264,39 @@ No commits: nothing to integrate.
 
 ### 2026-12-24 · H4 · approved
 Approved.
+
+### 2026-12-24 · T34 · blocked
+NOT PUSHED. Nothing was changed: no push, no production command beyond read-only
+inspect, dev bot not stopped, trial checkout still at
+/home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi (0dbbf265).
+
+Needed to proceed (owner decision):
+A (recommended): accept that the push rebuilds 10 images and redeploys 12 services
+(auth, auth-frontend, dashcam, dev-dashboard, download, equations, icloud-backup,
+icloud-backup-frontend, me-token-tracker, portal, tdr-bot, theater), and amend T34's
+diff-scope and image-plan conditions.
+B: move R13's header-safety fix into apps/tdr-bot and restore packages/utils to main.
+
+Head: afe5b665. origin/main and rollback sha: ec74c69f07dac27c20f2c4b41a30334bb5519c30.
+Pushed sha: none. CI run for this push: none. Production checks: not run.
+Newest successful push run is at ec74c69f
+(https://github.com/codemonkey800/lilnas/actions/runs/51513723225), so the CI base
+matches the base used for `ci detect`.
+
+Passing conditions: ancestor, work present, no migration.
+
+Rollback for tdr-bot (once pushed): revert on main and push, or
+`cd /opt/lilnas && sudo -u deploy env LILNAS_TAG=ec74c69f07dac27c20f2c4b41a30334bb5519c30 docker compose up -d tdr-bot`.
+The running lilnas-tdr-bot-1 has revision label ec74c69f. That run built only the
+tdr-bot image, so under option A the other services cannot be rolled back with this
+tag; revert on main instead.
+
+Plan checks on this branch: lint and type-check pass, jest 1865/1865 (99 suites),
+secrets verify and mockups:lint pass.
+
+Follow-ups carried from T40, for the final report:
+- the generation page shows 500s if opened before the API is up after a restart
+- sandbox video-edit output is image/avif posted as .png
+- R20's remaining members.fetch() branch was probably not exercised live
+
+Retried.
