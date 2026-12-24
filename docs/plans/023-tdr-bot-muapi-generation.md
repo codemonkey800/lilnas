@@ -1415,3 +1415,6 @@ The "cozy cabin" subject in check 3 was swallowed by the existing "cabin" keywor
 Put back: dailyCapUsd was already 50 at the start, so it was restored to 10. The trial's GENERATION_ALLOWED_USER_IDS line is back byte-identical and the container was recreated. The dev bot is left running healthy on 7a0d2194. Nothing committed.
 
 No commits: nothing to integrate.
+
+### 2026-12-23 · H5 · approved
+Approved.

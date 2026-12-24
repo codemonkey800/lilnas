@@ -2959,7 +2959,7 @@ phases:
         after:
           - T39
         files: []
-        status: todo
+        status: approved
         body: |-
           This card replaces H3. T39 ran H3's whole try-it list on the dev bot (sandbox key:
           mock outputs, nothing charged; prices, limits and delivery are real), so there is
