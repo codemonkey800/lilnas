@@ -1875,3 +1875,14 @@ Decision: the same guard covers the first step of a chain, which had the same si
 A voiced reply must still mention attach, link and reply, or the fixed text is sent.
 `inputs.ts` and `settleTaskType` are unchanged. Text-to-image and text-to-video plans behave as before; the two `nothing` rows in inputs.test.ts now plan text tasks.
 The check is on the chosen inputs, so if the plan step picks none despite an attachment, the user is now asked for it instead of getting a text-only generation.
+
+### 2026-12-23 · R14 · done
+Reproduced first: the four new cancel scenarios failed on the old code, then passed with the fix.
+- cancelWaiting now falls back to the newest of the user's last 25 jobs in the channel that is
+  `preparing` or `waiting`. It uses the existing `service.recent`, so there is no new repository query.
+- cancelJob replies CANCELLED_AFTER_SEND_TEXT when any row of the job or chain has a
+  muapiRequestId or nextPollAt (counted for a submit).
+- A lone `submitted` job (no chain) still gets "nothing is waiting for a yes", as before; the
+  finding did not cover it.
+- The new tests add `latestAwaitingConfirmation` and `recentForUser` to the harness's fake jobs
+  inside chain.test.ts, so the shared chain-harness.ts is unchanged.

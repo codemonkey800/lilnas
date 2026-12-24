@@ -3815,6 +3815,88 @@ phases:
           chains and page links work against the real services, and of how the admin page
           differs from its mockup.
           Proven by: the live test's `Tests:` line and the screenshots' comparison.
+      - id: T44
+        title: A cancel that lands while a job is being sent to MuAPI stays a cancel
+        after:
+          - T29
+        files:
+          - apps/tdr-bot/src/generation/service/generation.service.ts
+          - apps/tdr-bot/src/generation/service/__tests__/generation.service.test.ts
+          - apps/tdr-bot/src/generation/service/__tests__/generation.chain.test.ts
+        status: todo
+        body: |-
+          `GenerationService` (`apps/tdr-bot/src/generation/service/generation.service.ts`)
+          sends a job to MuAPI in its private `submit(job)`. The row is already `submitted`
+          when the call starts (it was counted against the cap first), and the call can take
+          up to 15 seconds. `cancel(jobId, userId)` may run in that time: from the admin page
+          at any moment, and from "cancel that" in chat while the delivery worker is starting
+          the next step of a chain through `startNextStep`. `cancel` moves a `submitted` row
+          to `cancelled` with a compare-and-set (`jobs.transition`). `submit` then undoes it:
+          on success it calls `jobs.update(job.id, { status: 'submitted', muapiRequestId,
+          submittedAt, nextPollAt })` whatever the row's status is, so the cancelled job is
+          polled and its result is posted; on failure it calls `jobs.update(job.id,
+          { status: 'failed', error })` the same way. Make a cancel that lands in that window
+          stick. (This is review finding F17.)
+
+          What `submit` must do once MuAPI has answered, using the repository as it is
+          (`apps/tdr-bot/src/generation/jobs/generation-jobs.repository.ts`; do not edit it):
+          ```ts
+          // compare-and-set: applies the patch only while the row's status is in `from`
+          transition(id, from: JobStatus | JobStatus[], patch): Promise<GenerationJob | null>
+          // unconditional
+          update(id, patch): Promise<GenerationJob | null>
+          ```
+          - **MuAPI accepted it, row still `submitted`:** as today (status `submitted`, the
+            request id, `submittedAt`, `nextPollAt` now), written with `transition` from
+            `submitted`.
+          - **MuAPI accepted it, row no longer `submitted`:** store `muapiRequestId` and
+            `submittedAt` and nothing else. The status and `nextPollAt` are not touched. The
+            request id must be stored in every case: the 24-hour spend counts a cancelled
+            row only when it has one, and MuAPI will bill this job.
+          - **The call failed, row still `submitted`:** as today (`failed` with the error
+            text), written with `transition` from `submitted`.
+          - **The call failed, row no longer `submitted`:** leave the row alone.
+          - The exported types `RequestResult` and `NextStep` and every public method's
+            signature stay as they are. `submit` keeps returning `{ kind: 'submitted', job }`
+            or the `error` result; when the row was cancelled meanwhile, `job` is the row as
+            stored, so its `status` is `cancelled`.
+          - `startNextStep` returns `{ kind: 'none' }` when the step it sent was cancelled
+            during the call, whether MuAPI accepted it or not (read the row again after a
+            failed call). The delivery worker then posts nothing about that step, which is
+            right: the user cancelled it. A step that was not cancelled behaves as today
+            (`started`, or `failed` with its message and `mayHaveCharged`).
+          - Keep `trackedSubmit` and the shutdown wait (`onModuleDestroy`) as they are.
+
+          Edge cases:
+          - A chain cancelled while its first step is being sent: `cancel` has already
+            cancelled the later `waiting` steps; `submitChain` calls `stopLaterSteps` on a
+            failed first step, which then finds nothing to do. Nothing may move a cancelled
+            step back to `waiting`, `submitted` or `failed`.
+          - Do not change what the skill or the admin page says after a cancel, and do not
+            edit `apps/tdr-bot/src/llm/skills/generation/`, `apps/tdr-bot/src/generation/delivery/`
+            or `apps/tdr-bot/src/generation/poller/`. Other tasks are editing the skill.
+          - Another task may have changed `requestChain` and the page-link path in this file
+            since this was written. Work from the file as you find it; `submit`, `cancel` and
+            `startNextStep` are the only functions this task needs.
+
+          Tests, with the fakes the two test files already have (`FakeJobs` and a
+          `client.submit` mock; the describe "shutdown while a submit is in flight" in
+          `generation.service.test.ts` shows how to hold a submit open). Write each one so
+          it fails on the code as it is now:
+          - a job cancelled while `client.submit` is pending, MuAPI then accepts: the row is
+            `cancelled`, has the request id and `submittedAt`, is still in the user's
+            24-hour spend (as in the existing test "keeps a job MuAPI already accepted in
+            the daily spend after a cancel"), and is not among the rows due for a poll
+          - the same with `client.submit` rejecting: the row stays `cancelled`, not `failed`
+          - in `generation.chain.test.ts`: step 2 of a chain cancelled while `startNextStep`
+            is sending it: the result is `{ kind: 'none' }`, step 2 is `cancelled` with its
+            request id, and a later step stays `cancelled`
+          - the existing tests for a submit that is not cancelled still pass unchanged
+
+          Provides: `GenerationService.submit` and `startNextStep` that never overwrite a
+          row cancelled during the call to MuAPI; no exported name or type changes.
+          Proven by: the three new tests above in
+          `apps/tdr-bot/src/generation/service/__tests__/`, each failing before the change.
   - key: '5'
     name: 'Ship 2: inputs, video, chains and the admin page'
     tasks:
@@ -3822,6 +3904,7 @@ phases:
         title: Run the full suite once and start the dev bot on the reviewed branch
         after:
           - T32
+          - T44
         files:
           - apps/tdr-bot/deploy.dev.yml
         status: todo
@@ -4588,7 +4671,8 @@ phases:
         after: []
         files:
           - apps/tdr-bot/src/llm/skills/generation/skill.ts
-        status: todo
+        status: done
+        commit: 6fd03cbd008662ef7bceb43d58d831b76b17dd38
         body: |-
           Finding: F33 (P1)
 
