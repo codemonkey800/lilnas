@@ -33,6 +33,7 @@ import { EnvKeys } from 'src/env'
 import { MuapiCatalogService } from 'src/generation/catalog/muapi-catalog.service'
 import { GenerationDeliveryService } from 'src/generation/delivery/generation-delivery.service'
 import { GenerationGuardService } from 'src/generation/guard/generation-guard.service'
+import { GenerationInputResolver } from 'src/generation/inputs/generation-input-resolver.service'
 import {
   GenerationJob,
   GenerationJobsRepository,
@@ -257,7 +258,13 @@ describeLive('generation, end to end (MuAPI sandbox, Postgres, MinIO)', () => {
     jobs = new GenerationJobsRepository(drizzle)
     settings = new GenerationSettingsService(drizzle)
     const guard = new GenerationGuardService(muapi, jobs, settings)
-    service = new GenerationService(muapi, catalog, guard, jobs)
+    service = new GenerationService(
+      muapi,
+      catalog,
+      guard,
+      jobs,
+      new GenerationInputResolver(jobs),
+    )
 
     // not the test's own user: the stranger stays off the list
     await settings.update({

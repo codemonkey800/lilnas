@@ -9,6 +9,7 @@ import { GenerationDeliveryService } from 'src/generation/delivery/generation-de
 import { GenerationModule } from 'src/generation/generation.module'
 import { GenerationWorkerModule } from 'src/generation/generation-worker.module'
 import { GenerationGuardService } from 'src/generation/guard/generation-guard.service'
+import { GenerationInputResolver } from 'src/generation/inputs/generation-input-resolver.service'
 import { GenerationJobsRepository } from 'src/generation/jobs/generation-jobs.repository'
 import { MuapiClient } from 'src/generation/muapi/muapi.client'
 import { GenerationPollerService } from 'src/generation/poller/generation-poller.service'
@@ -31,6 +32,7 @@ const PROVIDERS = [
   GenerationJobsRepository,
   GenerationSettingsService,
   GenerationGuardService,
+  GenerationInputResolver,
   GenerationService,
   GenerationDeliveryService,
   GenerationPollerService,
@@ -78,6 +80,34 @@ describe('generation modules', () => {
         provider,
       )
     }
+
+    await moduleRef.close()
+  })
+
+  it('gives the input resolver the app’s Discord client and MinIO', async () => {
+    const moduleRef = await compile()
+    const resolver = moduleRef.get(GenerationInputResolver, { strict: false })
+
+    expect(resolver).toMatchObject({
+      client: moduleRef.get(Client, { strict: false }),
+      minio: moduleRef.get(MINIO_CONNECTION, { strict: false }),
+    })
+
+    await moduleRef.close()
+  })
+
+  it('builds the core module without Discord or MinIO, as graph test does', async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [GenerationModule],
+    })
+      .overrideProvider(DrizzleService)
+      .useValue({ db: {} })
+      .compile()
+
+    expect(moduleRef.get(GenerationService)).toBeInstanceOf(GenerationService)
+    await expect(
+      moduleRef.get(GenerationInputResolver).ready([]),
+    ).resolves.toEqual([])
 
     await moduleRef.close()
   })

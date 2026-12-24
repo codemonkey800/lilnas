@@ -14,6 +14,7 @@ import {
   Price,
   PriceOptions,
 } from 'src/generation/guard/generation-guard.service'
+import { InputError } from 'src/generation/inputs/generation-input-resolver.service'
 import {
   GenerationJob,
   NewGenerationJob,
@@ -333,14 +334,27 @@ function setup() {
     }),
     list: jest.fn(async () => catalogList),
   }
+  const resolver = {
+    ready: jest.fn(async (inputs: GenerationInput[]) => inputs),
+  }
   const service = new GenerationService(
     client as never,
     catalog as never,
     guard as never,
     jobs as never,
+    resolver as never,
     { now: () => NOW.getTime() },
   )
-  return { service, jobs, guard, client, submit, catalog, catalogList }
+  return {
+    service,
+    jobs,
+    guard,
+    client,
+    submit,
+    catalog,
+    catalogList,
+    resolver,
+  }
 }
 
 /** Put the guard in the "ask first" band. */
@@ -439,6 +453,69 @@ describe('GenerationService', () => {
         draft({ user: { userId: USER, username: 'jeremy' } }),
       )
       expect(jobs.only().userName).toBe('jeremy')
+    })
+  })
+
+  describe('request: readying inputs', () => {
+    const edit = (inputs: GenerationInput[]) =>
+      draft({
+        model: VIDEO_EDIT.name,
+        taskType: 'video-to-video',
+        values: { prompt: 'make it snow' },
+        inputs,
+      })
+
+    it('sends, prices and stores the readied inputs', async () => {
+      const { service, jobs, guard, submit, resolver } = setup()
+      const chosen = video({ source: 'history', url: undefined })
+      const fresh = {
+        ...chosen,
+        url: 'https://cdn.test/new.mp4',
+        durationSec: 4,
+      }
+      resolver.ready.mockResolvedValueOnce([fresh])
+
+      const result = await service.request(edit([chosen]))
+
+      expect(result.kind).toBe('submitted')
+      expect(resolver.ready).toHaveBeenCalledWith([chosen])
+      expect(submit.mock.calls[0][1]).toMatchObject({ video_url: fresh.url })
+      expect(guard.price.mock.calls[0][2]).toMatchObject({ sourceVideoSec: 4 })
+      expect(jobs.only().inputs).toEqual([fresh])
+    })
+
+    it('answers an InputError with its message and writes no row', async () => {
+      const { service, jobs, submit, resolver } = setup()
+      resolver.ready.mockRejectedValueOnce(
+        new InputError('that attachment is gone, attach it again'),
+      )
+
+      await expect(service.request(edit([video()]))).resolves.toEqual({
+        kind: 'error',
+        message: 'that attachment is gone, attach it again',
+      })
+      expect(jobs.insertCalls).toBe(0)
+      expect(submit).not.toHaveBeenCalled()
+    })
+
+    it('lets any other failure through', async () => {
+      const { service, resolver } = setup()
+      resolver.ready.mockRejectedValueOnce(new Error('boom'))
+
+      await expect(service.request(edit([video()]))).rejects.toThrow('boom')
+    })
+
+    it('does not ready inputs for a user the precheck refuses', async () => {
+      const { service, guard, resolver } = setup()
+      guard.config.precheck = {
+        action: 'refuse',
+        reason: 'not_allowed',
+        message: 'no',
+      }
+
+      await service.request(edit([video()]))
+
+      expect(resolver.ready).not.toHaveBeenCalled()
     })
   })
 

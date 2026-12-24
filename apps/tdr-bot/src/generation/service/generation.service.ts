@@ -15,6 +15,10 @@ import {
   Price,
 } from 'src/generation/guard/generation-guard.service'
 import {
+  GenerationInputResolver,
+  InputError,
+} from 'src/generation/inputs/generation-input-resolver.service'
+import {
   GenerationJob,
   GenerationJobsRepository,
   newJobId,
@@ -142,6 +146,7 @@ export class GenerationService implements OnModuleDestroy {
     private readonly catalog: MuapiCatalogService,
     private readonly guard: GenerationGuardService,
     private readonly jobs: GenerationJobsRepository,
+    private readonly resolver: GenerationInputResolver,
     @Optional() options?: { now?: () => number },
   ) {
     this.now = options?.now ?? Date.now
@@ -217,9 +222,19 @@ export class GenerationService implements OnModuleDestroy {
       return refused('unsupported', "links to video pages aren't supported yet")
     }
 
-    // 4. put each input with a URL where the model takes it
+    // 4. fresh links and video lengths, then put each input with a URL where
+    // the model takes it
+    let inputs: GenerationInput[]
+    try {
+      inputs = await this.resolver.ready(draft.inputs)
+    } catch (err) {
+      if (err instanceof InputError) {
+        return { kind: 'error', message: err.message }
+      }
+      throw err
+    }
     const supplied: SuppliedMedia[] = []
-    for (const input of draft.inputs) {
+    for (const input of inputs) {
       if (input.url && input.kind !== 'page') {
         supplied.push({
           kind: input.kind,
@@ -248,7 +263,7 @@ export class GenerationService implements OnModuleDestroy {
       let price: Price
       try {
         price = await this.guard.price(draft.model, body, {
-          sourceVideoSec: this.sourceVideoSec(draft.inputs),
+          sourceVideoSec: this.sourceVideoSec(inputs),
           maxDuration: maxDurationOf(spec),
         })
       } catch (err) {
@@ -278,7 +293,7 @@ export class GenerationService implements OnModuleDestroy {
         model: draft.model,
         endpoint: spec.endpoint,
         body,
-        inputs: draft.inputs,
+        inputs,
         promptSummary: draft.promptSummary,
         estimatedCostUsd: decision.costUsd,
         costNote: price.note ?? null,
