@@ -3190,7 +3190,8 @@ phases:
         files:
           - apps/tdr-bot/src/llm/skills/generation/
           - apps/tdr-bot/src/llm/observability/llm-metrics.service.ts
-        status: todo
+        status: done
+        commit: bf929105948755255f3344f7a21ebfc060dce2c9
         body: |-
           Extend the `generation` skill in `apps/tdr-bot/src/llm/skills/generation/` from text
           only to every task type: image edit, image to video and video edit, from attached

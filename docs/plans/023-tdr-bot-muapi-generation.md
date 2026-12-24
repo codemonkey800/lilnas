@@ -1565,3 +1565,21 @@ Route tests run a Nest app on 127.0.0.1 with fakes, as the reminders controller 
 - Pasted links (`source: 'link'` or `'page'`) are never fetched over HTTP, even on Discord's CDN, so such a video has no length and pricing asks first. A pasted link to our own storage is measured through MinIO.
 - `available` returns link and page inputs with `name` set to the URL. `request` still refuses `kind: 'page'`.
 - `generation.live.test.ts` got the new constructor argument. It was type-checked but not run.
+
+### 2026-12-23 · T27 · done
+Wiring
+- GenerationSkill's constructor is now (catalog, service, settings, prompts, GenerationInputResolver, GenerationJobsRepository). GenerationModule already exports the last two.
+- The jobs repository is only used to date earlier results in the plan's input list ("made 3 minutes ago").
+- `available()` runs before every plan call (not on follow-ups), so it also runs for list and status messages.
+
+For T28 (page links)
+- A page source settles as `video-to-video` and reaches `service.request` unchanged, with `kind: 'page'` and `use: 'source'`.
+- A `preparing` result now always says "fetching the video from that link first, i'll come back with the price." (`PREPARING_TEXT` replaces `formatPreparing`), and the voiced reply must keep the word "price".
+
+Decisions
+- As the task says, no chosen inputs means text-to-image or text-to-video, even if the plan said it was an edit. So "make it darker" with nothing to work on is generated from text rather than asked about.
+- A video marked only as "reference", with no source at all, is treated as the source. No model takes reference videos.
+- Models offered as alternatives, or used in place of the default, must take a `prompt` field. Otherwise an upscaler or captioner would win on price.
+- The incapable list now keeps the exact reason as a code-written line under the voiced lead-in (`Listing.keep`), so voicing cannot drop it.
+- URLs are stripped from the pending prompt before the fill step. The plan step still sees the user's message as typed.
+- I removed the `generation.editingUnavailable` operation along with the old refusal.
