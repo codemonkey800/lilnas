@@ -2090,3 +2090,8 @@ The run worktree `/home/jeremy/.nexus-code/worktrees/lilnas/feat-tdr-bot-muapi-g
 `DownloadClient.withDiscordIdentity` now omits a display name that has characters outside header-safe Latin-1, and sends the user id when `discordUsername` is not header-safe. `generation-prepare.service.ts` needed no change, because its lookup-failure fallback goes through the same method.
 All four plan checks pass (tdr-bot jest: 1825 passed). Also run: `@lilnas/utils` lint, type-check and `src/download` tests (558 passed), and the `download-client.factory` tests (5 passed). Rebuild `@lilnas/utils` before running tdr-bot tests.
 Unchanged: when the user lookup fails and the stored display name is header-safe, it is still sent as `x-discord-username`, although that field is meant to hold the handle.
+
+### 2026-12-23 · R18 · conflict: delegate_agent
+The squash merge conflicted in `apps/tdr-bot/src/generation/__tests__/helpers/chain-harness.ts`. Integrated since its base: R15 · P1 Edit request with no usable input runs as a paid text-only generation; R14 · P1 Chat 'cancel that' cannot stop a page-link job being fetched or a running chain; R19 · P1 A chain step whose model cannot take the media offers no alternatives; R17 · P1 A video page link in step 2 or 3 refuses the whole chain; T44 · A cancel that lands while a job is being sent to MuAPI stays a cancel.
+
+Resolve with an agent: claude, opus (try 1).
