@@ -2095,3 +2095,8 @@ Unchanged: when the user lookup fails and the stored display name is header-safe
 The squash merge conflicted in `apps/tdr-bot/src/generation/__tests__/helpers/chain-harness.ts`. Integrated since its base: R15 · P1 Edit request with no usable input runs as a paid text-only generation; R14 · P1 Chat 'cancel that' cannot stop a page-link job being fetched or a running chain; R19 · P1 A chain step whose model cannot take the media offers no alternatives; R17 · P1 A video page link in step 2 or 3 refuses the whole chain; T44 · A cancel that lands while a job is being sent to MuAPI stays a cancel.
 
 Resolve with an agent: claude, opus (try 1).
+
+### 2026-12-23 · R18 · resolver: done
+Merged feat/tdr-bot-muapi-generation (at ba14f120) into R18. The only conflict was `tick` in chain-harness.ts, where both sides fixed the same flaky wait. The merged version waits for the delivery promises to settle (R18), limited to 3 seconds (run branch). SWAP_MODEL and extraModels from the run branch are kept, and R18's cancelCopy change is intact.
+Checks: builds, lint, type-check, secrets verify and mockups:lint pass; jest 1861/1861 tests in 99 suites.
+The run branch has since gained two plan-doc-only commits (80e30656, e8d3090d). They are not in this merge; a trial merge with them has no conflicts.
