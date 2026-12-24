@@ -8,6 +8,8 @@ import {
 import { Logger } from '@nestjs/common'
 
 import { MuapiCatalogService } from 'src/generation/catalog/muapi-catalog.service'
+import { GenerationInputResolver } from 'src/generation/inputs/generation-input-resolver.service'
+import { GenerationJobsRepository } from 'src/generation/jobs/generation-jobs.repository'
 import { modelsResponse } from 'src/generation/muapi/__tests__/fixtures'
 import { MuapiClient } from 'src/generation/muapi/muapi.client'
 import {
@@ -38,6 +40,7 @@ const NULL_PLAN: Plan = {
     resolution: null,
     count: null,
   },
+  inputs: [],
 }
 
 const input = (text: string, extra: Partial<SkillInput> = {}): SkillInput => ({
@@ -74,6 +77,8 @@ const setup = (models: MuapiModel[] | Error = recorded) => {
     {} as unknown as GenerationService,
     {} as unknown as GenerationSettingsService,
     { getStyleNote: () => null } as unknown as PromptService,
+    { available: async () => [] } as unknown as GenerationInputResolver,
+    {} as unknown as GenerationJobsRepository,
   )
 
   return {

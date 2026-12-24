@@ -15,6 +15,7 @@ const FULL_NULL = {
     resolution: null,
     count: null,
   },
+  inputs: [],
 }
 
 describe('PlanSchema', () => {
@@ -35,6 +36,10 @@ describe('PlanSchema', () => {
         resolution: '1080p',
         count: 2,
       },
+      inputs: [
+        { ref: 'A1', use: 'source' },
+        { ref: 'L1', use: 'reference' },
+      ],
     }
 
     expect(PlanSchema.parse(plan)).toEqual(plan)
@@ -47,16 +52,20 @@ describe('PlanSchema', () => {
     },
   )
 
-  it.each(['taskType', 'modelQuery', 'prompt', 'listQuery', 'options'])(
-    'requires %s',
-    key => {
-      const rest = Object.fromEntries(
-        Object.entries(FULL_NULL).filter(([k]) => k !== key),
-      )
+  it.each([
+    'taskType',
+    'modelQuery',
+    'prompt',
+    'listQuery',
+    'options',
+    'inputs',
+  ])('requires %s', key => {
+    const rest = Object.fromEntries(
+      Object.entries(FULL_NULL).filter(([k]) => k !== key),
+    )
 
-      expect(PlanSchema.safeParse(rest).success).toBe(false)
-    },
-  )
+    expect(PlanSchema.safeParse(rest).success).toBe(false)
+  })
 
   it.each(['aspectRatio', 'durationSeconds', 'resolution', 'count'])(
     'requires options.%s',

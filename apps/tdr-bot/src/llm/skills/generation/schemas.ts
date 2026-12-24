@@ -1,6 +1,10 @@
 import { z } from 'zod'
 
-import { TASK_TYPES, TaskType } from 'src/generation/generation.types'
+import {
+  GenerationInput,
+  TASK_TYPES,
+  TaskType,
+} from 'src/generation/generation.types'
 
 export const PLAN_INTENTS = [
   'generate',
@@ -31,6 +35,13 @@ export const PlanSchema = z.object({
     resolution: z.string().nullable(),
     count: z.number().nullable(),
   }),
+  /** The listed images and videos the request uses; empty for none. */
+  inputs: z.array(
+    z.object({
+      ref: z.string(),
+      use: z.enum(['source', 'reference']),
+    }),
+  ),
 })
 
 export type Plan = z.infer<typeof PlanSchema>
@@ -75,6 +86,8 @@ export interface PendingGeneration {
    * saved before it existed.
    */
   requestMessageId?: string
+  /** The chosen media, each with `use` set; absent for text alone. */
+  inputs?: GenerationInput[]
 }
 
 /** What a generation turn waits on; kept for the next message in the channel. */
@@ -99,7 +112,8 @@ export function isGenerationFollowUp(
       value.candidates.every(name => typeof name === 'string') &&
       'pending' in value &&
       typeof value.pending === 'object' &&
-      value.pending !== null
+      value.pending !== null &&
+      (!('inputs' in value.pending) || Array.isArray(value.pending.inputs))
     )
   }
   return false

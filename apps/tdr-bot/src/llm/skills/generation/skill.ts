@@ -10,11 +10,17 @@ import {
   CatalogModel,
   MuapiCatalogService,
 } from 'src/generation/catalog/muapi-catalog.service'
-import { TaskType } from 'src/generation/generation.types'
-import { extractLinks } from 'src/generation/media/links'
+import {
+  GenerationInput,
+  MUAPI_CATEGORY,
+} from 'src/generation/generation.types'
+import { GenerationInputResolver } from 'src/generation/inputs/generation-input-resolver.service'
+import { GenerationJobsRepository } from 'src/generation/jobs/generation-jobs.repository'
 import { formatUsd } from 'src/generation/money'
 import {
   describeFields,
+  findAlternatives,
+  ModelInputSpec,
   parseInputSpec,
 } from 'src/generation/request/request-builder'
 import {
@@ -41,11 +47,11 @@ import {
   CATALOG_UNAVAILABLE_TEXT,
   closestFamilies,
   DETAILS_UNAVAILABLE_TEXT,
-  EDITING_UNAVAILABLE_TEXT,
   formatDefaultFallback,
+  formatDefaultReplaced,
   formatNeedsConfirmation,
   formatNoMatch,
-  formatPreparing,
+  formatNoneCapable,
   formatSubmitted,
   GIVE_UP_TEXT,
   listAmbiguous,
@@ -64,9 +70,21 @@ import {
   noMatchFacts,
   NOT_CANCELLABLE_TEXT,
   NOTHING_WAITING_TEXT,
+  PREPARING_TEXT,
   renderListing,
   renderVoicedListing,
+  taskTypeLabel,
 } from './format'
+import {
+  chooseInputs,
+  describeCarried,
+  describeInput,
+  mediaNeed,
+  misfitOf,
+  settleTaskType,
+  stripUrls,
+  takesPrompt,
+} from './inputs'
 import { isNo, isYes, pickCandidate } from './parse'
 import {
   buildFillPrompt,
@@ -137,11 +155,8 @@ const LIST_NOISE = new Set([
   'all',
 ])
 
-/** Task types this skill makes from text alone. */
-const TEXT_TASK_TYPES: readonly TaskType[] = ['text-to-image', 'text-to-video']
-
-/** URLs and bare web addresses; the fill step may never put one in a request. */
-const URL_PATTERN = /(?:https?:\/\/|www\.)\S+/gi
+/** Other models offered when the chosen one cannot take the media. */
+const MAX_ALTERNATIVES = 3
 
 /** Longest prompt kept on the job row. */
 const PROMPT_SUMMARY_CHARS = 200
@@ -236,6 +251,8 @@ export class GenerationSkill implements Skill {
     private readonly service: GenerationService,
     private readonly settings: GenerationSettingsService,
     private readonly prompts: PromptService,
+    private readonly resolver: GenerationInputResolver,
+    private readonly jobs: GenerationJobsRepository,
   ) {}
 
   match({ message }: SkillInput): boolean {
@@ -249,14 +266,22 @@ export class GenerationSkill implements Skill {
       return this.continueFollowUp(input.followUp, input, ctx)
     }
 
-    const plan = await this.plan(input, ctx)
+    const available = await this.resolver.available({
+      text: String(input.message.content),
+      media: input.media ?? [],
+      replyTo: input.replyTo,
+      history: input.history,
+      channelId: input.channelId,
+      userId: input.userId,
+    })
+    const plan = await this.plan(input, available, ctx)
     ctx.logger.debug({ plan }, 'Planned generation request')
 
     switch (plan.intent) {
       case 'list_models':
         return this.listModels(plan, input, ctx)
       case 'generate':
-        return this.generate(plan, input, ctx)
+        return this.generate(plan, available, input, ctx)
       case 'confirm':
         return this.confirmWaiting(input, ctx)
       case 'cancel':
@@ -268,7 +293,12 @@ export class GenerationSkill implements Skill {
     }
   }
 
-  private async plan(input: SkillInput, ctx: SkillContext): Promise<Plan> {
+  private async plan(
+    input: SkillInput,
+    available: GenerationInput[],
+    ctx: SkillContext,
+  ): Promise<Plan> {
+    const lines = await this.describeAvailable(available, ctx)
     const history = input.history
       .filter(message => !SystemMessage.isInstance(message))
       .slice(-PLAN_HISTORY)
@@ -277,7 +307,7 @@ export class GenerationSkill implements Skill {
       operation: 'generation.plan',
       role: 'generation',
       messages: [
-        buildPlanPrompt(describeAttachments(input.media, input.replyTo)),
+        buildPlanPrompt(describeAttachments(input.media, input.replyTo), lines),
         ...dropOrphanedToolMessages(history),
         input.message,
       ],
@@ -286,6 +316,26 @@ export class GenerationSkill implements Skill {
     })
 
     return output
+  }
+
+  /** The plan prompt's input list; an earlier result is dated from its job. */
+  private describeAvailable(
+    available: GenerationInput[],
+    ctx: SkillContext,
+  ): Promise<string[]> {
+    const now = Date.now()
+
+    return Promise.all(
+      available.map(async input => {
+        let job = null
+        try {
+          if (input.jobId) job = await this.jobs.findById(input.jobId)
+        } catch (error) {
+          ctx.logger.warn({ error, jobId: input.jobId }, 'Could not read a job')
+        }
+        return describeInput(input, job, now)
+      }),
+    )
   }
 
   // ── voicing ───────────────────────────────────────────────────────────────
@@ -488,6 +538,7 @@ export class GenerationSkill implements Skill {
 
   private async generate(
     plan: Plan,
+    available: GenerationInput[],
     input: SkillInput,
     ctx: SkillContext,
   ): Promise<SkillOutput> {
@@ -495,42 +546,22 @@ export class GenerationSkill implements Skill {
     const refusal = await this.service.precheck(input.userId)
     if (refusal) return this.refuse(refusal.message, input, ctx)
 
-    const unsupported = await this.refuseEditing(plan, input, ctx)
-    if (unsupported) return unsupported
-
-    const taskType = plan.taskType ?? 'text-to-image'
+    const inputs = chooseInputs(plan.inputs, available)
+    const taskType = settleTaskType(inputs, plan.taskType ?? 'text-to-image')
     const pending: PendingGeneration = {
       taskType,
-      prompt: plan.prompt?.trim() || String(input.message.content).trim(),
+      // The fill step reads this, so a pasted link is taken out of it.
+      prompt:
+        stripUrls(plan.prompt?.trim() || String(input.message.content)) ||
+        taskTypeLabel(taskType),
       options: plan.options,
       requestMessageId: input.messageId,
+      ...(inputs.length > 0 ? { inputs } : {}),
     }
 
     const chosen = await this.chooseModel(plan.modelQuery, pending, input, ctx)
     if (chosen.kind === 'reply') return chosen.output
     return this.makeWith(chosen.model, pending, input, ctx, chosen.note)
-  }
-
-  /**
-   * This phase makes images and videos from text only. A message with media,
-   * a reply to media, a link, or any other task type is answered here; the
-   * task that adds editing replaces this method.
-   */
-  private async refuseEditing(
-    plan: Plan,
-    input: SkillInput,
-    ctx: SkillContext,
-  ): Promise<SkillOutput | null> {
-    const taskType = plan.taskType ?? 'text-to-image'
-    const hasMedia = (input.media?.length ?? 0) > 0
-    const hasLink = extractLinks(String(input.message.content)).length > 0
-
-    return hasMedia || hasLink || !TEXT_TASK_TYPES.includes(taskType)
-      ? this.say(input, ctx, {
-          operation: 'generation.editingUnavailable',
-          text: EDITING_UNAVAILABLE_TEXT,
-        })
-      : null
   }
 
   /** A refusal from the service: not allowed, over a cap, or switched off. */
@@ -557,7 +588,7 @@ export class GenerationSkill implements Skill {
     try {
       return query
         ? await this.resolveQuery(query, pending, input, ctx)
-        : await this.defaultModel(pending.taskType, input, ctx)
+        : await this.defaultModel(pending, input, ctx)
     } catch (error) {
       ctx.logger.warn({ error }, 'Could not load the MuAPI catalog')
       return {
@@ -631,7 +662,7 @@ export class GenerationSkill implements Skill {
   }
 
   private async defaultModel(
-    taskType: TaskType,
+    { taskType, inputs = [] }: PendingGeneration,
     input: SkillInput,
     ctx: SkillContext,
   ): Promise<Chosen> {
@@ -639,26 +670,34 @@ export class GenerationSkill implements Skill {
     const name = defaultModels[taskType]
 
     const found = name ? await this.catalog.get(name) : null
-    if (found) return { kind: 'model', model: found }
+    const misfit = found ? misfitOf(found, inputs) : null
+    if (found && !misfit) return { kind: 'model', model: found }
 
-    const [cheapest] = (await this.catalog.list({ taskType })).sort(
-      byPriceThenName,
+    const models = (await this.catalog.list({ taskType })).sort(byPriceThenName)
+    const cheapest = models.find(
+      model =>
+        !misfitOf(model, inputs) && (inputs.length === 0 || takesPrompt(model)),
     )
+
     if (!cheapest) {
-      return {
-        kind: 'reply',
-        output: await this.say(input, ctx, {
-          operation: 'generation.noModels',
-          text: NO_MODELS_TEXT,
-        }),
-      }
+      const say: Say =
+        found && misfit
+          ? {
+              operation: 'generation.incapable',
+              text: formatNoneCapable(taskType, found.name, misfit),
+              require: [found.name],
+            }
+          : { operation: 'generation.noModels', text: NO_MODELS_TEXT }
+      return { kind: 'reply', output: await this.say(input, ctx, say) }
     }
 
-    return {
-      kind: 'model',
-      model: cheapest,
-      note: name ? formatDefaultFallback(name, cheapest.name) : undefined,
-    }
+    const note =
+      found && misfit
+        ? formatDefaultReplaced(found.name, misfit, cheapest.name)
+        : name
+          ? formatDefaultFallback(name, cheapest.name)
+          : undefined
+    return { kind: 'model', model: cheapest, note }
   }
 
   /** A model the user picked from a list, by its catalog name. */
@@ -684,7 +723,98 @@ export class GenerationSkill implements Skill {
     }
   }
 
-  /** Fills the model's fields and asks the service to run it; one retry on invalid values. */
+  /**
+   * The model cannot take the chosen media: says why and offers up to three
+   * that can. Picking one carries on with the same request.
+   */
+  private async offerAlternatives(
+    model: CatalogModel,
+    misfit: string,
+    pending: PendingGeneration,
+    input: SkillInput,
+    ctx: SkillContext,
+    note?: string,
+  ): Promise<SkillOutput> {
+    const inputs = pending.inputs ?? []
+    let alternatives: CatalogModel[] = []
+    try {
+      const models = await this.catalog.list({ taskType: pending.taskType })
+      alternatives = findAlternatives(
+        models.filter(other => takesPrompt(other) && !misfitOf(other, inputs)),
+        // The named model may be of another kind than the media makes this.
+        { ...model, category: MUAPI_CATEGORY[pending.taskType] },
+        mediaNeed(inputs),
+        MAX_ALTERNATIVES,
+      )
+    } catch (error) {
+      ctx.logger.warn({ error, model: model.name }, 'No alternatives')
+    }
+
+    return this.sayIncapable(
+      [`${model.name} ${misfit}.`],
+      alternatives,
+      pending,
+      input,
+      ctx,
+      note,
+      [model.name],
+    )
+  }
+
+  private sayIncapable(
+    reasons: string[],
+    alternatives: CatalogModel[],
+    pending: PendingGeneration | null,
+    input: SkillInput,
+    ctx: SkillContext,
+    note?: string,
+    require: string[] = [],
+  ): Promise<SkillOutput> {
+    const shown = alternatives.slice(0, MAX_ALTERNATIVES)
+
+    if (shown.length === 0) {
+      const why = reasons.join(' ')
+      return this.say(
+        input,
+        ctx,
+        withNoteSay(
+          {
+            operation: 'generation.incapable',
+            text: why,
+            facts: `The model cannot do what they asked. Why: ${why}`,
+            require: /reference/i.test(why)
+              ? [...require, /reference/i]
+              : require,
+          },
+          note,
+        ),
+      )
+    }
+
+    const listing = listIncapable(reasons, shown)
+    return this.sayList(
+      input,
+      ctx,
+      'generation.incapable',
+      {
+        ...listing,
+        keep: withNote(listing.keep ?? '', note),
+        facts: withNote(listing.facts, note),
+      },
+      pending
+        ? {
+            stage: 'pick_model',
+            candidates: shown.map(model => model.name),
+            pending,
+          }
+        : null,
+    )
+  }
+
+  /**
+   * Checks the model can take the media, fills its fields and asks the service
+   * to run it; one retry on invalid values.
+   */
   private async makeWith(
     model: CatalogModel,
     pending: PendingGeneration,
@@ -692,7 +822,13 @@ export class GenerationSkill implements Skill {
     ctx: SkillContext,
     note?: string,
   ): Promise<SkillOutput> {
-    let spec: ReturnType<typeof parseInputSpec>
+    const inputs = pending.inputs ?? []
+    const misfit = misfitOf(model, inputs)
+    if (misfit) {
+      return this.offerAlternatives(model, misfit, pending, input, ctx, note)
+    }
+
+    let spec: ModelInputSpec
     try {
       spec = parseInputSpec(await this.catalog.detail(model.name))
     } catch (error) {
@@ -709,6 +845,14 @@ export class GenerationSkill implements Skill {
     )
     const allowed = new Set(fields.map(field => field.name))
     const described = describeFields(spec)
+    // With no image field of its own, the source joins the references' list.
+    const media = describeCarried(
+      inputs,
+      !spec.fields.some(
+        field =>
+          field.media?.kind === 'image' && !field.media.list && !field.endFrame,
+      ),
+    )
 
     let issues: { field: string; message: string }[] | undefined
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -717,6 +861,7 @@ export class GenerationSkill implements Skill {
         described,
         allowed,
         pending,
+        media,
         issues,
         ctx,
       )
@@ -728,7 +873,7 @@ export class GenerationSkill implements Skill {
         taskType: model.taskType,
         model: model.name,
         values,
-        inputs: [],
+        inputs,
         requestMessageId: pending.requestMessageId ?? input.messageId,
         promptSummary: pending.prompt
           .replace(/\s+/g, ' ')
@@ -759,6 +904,7 @@ export class GenerationSkill implements Skill {
     fields: string,
     allowed: Set<string>,
     pending: PendingGeneration,
+    media: string | null,
     issues: { field: string; message: string }[] | undefined,
     ctx: SkillContext,
   ): Promise<Record<string, unknown>> {
@@ -771,6 +917,7 @@ export class GenerationSkill implements Skill {
           description: model.description,
           fields,
           options: pending.options,
+          media,
           issues,
         }),
         new HumanMessage(pending.prompt),
@@ -784,10 +931,7 @@ export class GenerationSkill implements Skill {
       if (!allowed.has(name) || value === null) continue
 
       if (typeof value === 'string') {
-        const text = value
-          .replace(URL_PATTERN, ' ')
-          .replace(/ {2,}/g, ' ')
-          .trim()
+        const text = stripUrls(value)
         if (text) values[name] = text
       } else {
         values[name] = value
@@ -849,8 +993,9 @@ export class GenerationSkill implements Skill {
           withNoteSay(
             {
               operation: 'generation.preparing',
-              text: formatPreparing(result.job.model),
-              require: [result.job.model],
+              text: PREPARING_TEXT,
+              facts: `${PREPARING_TEXT} Model: ${result.job.model}.`,
+              require: [/price/i],
             },
             note,
           ),
@@ -871,41 +1016,15 @@ export class GenerationSkill implements Skill {
             note,
           ),
         )
-      case 'incapable': {
-        if (result.alternatives.length === 0) {
-          return this.say(
-            input,
-            ctx,
-            withNoteSay(
-              {
-                operation: 'generation.incapable',
-                text: result.reasons.join(' '),
-                facts: `The model the user picked cannot do what they asked. Why: ${result.reasons.join(' ')}`,
-              },
-              note,
-            ),
-          )
-        }
-
-        const listing = listIncapable(result.reasons, result.alternatives)
-        return this.sayList(
+      case 'incapable':
+        return this.sayIncapable(
+          result.reasons,
+          result.alternatives.filter(takesPrompt),
+          pending,
           input,
           ctx,
-          'generation.incapable',
-          {
-            ...listing,
-            head: withNote(listing.head, note),
-            facts: withNote(listing.facts, note),
-          },
-          pending
-            ? {
-                stage: 'pick_model',
-                candidates: result.alternatives.map(model => model.name),
-                pending,
-              }
-            : null,
+          note,
         )
-      }
       case 'invalid':
         return this.say(
           input,

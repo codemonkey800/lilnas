@@ -7,7 +7,11 @@ import {
 import { Logger } from '@nestjs/common'
 
 import { MuapiCatalogService } from 'src/generation/catalog/muapi-catalog.service'
-import { GenerationJob } from 'src/generation/jobs/generation-jobs.repository'
+import { GenerationInputResolver } from 'src/generation/inputs/generation-input-resolver.service'
+import {
+  GenerationJob,
+  GenerationJobsRepository,
+} from 'src/generation/jobs/generation-jobs.repository'
 import {
   modelDetailResponses,
   modelsResponse,
@@ -27,7 +31,6 @@ import { GenerationSettingsService } from 'src/generation/settings/generation-se
 import {
   CANCELLED_TEXT,
   CATALOG_UNAVAILABLE_TEXT,
-  EDITING_UNAVAILABLE_TEXT,
   GIVE_UP_TEXT,
   MAX_REPLY_CHARS,
   NO_JOBS_TEXT,
@@ -60,6 +63,7 @@ const PLAN: Plan = {
     resolution: null,
     count: null,
   },
+  inputs: [],
 }
 
 const DEFAULT_MODELS = {
@@ -143,6 +147,8 @@ const setup = (models: MuapiModel[] | Error = recorded) => {
     service as unknown as GenerationService,
     settings as unknown as GenerationSettingsService,
     prompts as unknown as PromptService,
+    { available: async () => [] } as unknown as GenerationInputResolver,
+    {} as unknown as GenerationJobsRepository,
   )
 
   llm.script('generation.fill', {
@@ -433,17 +439,6 @@ describe('the voiced cases', () => {
       facts: /on it: flux-schnell, about \$0\.003\./,
       fallback: /^on it: flux-schnell, about \$0\.003\./,
       voiced: 'on it! flux-schnell, about $0.003, back soon',
-    },
-    {
-      name: 'editing being unavailable',
-      operation: 'generation.editingUnavailable',
-      arrange: ({ plan }) => {
-        plan({ intent: 'generate', taskType: 'image-to-image' })
-        return 'edit this'
-      },
-      facts: new RegExp(EDITING_UNAVAILABLE_TEXT.slice(0, 30)),
-      fallback: EDITING_UNAVAILABLE_TEXT,
-      voiced: 'no editing yet',
     },
     {
       name: 'nothing waiting for a yes',

@@ -86,6 +86,8 @@ export interface Listing {
   /** One Markdown list line per entry, in the order shown. */
   items: string[]
   tail: string
+  /** A line code always puts above the list, after a voiced lead-in too. */
+  keep?: string
   /** What the list is, for the model that voices the lead-in and closing line. */
   facts: string
 }
@@ -96,8 +98,14 @@ const MAX_FRAME_CHARS = 300
 const moreItems = (hidden: number) => `\n- …and ${hidden} more`
 
 /** The listing as fixed text, cut with "…and N more" when too long. */
-export const renderListing = ({ head, items, tail }: Listing): string =>
-  fit(`${head}\n`, items, '\n', moreItems, tail ? `\n\n${tail}` : '')
+export const renderListing = ({ head, items, tail, keep }: Listing): string =>
+  fit(
+    `${keep ? `${keep}\n` : ''}${head}\n`,
+    items,
+    '\n',
+    moreItems,
+    tail ? `\n\n${tail}` : '',
+  )
 
 /** The listing under a voiced lead-in and closing line; blank ones keep the fixed text. */
 export function renderVoicedListing(
@@ -109,7 +117,7 @@ export function renderVoicedListing(
   const tail = outro.trim().slice(0, MAX_FRAME_CHARS) || listing.tail
 
   return fit(
-    `${head}\n\n`,
+    `${head}${listing.keep ? `\n${listing.keep}` : ''}\n\n`,
     listing.items,
     '\n',
     moreItems,
@@ -311,9 +319,6 @@ export function noMatchFacts(
 
 // ── making things ───────────────────────────────────────────────────────────
 
-export const EDITING_UNAVAILABLE_TEXT =
-  "i can only make images and videos from text for now. editing, animating and working from attachments or links isn't available yet."
-
 export const NOTHING_WAITING_TEXT =
   "there's nothing waiting for a yes right now."
 
@@ -376,21 +381,25 @@ export const formatNeedsConfirmation = (
 ) =>
   `that'll cost about ${formatUsd(costUsd)} with ${model}.${note ? ` ${note}` : ''} reply **yes** to run it or **no** to cancel.`
 
-export const formatPreparing = (model: string) =>
-  `getting the inputs ready for ${model}. i'll post it here when it's done.`
+export const PREPARING_TEXT =
+  "fetching the video from that link first, i'll come back with the price."
+
+/** A reason as a sentence, so that several read apart. */
+const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`)
 
 /** Why the model cannot do it, and what could. */
 export function listIncapable(
   reasons: string[],
   alternatives: ListedModel[],
 ): Listing {
-  const why = reasons.join(' ')
+  const why = reasons.map(sentence).join(' ')
 
   return {
-    head: `${why}\nthese could do it, reply with a number:`,
+    head: 'these could do it, reply with a number:',
+    keep: why,
     items: numberedItems(alternatives),
     tail: '',
-    facts: `The model the user picked cannot do what they asked. Why: ${why} The list numbers models that could do it, with prices. Ask them to reply with a number to pick one.`,
+    facts: `The model cannot do what they asked. Why: ${why} The reason is added by code after your lead-in, so do not repeat it. The list numbers models that could do it, with prices. Ask them to reply with a number to pick one.`,
   }
 }
 
@@ -400,11 +409,27 @@ export const formatIncapable = (
 ) =>
   alternatives.length > 0
     ? renderListing(listIncapable(reasons, alternatives))
-    : reasons.join(' ')
+    : reasons.map(sentence).join(' ')
 
 /** The default model is gone; says which one stands in. */
 export const formatDefaultFallback = (missing: string, used: string) =>
   `the default model ${missing} isn't available any more, so i'm using the cheapest one, ${used}.`
+
+/** The default model cannot take the media; says which one does the job. */
+export const formatDefaultReplaced = (
+  unfit: string,
+  why: string,
+  used: string,
+) =>
+  `the default model ${unfit} ${why}, so i'm using the cheapest one that can, ${used}.`
+
+/** No model of the kind can take the media. */
+export const formatNoneCapable = (
+  taskType: TaskType,
+  model: string,
+  why: string,
+) =>
+  `none of the ${taskTypeLabel(taskType)} models can take that: ${model} ${why}.`
 
 const STATE_TEXT: Record<JobStatus, string> = {
   awaiting_confirmation: 'waiting for your yes',

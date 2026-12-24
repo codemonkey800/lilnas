@@ -2,7 +2,11 @@ import { AIMessage, BaseMessage, HumanMessage } from '@langchain/core/messages'
 import { Logger } from '@nestjs/common'
 
 import { MuapiCatalogService } from 'src/generation/catalog/muapi-catalog.service'
-import { GenerationJob } from 'src/generation/jobs/generation-jobs.repository'
+import { GenerationInputResolver } from 'src/generation/inputs/generation-input-resolver.service'
+import {
+  GenerationJob,
+  GenerationJobsRepository,
+} from 'src/generation/jobs/generation-jobs.repository'
 import {
   modelDetailResponses,
   modelsResponse,
@@ -20,7 +24,6 @@ import {
 import { GenerationSettingsService } from 'src/generation/settings/generation-settings.service'
 import {
   CATALOG_UNAVAILABLE_TEXT,
-  EDITING_UNAVAILABLE_TEXT,
   NO_JOBS_TEXT,
   NOTHING_WAITING_TEXT,
 } from 'src/llm/skills/generation/format'
@@ -28,7 +31,6 @@ import { Plan } from 'src/llm/skills/generation/schemas'
 import { GenerationSkill } from 'src/llm/skills/generation/skill'
 import { SkillInput } from 'src/llm/skills/skill.interface'
 import { FakeLlmClient } from 'src/llm/testing/fake-llm-client'
-import type { MessageMedia } from 'src/messages/message-media'
 import { PromptService } from 'src/messages/prompts/prompt.service'
 
 const recorded = muapiModelListSchema.parse(modelsResponse)
@@ -47,6 +49,7 @@ const GENERATE_PLAN: Plan = {
   prompt: 'a fox in snow',
   listQuery: null,
   options: EMPTY_OPTIONS,
+  inputs: [],
 }
 
 const DEFAULT_MODELS = {
@@ -77,18 +80,6 @@ const input = (text: string, extra: Partial<SkillInput> = {}): SkillInput => ({
   guildId: 'g',
   discord: { userId: 'u', username: 'someone' },
   ...extra,
-})
-
-const attachment = (origin: MessageMedia['origin']): MessageMedia => ({
-  origin,
-  kind: 'image',
-  url: 'https://cdn.discordapp.com/a.png',
-  name: 'a.png',
-  contentType: 'image/png',
-  sizeBytes: 10,
-  channelId: 'c',
-  messageId: 'm',
-  attachmentId: 'a',
 })
 
 const fillOf = (
@@ -148,6 +139,8 @@ const setup = (
     service as unknown as GenerationService,
     settings as unknown as GenerationSettingsService,
     { getStyleNote: () => null } as unknown as PromptService,
+    { available: async () => [] } as unknown as GenerationInputResolver,
+    {} as unknown as GenerationJobsRepository,
   )
 
   llm.script('generation.fill', fillOf('a fox in snow'))
@@ -605,36 +598,10 @@ describe('GenerationSkill, making things', () => {
     it('preparing', async () => {
       const result = await replyFor({ kind: 'preparing', job: job() })
 
-      expect(textOf(result)).toContain(
-        'getting the inputs ready for flux-schnell',
+      expect(textOf(result)).toBe(
+        "fetching the video from that link first, i'll come back with the price.",
       )
     })
-  })
-
-  describe('text only', () => {
-    it.each([
-      ['media on the message', { media: [attachment('attachment')] }, {}],
-      ['a reply to media', { media: [attachment('reply')] }, {}],
-      ['a link', {}, { text: 'make this https://example.com/cat.png a fox' }],
-      ['a page link', {}, { text: 'make a video like https://youtu.be/abc' }],
-      ['image-to-image', {}, { plan: { taskType: 'image-to-image' as const } }],
-      ['image-to-video', {}, { plan: { taskType: 'image-to-video' as const } }],
-      ['video-to-video', {}, { plan: { taskType: 'video-to-video' as const } }],
-    ])(
-      'refuses %s',
-      async (_name, extra, more: { text?: string; plan?: Partial<Plan> }) => {
-        const { llm, plan, run, service } = setup()
-        plan(more.plan ?? {})
-
-        const result = await run(more.text ?? 'make it a fox', extra)
-
-        expect(textOf(result)).toBe(EDITING_UNAVAILABLE_TEXT)
-        expect(result.followUp).toBeNull()
-        expect(service.precheck).toHaveBeenCalled()
-        expect(operations(llm)).toEqual(['generation.plan'])
-        expect(service.request).not.toHaveBeenCalled()
-      },
-    )
   })
 })
 
