@@ -4191,7 +4191,7 @@ phases:
         after:
           - T40
         files: []
-        status: todo
+        status: approved
         body: |-
           T40 ran the whole checklist for this push on the dev bot (sandbox key: mock outputs,
           nothing charged; prices, limits, downloads and delivery are real) and on the dev
