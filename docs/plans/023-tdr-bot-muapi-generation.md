@@ -243,6 +243,12 @@ Research on 2026-12-12, so a cleared context does not lose it.
   run, so no test sits out the 3 s).
 - Resolved `no_change`: a second task on the same lines would only conflict with R17.
   No task was added or edited.
+- R17 landed as 84fcca52 (checked off in 8a1e827e) with the harness change in it;
+  C7 was resolved after that. `nexus_plan_check` ok (68 tasks, 5 human; only the old
+  skill-path warnings on T37, T38, T39). No change request is open. Still open when I
+  left: R13's conflict checkpoint (below), R18 in its resolver, T44 `todo`.
+- The summary of C7 was given in this chat on 2026-12-23, with the advice to resolve
+  R13's checkpoint as `manual_resolved`.
 - If R17 is skipped or lands without the harness change (check with
   `grep -n deadline` on the harness at the run branch tip), add a phase-4 task for it,
   files: the harness only, and put it in T33's `after`. A stricter fix than the clock:
@@ -263,6 +269,44 @@ Research on 2026-12-12, so a cleared context does not lose it.
   The bounded waits in the other generation tests (`flush` of 50 turns in
   `generation-prepare.service.test.ts`, 100 turns in `generation-prepare.chain.test.ts`)
   wait on promises only, no file I/O, so load does not stretch them.
+
+- Open thread with the owner: I offered to resolve R13's checkpoint as
+  `manual_resolved` if he says so (`nexus_run_resolve_checkpoint`, checkpoint id
+  `d0cb6701-cc00-4f18-93eb-ac12c4ce2547`, run_checks stage: only `manual_resolved` and
+  `skip` are offered). He had not answered when my context was cleared. The tool says
+  to resolve only what the user asked, so do not do it unasked. Nothing else from the
+  owner or the parent session `ede26a25-52b8-4c16-acb3-182ecc38003c` is unanswered.
+- Code facts behind C7, checked at 8a1e827e, for judging a recurrence:
+  - `GenerationPollerService.startDelivery` is fire-and-forget (`void
+    this.delivery.deliver(...)`, tracked only in the private `deliveringNow` set), so a
+    test can wait for it only by polling the rows or by wrapping `delivery.deliver`.
+  - `GenerationDeliveryService` has `TEMP_ROOT = '/tmp/tdr-generations'` hard-coded and
+    uses `join(TEMP_ROOT, job.id)`; `deliver` removes that directory in a `finally`.
+    A thrown non-permanent error counts a `deliveryAttempts` and leaves the row
+    `delivering`, which is the symptom the test showed. `localFiles` copes with a
+    missing file (it asks MinIO again), so only a failed write gives the symptom.
+  - `h.tick` callers: `generation-poller.chain.test.ts`,
+    `generation-prepare.chain.test.ts` and
+    `apps/tdr-bot/src/llm/skills/generation/__tests__/chain.test.ts`;
+    `generation-delivery.chain.test.ts` awaits `delivery.deliver` itself.
+    `generation-delivery.service.test.ts` asserts exact paths under
+    `/tmp/tdr-generations/gen_*`, so a per-process temp root must change those too.
+  - The logger is mocked silent in these tests, so a failed check's output never shows
+    which cause it was; to tell them apart, run the file with the `Logger.prototype.error`
+    spy removed and look for "Delivery failed".
+- Ruled out for C7: a new task that rewrites `tick()` to await the delivery promises
+  (R17's clock wait already holds, and the edit would hit the lines R17 had just
+  changed); adding the harness to R17's `files` or naming R17 in a `planned` answer (I
+  did not change R17, and it was in its merge resolver); a task for the shared temp
+  directory now (rare, not reproduced, and its clean fix touches the delivery service,
+  which ships in push 2); reproducing the temp-directory race by removing
+  `/tmp/tdr-generations` in a loop (it would have failed the live tasks' own checks).
+- How I measured, to repeat it: a throwaway node script outside the repository that
+  runs mkdir, `Readable.fromWeb(new Response(...).body)` piped to a file, access and
+  rm 300 times and counts `setImmediate` turns until each is done; and
+  `pnpm exec jest --runInBand --silent <the two chain test files>` twelve times in
+  R17's task worktree (it has node_modules and the built packages). Both scratch
+  files are deleted.
 
 ### C6 and T44: a cancel during the call to MuAPI (2026-12-23)
 - State when written: phase 4's tasks are done and its review (cycle 1) made seven P1 fix
