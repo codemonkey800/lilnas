@@ -3025,7 +3025,8 @@ phases:
           - T39
         files:
           - apps/tdr-bot/deploy.dev.yml
-        status: todo
+        status: done
+        commit: 4718e595abbe30613b71f259589b6d930595f24d
         body: |-
           A human approved this push. Push the branch to `main`, watch CI deploy tdr-bot, and
           verify production. Commit nothing; `apps/tdr-bot/deploy.dev.yml` is in `files` only as
