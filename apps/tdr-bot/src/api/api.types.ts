@@ -8,6 +8,8 @@ import type {
 } from 'src/db/schema'
 import type { EmojiAnalysis } from 'src/emojis/emoji-analysis'
 import type { ReconcileStatus } from 'src/emojis/emoji-sync.service'
+import type { JobStatus, TaskType } from 'src/generation/generation.types'
+import type { GenerationSettings } from 'src/generation/settings/generation-settings.schema'
 import type { Settings } from 'src/llm/settings/settings.schema'
 import type { ReminderActionType } from 'src/reminders/reminder.types'
 import { ImageResponse } from 'src/schemas/graph'
@@ -194,4 +196,73 @@ export interface PlaygroundChatResponse {
   durationMs: number
   emojis: EmojiAnalysis
   dictionarySize: number
+}
+
+export interface GenerationSettingsResponse extends GenerationSettings {
+  /** From the environment: always allowed, not editable. */
+  ownerUserIds: string[]
+  updatedAt: string
+}
+
+export interface GenerationModelOption {
+  name: string
+  family: string
+  costUsd: number
+  dynamicPricing: boolean
+}
+
+export interface GenerationSummary {
+  sandbox: boolean
+  /** null when MuAPI did not answer. */
+  balanceUsd: number | null
+  activeJobs: number
+  /** Last 24 hours. */
+  spend: {
+    userId: string
+    userName: string
+    spentUsd: number
+    capUsd: number
+  }[]
+}
+
+export interface GenerationJobView {
+  id: string
+  status: JobStatus
+  taskType: TaskType
+  model: string
+  userId: string
+  userName: string
+  channelId: string
+  channelName: string | null
+  promptSummary: string
+  estimatedCostUsd: number | null
+  costNote: string | null
+  inputs: {
+    ref: string
+    kind: string
+    source: string
+    use: string | null
+    name: string | null
+  }[]
+  body: Record<string, unknown> | null
+  outputs: { publicUrl: string; kind: string; sizeBytes: number }[]
+  error: string | null
+  chainId: string | null
+  stepIndex: number
+  createdAt: string
+  submittedAt: string | null
+  completedAt: string | null
+  cancellable: boolean
+}
+
+/** One page of `GET /generation/jobs`, newest first. */
+export interface GenerationJobsResponse {
+  jobs: GenerationJobView[]
+  /** `cursor` for the next older page, or null at the end. */
+  nextCursor: string | null
+}
+
+/** `GET /generation/jobs/:id`; `chain` is there when the job has a `chainId`. */
+export interface GenerationJobDetail extends GenerationJobView {
+  chain?: GenerationJobView[]
 }
