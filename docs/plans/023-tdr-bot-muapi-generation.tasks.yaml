@@ -4239,39 +4239,111 @@ phases:
           - T40
         files:
           - apps/tdr-bot/deploy.dev.yml
-        status: todo
+        status: done
+        commit: ff3e7df83c2eeec0bcb6c1f6e852dd1df6966464
         body: |-
-          A human approved this push. Push the branch to `main`, watch CI deploy tdr-bot, verify
+          A human approved this push. Push the branch to `main`, watch CI deploy it, verify
           production, and remove what the trials left behind. Commit nothing;
           `apps/tdr-bot/deploy.dev.yml` is in `files` only as a lock on the dev stack. Agents
           have no sudo and never roll back: if something is wrong, report it.
+
+          Scope, decided by the owner on 2026-12-24: this push carries two files outside
+          `apps/tdr-bot`, a review fix in the shared download client
+          (`packages/utils/src/download/client.ts` and its test
+          `packages/utils/src/download/__tests__/client.spec.ts`: a Discord name that cannot go
+          in an HTTP header is left out or replaced by the user id). Every app that depends on
+          `@lilnas/utils` is therefore rebuilt and restarted, not tdr-bot alone. The owner chose
+          this over moving the fix, so the wider deploy is expected and is not a reason to stop.
+          The 10 images: `auth`, `dashcam`, `dev-dashboard`, `download`, `equations`,
+          `icloud-backup`, `me-token-tracker`, `portal`, `tdr-bot`, `theater`. The 12 services:
+          `auth`, `auth-frontend`, `dashcam`, `dev-dashboard`, `download`, `equations`,
+          `icloud-backup`, `icloud-backup-frontend`, `me-token-tracker`, `portal`, `tdr-bot`,
+          `theater`. Each one's container is `lilnas-<service>-1`.
 
           Before pushing, all of these must hold. If one does not, stop and report it without
           pushing:
           - `git fetch origin main`, then `git merge-base --is-ancestor origin/main HEAD`
             succeeds (never rebase, merge or force)
-          - `git diff --stat origin/main..HEAD` touches only `apps/tdr-bot/**` and `docs/**`
+          - `git diff --name-only origin/main..HEAD` lists only paths under `apps/tdr-bot/` and
+            `docs/`, plus exactly the two `packages/utils` files named above
+          - `git diff origin/main..HEAD -- packages/utils` changes only `withDiscordIdentity`
+            (the `HEADER_SAFE` pattern, its use for `x-discord-username` and
+            `x-discord-display-name`, the doc comment) and adds tests for it
+          - `pnpm --filter @lilnas/utils test`, `pnpm --filter @lilnas/utils lint` and
+            `pnpm --filter @lilnas/utils type-check` exit 0. Run no other package's suite on this
+            host: CI checks the other apps on GitHub's runners
           - `HEAD` has the work: `apps/tdr-bot/src/generation/inputs/`,
             `apps/tdr-bot/src/generation/prepare/` and `apps/tdr-bot/src/app/generation/page.tsx`
             exist
           - `git diff --stat origin/main..HEAD -- apps/tdr-bot/drizzle apps/tdr-bot/src/db` is
             empty (this push carries no migration; if it does, report it and what it changes
             before going on)
-          - `pnpm lilnas ci detect --base origin/main --head HEAD --json` plans the `tdr-bot`
-            image and no other image
-          - record `git rev-parse origin/main` as the rollback sha
+          - `pnpm lilnas ci detect --base origin/main --head HEAD --json` gives `full: false`,
+            `baseImages: false`, `decrypt: false`, empty `up` and `forceRecreate`, `images[].name`
+            equal to the 10 images above and `pull` equal to the 12 services above. An image or
+            service that is not in those lists, or one missing from them, is a reason to stop
+          - CI diffs from its newest successful push run, not from `origin/main`:
+            `gh run list --workflow ci.yml --branch main --event push --status success --limit 1 --json headSha,url`.
+            If that `headSha` is not `git rev-parse origin/main`, run the detect again with
+            `--base <that headSha>` and hold its plan to the same lists
+
+          Then record the baseline, for the report and for the comparison after the deploy:
+          - `git rev-parse origin/main` as the rollback sha
+          - for each of the 12 containers,
+            `docker inspect lilnas-<service>-1 --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}'`
+            (on 2026-12-24 tdr-bot ran revision ec74c69f and the other eleven 40c22157; `auth`,
+            `auth-frontend`, `dev-dashboard`, `icloud-backup` and `icloud-backup-frontend` have a
+            health check, the rest have none)
+          - the status code of each public address, with
+            `curl -s -o /dev/null -m 10 -w '%{http_code}' <url>`: `https://auth.lilnas.io/`,
+            `https://dashcam.lilnas.io/`, `https://dev.lilnas.io/`, `https://download.lilnas.io/`,
+            `https://equations.lilnas.io/`, `https://icloud-backup.lilnas.io/`,
+            `https://portal.lilnas.io/`, `https://tdr.lilnas.io/generation`,
+            `https://theater.lilnas.io/` (`me-token-tracker` has no address). On 2026-12-24 these
+            gave 307, 200, 302, 302, 404, 302, 302, 302, 200, in that order; a 404 or a
+            redirect to the login page is that site's normal answer, so compare with your own
+            baseline, not with 200
 
           Stop the dev bot and remove the trial checkout:
-          `docker compose -p lilnas-dev -f /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi/apps/tdr-bot/deploy.dev.yml stop tdr-dev`,
+          `docker compose -p lilnas-dev -f /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi/apps/tdr-bot/deploy.dev.yml stop tdr-dev`
+          (on 2026-12-24 there was no `tdr-dev` container left, which is fine: go on),
           then `git worktree remove --force /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi`
           and `git worktree prune`.
 
-          Push with `git push origin HEAD:main`. Find the run with
+          Push with `git push origin HEAD:main` and note the time. Find the run with
           `gh run list --workflow ci.yml --branch main --event push --limit 5 --json databaseId,headSha,status,url`
-          (match `headSha`) and follow it with `gh run watch <id> --exit-status`. If the run is
-          red or the image was held back, report the failing job's log and stop.
+          (match `headSha`) and follow it with `gh run watch <id> --exit-status`. The run checks
+          13 packages and builds 10 images, so it takes longer than a tdr-bot push. Do not re-run
+          jobs, dispatch the workflow or push again.
 
-          After the deploy, check production, read-only:
+          If the run is red, it may still have deployed part of the plan: a package with a red
+          check, or an image whose build failed, holds back only its own image, and that app's
+          old container keeps running. Read which images were held back from the run
+          (`gh run view <id>` and the deploy job's "Held back" table; `gh run view <id> --log-failed`
+          for the failing leg). Then:
+          - `tdr-bot` held back: report it with the failing job's log as a blocking defect, and
+            still run the checks below for whatever was deployed
+          - another image held back: report it as a defect with the image, the failing leg and
+            the end of its log. Its services stay on the baseline revision, which is the expected
+            state for them, and the tdr-bot checks go on
+          - nothing deployed (the deploy job failed or never ran): report the log and stop
+
+          After the deploy, check production, read-only.
+
+          Every deployed service (the 12, minus the services of a held-back image):
+          - the `docker inspect` line from the baseline now shows the pushed sha as the revision,
+            `running`, `healthy` where the service has a health check (wait up to 3 minutes for
+            it), and a restart count of 0
+          - two minutes later the same line is unchanged and `{{.State.StartedAt}}` has not moved
+            (a container that keeps restarting fails this)
+          - `docker logs lilnas-<service>-1 --since <push time> 2>&1 | tail -n 60` shows a normal
+            start and no crash, unhandled rejection or repeating error; quote the lines you
+            judge by
+          - each public address gives the status code of its baseline. While a container
+            starts, 502, 503 and 504 are expected: retry for up to 2 minutes before calling it a
+            failure
+
+          tdr-bot:
           - `docker compose -p lilnas ps tdr-bot` shows it up;
             `docker logs lilnas-tdr-bot-1 --since 15m` shows the bot logged in, the skill list
             including `generation`, jobs in flight picked up again if there were any, and no
@@ -4284,15 +4356,25 @@ phases:
           - `https://tdr.lilnas.io/generation` redirects to the login page (the site is still
             gated)
 
-          Report the pushed sha, the rollback sha, the CI run URL, each check with what you
-          observed, and the rollback steps for the owner: revert the pushed commits on `main`
-          and push, or
-          `cd /opt/lilnas && sudo -u deploy env LILNAS_TAG=<rollback sha> docker compose up -d tdr-bot`.
+          Report the pushed sha, the rollback sha, the CI run URL, a table with one row per
+          service (revision before and after, state, health, restart count, address status
+          before and after, pass or fail), each tdr-bot check with what you observed, any
+          held-back image, and the rollback steps for the owner:
+          - everything: revert the pushed commits on `main` and push (this rebuilds the 10 images
+            again)
+          - tdr-bot alone:
+            `cd /opt/lilnas && sudo -u deploy env LILNAS_TAG=<rollback sha> docker compose up -d tdr-bot`
+          - another service alone: the same command with that service's baseline revision as
+            the tag and its name in place of `tdr-bot`, which works only while the registry
+            still holds that tag; the rollback sha's run built only the tdr-bot image, so its tag
+            does not exist for the other apps
           Also list, from this run's results, anything that was skipped, left partial or noted
-          as a follow-up. Put any failed check under `defects:`.
+          as a follow-up. Put any failed check under `defects:`, and mark it blocking when a
+          service is down, unhealthy, restarting or answering differently from its baseline.
 
-          Provides: production running the whole feature; the pushed and rollback shas; the
-          trial checkout removed.
+          Provides: production running the whole feature; the pushed and rollback shas; the 12
+          services on the pushed revision, or the held-back ones named; the trial checkout
+          removed.
           Proven by: the CI run and the production checks above.
   - key: R1
     name: Review remediation

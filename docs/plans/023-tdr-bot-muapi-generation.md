@@ -277,6 +277,62 @@ Research on 2026-12-12, so a cleared context does not lose it.
   beyond a note that a missing `tdr-dev` container is fine (attempt 2 found none).
   Lesson: when a blocked task's body needs a rewrite, `pause` the run first; a retry
   from the run page reads whatever body is on disk at that moment.
+- Left at 09:25 on 2026-12-24: I answered the second checkpoint with retry (the owner
+  had chosen the push and had already retried once himself). T34's third attempt read
+  the new body, removed the trial checkout and pushed e1defee4 to `main`; CI run
+  51633047705 was in progress, the run `running`, no change request or checkpoint
+  open. Next, not mine: T34's report (the per-service table), then phase 5's review
+  and the final report. The summary of C8 and C9 was given in this chat.
+- Open threads with the owner: none waiting for an answer. One thing he has not
+  confirmed in words: I answered the second checkpoint with retry myself, reading his
+  "push as is" answer plus the H4 approval as the go-ahead; I told him so in the
+  summary. He was also told that re-running failed CI jobs or dispatching a deploy is
+  his to do if an app is held back.
+- The plan doc and tasks file were uncommitted in the run worktree when I left (the
+  runner commits them itself). The pushed commit e1defee4 holds the notes up to C9 but
+  not the rewritten T34 body: the runner gives a task its body from the file on disk,
+  which is why the third attempt followed it though its own worktree copy was old.
+- Ruled out for C8, and why:
+  - Deciding the scope myself: restarting twelve production services goes beyond what
+    H4's card told the owner, and a code change after the push-2 report goes beyond
+    what he had read, so either way it was his call. I asked with the question tool.
+  - An H task for the choice with a conditional fix task behind it: the run was
+    already waiting on him at T34's checkpoint, and a task that does nothing on one
+    branch is clumsy.
+  - Letting T34 re-run failed jobs (`gh run rerun --failed`) on its own: judging a
+    flake against a real failure in another app is not a call for the push task.
+  - A blocking pre-check for downloads or backups in flight: the owner accepted that
+    they are cut, and I know no read-only way to list them.
+  - Running the other apps' suites on this host before the push: CI does that on
+    GitHub's runners, and the full `apps/download` suite has nearly run this host out
+    of memory before.
+- If the fix must later move out of `packages/utils` after all (the declined option),
+  the facts are: `withDiscordIdentity` has two callers,
+  `apps/tdr-bot/src/commands/download-command.service.ts` and
+  `DownloadClientFactory.forDiscord` in
+  `apps/tdr-bot/src/media-operations/request-handling/download-client.factory.ts`
+  (used by the movie, tv and wrong-pick strategies and by the prepare service's
+  `identityOf`). R13's tests in
+  `apps/tdr-bot/src/generation/prepare/__tests__/generation-prepare.service.test.ts`
+  go through the real factory and `new Headers`, so they would keep proving it. The
+  factory's own test is under `src/media-operations`, which the plan's jest check does
+  not run. After the push this would be a separate change on `main`, not part of this
+  run, and it would again rebuild the 10 images.
+- If T34 comes back failed or partial:
+  - A held-back app other than tdr-bot is expected to be reported as a defect, not
+    fixed. With `review-gate: auto` the runner may then write an R task for it; an R
+    task cannot fix another app's red check from this plan's files, so skip that R
+    task or dismiss it with the owner's word and leave the re-run to him.
+  - A service down or unhealthy after the deploy is the owner's to roll back (agents
+    have no sudo): the commands are in T34's body and in the facts above.
+  - T34 must never push twice. If it has to run again after the push went out, first
+    rewrite its body to verify only (`origin/main` is already e1defee4 or later), then
+    retry; the old body's "ancestor" check would pass and it would push the plan-log
+    commits, which is harmless (docs only, no image) but pointless.
+- Runner behaviour seen today: a `task_blocked` checkpoint offers retry and skip, and
+  a retry from the run page does not wait for an open change request from the same
+  task; resolving the change request does not close the checkpoint; a change request
+  still `queued` (not yet delivered to this chat) can be resolved by id.
 
 ### C7: the flaky poller chain test (2026-12-23 night)
 - C7 (from R19): `generation-poller.chain.test.ts` "runs the steps one after the other
@@ -2402,3 +2458,209 @@ Skipped or follow-up, for the final report
 Retried.
 
 The owner chose option A in the planner chat on 2026-12-24: push as is, 10 images and 12 services. Your task body was rewritten for that after the last attempt started, and C8 and C9 are resolved. Read the body again from the start and follow it, not the earlier version: the two packages/utils files and the 10-image, 12-service CI plan are now expected and are not a reason to stop. Do not raise the same plan-impact again.
+
+### 2026-12-24 · T34 · done
+Push 2 is deployed and verified. Nothing was committed.
+
+- Pushed sha: e1defee49b4421efc620697718d345d00be2b234 (2026-12-24T17:18:50Z)
+- Rollback sha: ec74c69f07dac27c20f2c4b41a30334bb5519c30
+- CI run: [51633047705](https://github.com/codemonkey800/lilnas/actions/runs/51633047705). 13 checks, 10 image builds and deploy succeeded; base-images skipped as planned
+- Held-back images: none (the "Held back" text in the log is only workflow script source)
+
+Pre-push gates, all passed
+- origin/main was an ancestor of HEAD; outside apps/tdr-bot and docs only the two named packages/utils files, changing only withDiscordIdentity and its tests
+- utils: 612/612 tests, lint and type-check clean. My first test call exited 1 because an extra `--` made jest treat `--maxWorkers=2` as a path; the rerun passed
+- no migration; detect gave the expected 10 images and 12 services; newest successful CI sha equalled origin/main
+
+Services (before: tdr-bot ec74c69f, the other eleven 40c22157; after: all e1defee4, running; rechecked at 17:28:30Z with StartedAt unmoved; 0 error lines since push)
+
+| service | health | restarts | address before -> after | result |
+|---|---|---|---|---|
+| auth | healthy | 0 | 307 -> 307 | pass |
+| auth-frontend | healthy | 0 | (auth's) | pass |
+| dashcam | none | 0 | 200 -> 200 | pass |
+| dev-dashboard | healthy | 0 | 302 -> 302 | pass |
+| download | none | 0 | 302 -> 302 | pass |
+| equations | none | 0 | 404 -> 404 | pass |
+| icloud-backup | healthy | 0 | 302 -> 302 | pass |
+| icloud-backup-frontend | healthy | 0 | (icloud-backup's) | pass |
+| me-token-tracker | none | 0 | no address | pass |
+| portal | none | 0 | 302 -> 302 | pass |
+| tdr-bot | none | 0 | 302 -> 302 | pass |
+| theater | none | 0 | 200 -> 200 | pass |
+
+Log lines judged by
+- auth, dev-dashboard, download, equations, icloud-backup, me-token-tracker, theater: "Nest application successfully started"
+- download, equations: also "Successfully connected to minio."
+- me-token-tracker: also "Successfully reloaded application commands."
+- auth-frontend, dev-dashboard, icloud-backup-frontend, portal, theater: "✓ Ready in 0ms"
+- dashcam: "Configuration complete; ready for start up", then GET / 200
+
+tdr-bot checks, all passed
+- compose ps: Up
+- bot logged in: "TDR bot initialized" (the ready handler), emoji.reconcile synced 165, "Successfully reloaded application commands."
+- skills: ["chat","generation","math","media","reminder"]
+- jobs in flight at boot: submitted 0, delivering 0 (none to resume)
+- no error or warn lines; one discord.js deprecation notice for the `ready` event name
+- health: configured true, sandbox false, enabled true, pollerRunning true, catalogModels 688, activeJobs 0
+- settings: 1 owner ID, 0 allowed user IDs, autoRunMaxUsd 0.25, dailyCapUsd 10
+- summary: balanceUsd 50.365008; jobs?limit=5: empty list
+- https://tdr.lilnas.io/generation: 302 to the auth.lilnas.io login
+
+Plan checks at e1defee4: build, lint, type-check, jest 1865/1865 (99 suites), secrets verify and mockups:lint all pass.
+
+Trial cleanup
+- tdr-dev stop was a no-op (no container); the trial worktree is removed and pruned
+- lilnas-tdr-dev-db (run from the main checkout's compose file) is still up
+- the removed checkout's apps/tdr-bot/.env.dev had GENERATION_ALLOWED_USER_IDS, which the main checkout's .env.dev lacks; add it again before trying generation on a dev bot
+
+Rollback for the owner (not run)
+- everything: revert ec74c69f..e1defee4 on main and push (rebuilds the 10 images)
+- tdr-bot alone: `cd /opt/lilnas && sudo -u deploy env LILNAS_TAG=ec74c69f07dac27c20f2c4b41a30334bb5519c30 docker compose up -d tdr-bot`
+- another service alone: same command with LILNAS_TAG=40c221573cc3fa73a7ab7f8bc7041e3faa1ec556 and its name. This works only while the registry still holds that tag (not checked); the ec74c69f tag does not exist for the other apps
+
+Skipped, partial or follow-up
+- no real generation was run in production, so the first paid one is still unobserved
+- H3 (push-1 manual try and go/no-go) was skipped
+- 25 P2 review findings are noted and not fixed (F3-F13, F17-F23, F26-F31, F39)
+- the generation page shows 500s if opened before the API is up after a restart
+- sandbox video-edit output is image/avif posted as .png
+- R20's remaining members.fetch() branch was probably not exercised live
+- the deploy log warns of an orphan container, lilnas-nexus-code-mbp-1; this task did not touch it
+- project memory now records the feature as deployed
+
+No commits: nothing to integrate.
+
+### 2026-12-24 · Phase 5 · review cycle 1
+The phase's only code change makes /reminders/members serve from the guild member cache and share one gateway fetch when the cache is short. It holds up against the discord.js 14.27.0 source and its tests cover the new paths; no findings.
+
+Suspicions:
+- A drifted memberCount would bring the rate limit back — apps/tdr-bot/src/api/reminders.controller.ts:219 · The cache is trusted only when its size reaches guild.memberCount, which discord.js takes from the gateway's member_count and then only increments or decrements. If that number is ever higher than the members Discord returns, every request fetches again and quick reloads return 500, as before the change. · confirm by: On the production bot, compare guild.memberCount with guild.members.cache.size after a full members.fetch().
+
+Spec check:
+- extra: Commit nothing (apps/tdr-bot/src/api/reminders.controller.ts) — None of the three task bodies asks for this change. T40's notes attribute it to a separate fix, R20, for quick reloads and concurrent member requests.
+- unverifiable: the 12 services on the pushed revision, or the held-back ones named (T34 notes) — The start of the note is cut off in the packet, so the per-service table was not visible. Check the CI run and the revision label of each of the 12 containers.
+- unverifiable: which of the 18 checks pass on the run branch's latest commit (/storage/files/tdr-bot/plan-023/push-2/report.md) — The notes claim 18 of 18 on trial commit 0dbbf265, while T34 names e1defee4 as the pushed end. Confirm that only docs changed between the two.
+- unverifiable: Production running the whole feature (T34 notes) — The notes say no real generation has been run in production. A person should watch the first paid job through to delivery.
+- unverifiable: The dev bot logged in to Discord; full-suite result (T33 notes) — The full-suite line (3160 passed) and the bot login appear only in the notes; the packet's check results cover the scoped run.
+
+Declined to judge:
+- A rate-limited or timed-out members fetch still returns a 500 instead of a 503 or the partial cache — The endpoint behaved this way before the change, the error stays visible, and the next request retries.
+- memberFetch is one field, not one per guild — The controller only ever uses the first cached guild, so there is one key in practice.
+- The generation page shows 500s when opened before the API is up after a restart, and sandbox video-edit output is image/avif posted as .png — Both are reported in the task notes for the owner and neither is in this diff.
+
+Checked:
+- The cache goes stale or incomplete, so members are missing from the list — apps/tdr-bot/src/app.module.ts and discord.js GUILD_MEMBER_ADD, GuildMemberRemove and Guild._patch: The GuildMembers intent is set and no makeCache or sweepers option was found. Join and leave events update the cache and memberCount together, and a new guild payload resets both, so a short cache triggers a fetch.
+- The shared promise stays set after a failed fetch — apps/tdr-bot/src/api/reminders.controller.ts allMembers: finally() clears it on success and on failure, and callers await the same chained promise, so there is no unhandled rejection. A test covers the retry.
+- Returning the cache instead of the fetched collection changes the contract — discord.js GuildMemberManager._fetchMany and RemindersController.members: The full fetch adds members to the same cache. members() copies, filters and sorts the values without mutating the cache, and the response shape is unchanged.
+- Another full-member fetch still hits the gateway limit — apps/tdr-bot/src: The only other members.fetch call outside tests is a single thread member lookup in commands/tldr/window.service.ts.
+- The new tests would pass if the behaviour broke — apps/tdr-bot/src/api/__tests__/reminders.controller.test.ts: They assert fetch call counts and response contents for cached, concurrent, short-cache and failed-fetch cases. Removing the cache check or the shared promise would fail them.
+
+### 2026-12-24 · Final report
+The run finished with every task integrated. Push 1 and push 2 are both on `main`. Push 2 (pushed sha `e1defee4`, rollback `ec74c69f`) is deployed and its checks passed. Not all planned work happened: H3 was skipped, and 25 P2 review findings are open.
+
+Task outcomes and commits (8-character shas)
+
+Foundations, pushed in push 1
+- `T1` MuAPI HTTP client, env keys, recorded fixtures: done, `84099fe6`
+- `T2` jobs and settings tables, shared types, jobs repository: done, `9625043c`
+- `T3` generation admin page mockup: done, `5a7e1e5f`
+- `H1` go-ahead for keys, sandbox, production bucket and paid probe: approved
+- `H2` mockup review: approved
+- `T4` MuAPI key in encrypted env, sandbox key, allowlist seeded: done, `6f277ebc`
+- `T5` generations bucket on production storage, tdr-bot write access: done, `f1101f13`
+- `T6` live check against a sandbox key: done, `2cff466c`
+- `T7` paid probe: MuAPI accepts storage and Discord links as inputs: done, `844afba5`
+- `T8` cached model catalog, loose name resolution, listings: done, `0a127b39`
+- `T9` request builder (schema, media placement, validation, alternatives): done, `c46d501f`
+- `T10` settings service (allowlist, limits, default models): done, `840c15c6`
+- `T11` spending guard (allowlist, price, threshold, 24-hour cap, concurrency): done, `33f4dd63`
+- `T12` model role `generation`, selectable on the settings page: done, `26509951`
+- `T13` attachments and replied-to message carried to skills: done, `db3a3ce2`
+- `T14` appending to a channel thread from outside a turn: done, `6f7915ee`
+- `T15` video length from the MP4 header; link classification: done, `c504f96a`
+- `T16` finding: download service fetches an Instagram link end to end: done, `8b8a72e2`
+- `T35` doc for recreating the bucket and tdr-bot's storage policy: done, `00011d5f`
+- `T17` generation service, guard in the path: done, `dafde460`
+- `T18` delivery: S3 copy, channel post, thread write: done, `789dc06a`
+- `T19` poller: one loop, backoff by age, restart recovery: done, `64c79e45`
+- `T20` generation skill: plan step and listings: done, `b726b41c`
+- `T21` generation skill: make from text, ask before spending, report status: done, `34527339`
+- `T22` module wiring, skill registration, health endpoint: done, `56e391c9`
+- `T23` live check: dev stack boots, sandbox job runs end to end: done, `1db3cf8f`
+- `T24` full suite once, dev bot on the reviewed branch: done, `d59a0f3b`
+- `H3` manual text-generation try on the dev bot, and go/no-go for push 1: skipped
+- `T36` voiced, readable generation replies; "muapi" ignored in listings: done, `807b40a8`
+- `T37` generation results reply to the message that asked for them: done, `43639198`
+- `T38` varied replies; voiced result and failure posts: done, `f9f8cbf4`
+- `T41` hold a result post until the turn's reply is sent; ack keeps its voice: done, `accafadc`
+- `T42` lost-job post says MuAPI may have charged: done, `b4f497ef`
+- `T39` automated push-1 checklist on the dev bot, owner report: done, `aed158fb`
+- `H5` read push-1 report, go/no-go: approved
+- `T25` push 1 to `main`, deploy watched, production verified: done, `4718e595`
+
+Features, pushed in push 2
+- `T26` input resolver (attachments, reply attachments, links, earlier results): done, `2ceb6bbf`
+- `T27` edit and animate from inputs, with the capability check: done, `bf929105`
+- `T28` video page links: fetch through the download service, then price and run: done, `a2e91066`
+- `T29` chained requests: several steps from one message: done, `58f26a37`
+- `T30` admin API: settings, spend, job history, cancel: done, `665c959a`
+- `T31` generation admin page: done, `622374c9`
+- `T43` admin page job counts and "Room again at" from the server: done, `806ebba3`
+- `T32` live check of inputs, video, chain and admin page on the dev stack: done, `3754b77e`
+- `T44` a cancel that lands while a job is being sent stays a cancel: done, `3c1b7145`
+- `T33` full suite once (3160 passed, 156 suites), dev bot on the reviewed branch: done, `766e8459`
+- `T40` automated push-2 checklist on the dev bot and admin page: done on round 2, `2247daaf` (round 1 was partial, see below)
+- `H4` read push-2 report, go/no-go: approved
+- `T34` push 2 to `main`, deploy watched, production verified, trial checkout removed: done, `ff3e7df8`
+
+Review fixes (P1 and P2 from phase 4 review cycle 2, plus one from T40)
+- `R1` zero-length movie header reads as 0 seconds, not null: done, `d37c56b6`
+- `R2` README storage recreate and check blocks no longer export the access key or secret: done, `66d88a9b`
+- `R3` cancelling a submitted job keeps its cost in the daily cap, since MuAPI still bills it: done, `601c114c`
+- `R4` a job stranded between insert and submit is polled and releases its slot: done, `4b282c08`
+- `R5` delivery retry no longer re-polls MuAPI every tick when the fetch fails or is not terminal: done, `3177c2bc`
+- `R6` listings use "- **" bullets, not "* **": done, `aad7e3ee`
+- `R7` the "underway" ack can no longer post after the finished result: done, `43f64d65`
+- `R8` error-level log when a job is lost to a restart during submit: done, `40925d54`
+- `R9` status reply no longer corrupts storage links containing underscores: done, `1eb29ef0`
+- `R10` a restart right after submit no longer loses the job: done, `f28d8b12`
+- `R11` a failed or timed-out submit is no longer reported as "refused": done, `e2a662b7`
+- `R12` markdown links whose text contains a URL are no longer broken by protectUrls: done, `e003163e`
+- `R13` page links work for users whose display name is not Latin-1: done, `ba14f120`
+- `R14` "cancel that" stops a page-link job being fetched or a running chain: done, `6fd03cbd`
+- `R15` edit request with no usable input no longer runs as a paid text-only generation: done, `a2bec4c3`
+- `R16` history keeps media reached by replying to someone else's message: done, `4d111bd9`
+- `R17` a video page link in step 2 or 3 no longer refuses the whole chain: done, `84fcca52`
+- `R18` cancel dialog says when a chain step may already have reached MuAPI: done, `c532b1df`
+- `R19` a chain step whose model cannot take the media offers alternatives: done, `65dae8bd`
+- `R20` `/api/reminders/members` no longer 500s on a quick reload of `/generation`: done, `c0dec735`
+
+Deviations from the plan
+- H3 is marked skipped, but T36 to T38 and T41 to T42 are labelled as fixes from H3 testing. The record does not say how much manual testing happened. Push 1 went ahead on H5, which rested on the automated checklist T39.
+- T34 was blocked twice (change requests C8 and C9), then pushed on the third attempt. The owner chose option A. The push therefore included the two `packages/utils/src/download` files, and it rebuilt and redeployed 10 images and 12 services, not only tdr-bot.
+- R20 was not in the original plan. It came from T40 round 1, which found a blocking defect and returned partial. Round 2 re-ran all 18 checks on trial commit `0dbbf265` and all passed. Between `0dbbf265` and the pushed `e1defee4`, only docs changed (checked with git diff), so those results cover the pushed code.
+- Push 2 deploy checks (T34): all 12 services healthy or running on `e1defee4` with no restarts and no error lines since push. tdr-bot's health reports configured, poller running, 0 active jobs. The first paid generation in production has not run yet.
+
+Defects reported and how they were resolved
+- Phase 4 review cycle 2: the P1 findings became R1 to R19, all integrated.
+- T40 round 1: `/generation` reload returned 500 on `/api/reminders/members` when Discord rate-limited the members fetch. Fixed by R20 (serve from the member cache, share one in-flight fetch). Verified only with fakes, not against live Discord.
+- T34 gates (C8, C9): resolved by the owner's choice of option A.
+
+Unfixed review findings and known issues
+- 25 P2 review findings are not fixed: F3 to F13, F17 to F23, F26 to F31, F39.
+- The generation page shows 500s if it is opened before the API is up after a restart.
+- Sandbox video-edit output is `image/avif` but is posted as `.png`.
+- R20's remaining branch: on a freshly restarted bot, if the previous process fetched all members less than about 30 seconds earlier, the first load can still be rate-limited and return 500. The `members.fetch()` branch was probably not exercised live.
+- Phase 5 review cycle 1 found no defects. It raised one unverified suspicion: if `guild.memberCount` drifts above the real member count, every request refetches and quick reloads return 500 again (`apps/tdr-bot/src/api/reminders.controller.ts:219`).
+
+Open follow-ups
+- No real generation has run in production yet. Watch the first paid job through to delivery.
+- The trial's `apps/tdr-bot/.env.dev` had `GENERATION_ALLOWED_USER_IDS`, which the main checkout's `.env.dev` lacks. Add it before trying generation on the dev bot.
+- `lilnas-tdr-dev-db` is still up, started from the main checkout's compose file.
+- The deploy log warns of an orphan container, `lilnas-nexus-code-mbp-1`. This run did not touch it.
+- Why T40 left the dev bot running with no `tdr-dev` container afterwards was not checked.
+- Rollback, not run: for everything, revert `ec74c69f..e1defee4` on `main` and push. For tdr-bot only: `cd /opt/lilnas && sudo -u deploy env LILNAS_TAG=ec74c69f07dac27c20f2c4b41a30334bb5519c30 docker compose up -d tdr-bot`. The effect of restarting auth and download was not measured.
+
+### 2026-12-24 · Landed
+Squash-merge of `feat/tdr-bot-muapi-generation` into `main` as `feat(tdr-bot): generate and edit images and video through MuAPI`, authored as Jeremy Asuncion.
