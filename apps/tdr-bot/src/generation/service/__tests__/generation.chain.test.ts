@@ -5,6 +5,7 @@ import {
   ChainHarness,
   chainHarness,
   draft,
+  NOW,
   restyle,
   stepInput,
   STORAGE,
@@ -404,6 +405,91 @@ describe('GenerationService.startNextStep', () => {
 
     expect(next).toMatchObject({ kind: 'failed', mayHaveCharged: true })
   })
+})
+
+describe('cancelling a step while it is being sent to MuAPI', () => {
+  /** Makes the next submit wait until the test answers or fails it. */
+  function holdSubmit(h: ChainHarness) {
+    type Sent = Awaited<ReturnType<ChainHarness['muapi']['submit']>>
+    let answer: (value: Sent) => void = () => undefined
+    let fail: (err: Error) => void = () => undefined
+    const sent = new Promise<Sent>((resolve, reject) => {
+      answer = resolve
+      fail = reject
+    })
+    h.muapi.submit.mockImplementationOnce(() => sent)
+    return {
+      accept: () =>
+        answer({
+          requestId: 'req-late',
+          status: 'processing',
+          endpoint: '',
+          body: {},
+        }),
+      fail: () => fail(new MuapiError('no credit', { status: 402 })),
+    }
+  }
+
+  async function untilSubmits(h: ChainHarness, calls: number) {
+    for (let i = 0; i < 50 && h.muapi.submit.mock.calls.length < calls; i++) {
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    expect(h.muapi.submit).toHaveBeenCalledTimes(calls)
+  }
+
+  /** Step 2 of three is on the wire when its user cancels the chain. */
+  async function cancelledMidSubmit() {
+    const h = chainHarness()
+    await h.service.requestChain(threeSteps())
+    const done = await finishFirstStep(h)
+    const call = holdSubmit(h)
+    const next = h.service.startNextStep(done)
+    await untilSubmits(h, 2)
+    await h.service.cancel(h.jobs.all()[1].id, USER)
+    return { h, next, ...call }
+  }
+
+  it('starts nothing when MuAPI then accepts, and stores the request id', async () => {
+    const { h, next, accept } = await cancelledMidSubmit()
+
+    accept()
+
+    await expect(next).resolves.toEqual({ kind: 'none' })
+    expect(h.jobs.statuses()).toEqual(['delivering', 'cancelled', 'cancelled'])
+    expect(h.jobs.all()[1]).toMatchObject({
+      muapiRequestId: 'req-late',
+      submittedAt: NOW,
+    })
+  })
+
+  it('reports no failure when the call then fails', async () => {
+    const { h, next, fail } = await cancelledMidSubmit()
+
+    fail()
+
+    await expect(next).resolves.toEqual({ kind: 'none' })
+    expect(h.jobs.statuses()).toEqual(['delivering', 'cancelled', 'cancelled'])
+    expect(h.jobs.all()[1]).toMatchObject({
+      muapiRequestId: null,
+      error: null,
+    })
+  })
+
+  it.each(['accept', 'fail'] as const)(
+    'leaves every step cancelled from the first one (%s)',
+    async outcome => {
+      const h = chainHarness()
+      const call = holdSubmit(h)
+      const request = h.service.requestChain(threeSteps())
+      await untilSubmits(h, 1)
+      await h.service.cancel(h.jobs.all()[0].id, USER)
+
+      call[outcome]()
+      await request
+
+      expect(h.jobs.statuses()).toEqual(['cancelled', 'cancelled', 'cancelled'])
+    },
+  )
 })
 
 describe('a chain that starts from a video page link', () => {

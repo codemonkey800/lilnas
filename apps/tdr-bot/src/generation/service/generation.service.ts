@@ -476,7 +476,8 @@ export class GenerationService implements OnModuleDestroy {
    * step's file on our storage as its input (MuAPI can fetch those links) and
    * is submitted. It was priced and agreed to with the rest of the chain, so
    * only whether the user may still generate is checked. Safe to call again:
-   * only a `waiting` step is ever started.
+   * only a `waiting` step is ever started. A step cancelled while it was being
+   * sent counts as not started.
    */
   async startNextStep(done: GenerationJob): Promise<NextStep> {
     if (!done.chainId) return { kind: 'none' }
@@ -545,14 +546,19 @@ export class GenerationService implements OnModuleDestroy {
     if (!claimed) return { kind: 'none' }
 
     const result = await this.trackedSubmit(claimed)
-    return result.kind === 'error'
-      ? {
-          kind: 'failed',
-          job: { ...claimed, status: 'failed' },
-          message: result.message,
-          ...(result.mayHaveCharged ? { mayHaveCharged: true } : {}),
-        }
-      : { kind: 'started', job: claimed }
+    if (result.kind !== 'error') {
+      return result.kind === 'submitted' && result.job.status === 'cancelled'
+        ? { kind: 'none' }
+        : { kind: 'started', job: claimed }
+    }
+    const stored = await this.jobs.findById(claimed.id)
+    if (stored?.status === 'cancelled') return { kind: 'none' }
+    return {
+      kind: 'failed',
+      job: { ...claimed, status: 'failed' },
+      message: result.message,
+      ...(result.mayHaveCharged ? { mayHaveCharged: true } : {}),
+    }
   }
 
   /** Cancels the steps of `job`'s chain that come after it and have not started. */
@@ -1055,7 +1061,8 @@ export class GenerationService implements OnModuleDestroy {
   /**
    * Sends the job to MuAPI. Called once per job, with the row already counted
    * as submitted. A failure marks it failed and is never retried: a retry
-   * could pay twice.
+   * could pay twice. The row may be cancelled while MuAPI is answering, so the
+   * outcome is only written over a row that is still `submitted`.
    */
   private async submit(job: GenerationJob): Promise<RequestResult> {
     let requestId: string
@@ -1073,7 +1080,7 @@ export class GenerationService implements OnModuleDestroy {
         { err, jobId: job.id, model: job.model },
         'submit to MuAPI failed',
       )
-      await this.jobs.update(job.id, {
+      await this.jobs.transition(job.id, 'submitted', {
         status: 'failed',
         error: unanswered
           ? `no answer from MuAPI, so it may still have charged: ${text}`
@@ -1096,13 +1103,16 @@ export class GenerationService implements OnModuleDestroy {
     }
 
     const at = new Date(this.now())
-    const updated = await this.jobs.update(job.id, {
-      status: 'submitted',
-      muapiRequestId: requestId,
-      submittedAt: at,
-      nextPollAt: at,
-    })
-    return { kind: 'submitted', job: updated ?? job }
+    const accepted = { muapiRequestId: requestId, submittedAt: at }
+    // A cancelled row keeps its status and is not polled, but still needs the
+    // request id: MuAPI bills the job, and the daily spend counts it by that.
+    const stored =
+      (await this.jobs.transition(job.id, 'submitted', {
+        ...accepted,
+        status: 'submitted',
+        nextPollAt: at,
+      })) ?? (await this.jobs.update(job.id, accepted))
+    return { kind: 'submitted', job: stored ?? job }
   }
 
   /** The poll time of a row counted as submitted before MuAPI has answered. */

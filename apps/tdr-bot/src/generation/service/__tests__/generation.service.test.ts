@@ -239,6 +239,12 @@ class FakeJobs {
     },
   )
 
+  listDuePolls = jest.fn(async (now: Date) =>
+    [...this.rows.values()].filter(
+      r => r.status === 'submitted' && r.nextPollAt && r.nextPollAt <= now,
+    ),
+  )
+
   latestAwaitingConfirmation = jest.fn(
     async (userId: string, channelId: string) =>
       [...this.rows.values()]
@@ -387,6 +393,28 @@ function setup() {
 /** Put the guard in the "ask first" band. */
 function pricey(guard: FakeGuard, costUsd = 1) {
   guard.config.price = { costUsd, lengthUnknown: false }
+}
+
+/** Lets the request run until MuAPI has been called. */
+async function untilSent(submit: jest.Mock): Promise<void> {
+  for (let i = 0; i < 50 && submit.mock.calls.length === 0; i++) {
+    await tick()
+  }
+  expect(submit).toHaveBeenCalledTimes(1)
+}
+
+/** A submit that answers, or fails, when the test says so. */
+function held() {
+  let release: (value: { requestId: string; status: string }) => void = () =>
+    undefined
+  let fail: (err: Error) => void = () => undefined
+  const sent = new Promise<{ requestId: string; status: string }>(
+    (resolve, reject) => {
+      release = resolve
+      fail = reject
+    },
+  )
+  return { sent, release, fail }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -882,27 +910,6 @@ describe('GenerationService', () => {
   })
 
   describe('shutdown while a submit is in flight', () => {
-    /** Lets the request run until MuAPI has been called. */
-    async function untilSent(submit: jest.Mock): Promise<void> {
-      for (let i = 0; i < 50 && submit.mock.calls.length === 0; i++) {
-        await tick()
-      }
-      expect(submit).toHaveBeenCalledTimes(1)
-    }
-
-    function held() {
-      let release: (value: {
-        requestId: string
-        status: string
-      }) => void = () => undefined
-      const sent = new Promise<{ requestId: string; status: string }>(
-        resolve => {
-          release = resolve
-        },
-      )
-      return { sent, release }
-    }
-
     it('waits for the request id to be stored before it lets the shutdown go on', async () => {
       const { service, jobs, submit } = setup()
       const { sent, release } = held()
@@ -1260,6 +1267,55 @@ describe('GenerationService', () => {
       await service.cancel(asked.job.id, USER)
 
       expect(jobs.spent(USER)).toBe(0)
+    })
+  })
+
+  describe('cancel while a submit is in flight', () => {
+    /** A request whose submit is on the wire, cancelled by its user. */
+    async function cancelledMidSubmit() {
+      const ctx = setup()
+      const call = held()
+      ctx.submit.mockReturnValue(call.sent)
+      const request = ctx.service.request(draft())
+      await untilSent(ctx.submit)
+      const { id } = ctx.jobs.only()
+      await expect(ctx.service.cancel(id, USER)).resolves.toMatchObject({
+        status: 'cancelled',
+      })
+      return { ...ctx, ...call, request }
+    }
+
+    it('stays cancelled when MuAPI then accepts, and stores the request id', async () => {
+      const { jobs, release, request } = await cancelledMidSubmit()
+
+      release({ requestId: 'req_1', status: 'pending' })
+
+      await expect(request).resolves.toMatchObject({
+        kind: 'submitted',
+        job: { status: 'cancelled', muapiRequestId: 'req_1' },
+      })
+      expect(jobs.only()).toMatchObject({
+        status: 'cancelled',
+        muapiRequestId: 'req_1',
+        submittedAt: NOW,
+        nextPollAt: new Date(NOW.getTime() + SUBMIT_GRACE_MS),
+      })
+      expect(jobs.spent(USER)).toBe(0.1)
+      const later = new Date(NOW.getTime() + 2 * SUBMIT_GRACE_MS)
+      await expect(jobs.listDuePolls(later)).resolves.toEqual([])
+    })
+
+    it('stays cancelled, not failed, when the call then fails', async () => {
+      const { jobs, fail, request } = await cancelledMidSubmit()
+
+      fail(new Error('boom'))
+
+      await expect(request).resolves.toMatchObject({ kind: 'error' })
+      expect(jobs.only()).toMatchObject({
+        status: 'cancelled',
+        muapiRequestId: null,
+        error: null,
+      })
     })
   })
 
