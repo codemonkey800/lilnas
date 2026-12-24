@@ -224,7 +224,61 @@ Research on 2026-12-12, so a cleared context does not lose it.
 - **Follow-ups not in this run:** Prometheus counters and a Grafana panel; the `generations`
   bucket in `infra/init-minio.sh` for the dev MinIO; audio and lipsync models.
 
-### C7: the flaky poller chain test (2026-12-23 night; newest, read first)
+### C8: push 2 carries `packages/utils`, so it redeploys 12 services (2026-12-24; newest, read first)
+- State when written: every task but T34 is done; H4 is approved. T34's first attempt
+  stopped before pushing (nothing changed in production, dev bot and trial checkout
+  untouched) and opened a `task_blocked` checkpoint (`a7613270-…`). Run branch tip
+  afe5b665; `origin/main` and the newest successful push run are both ec74c69f (push 1
+  plus later main merges), so CI's base is `origin/main`.
+- C8 (from T34): R13 (ba14f120, review finding F32) fixed the header problem in
+  `packages/utils/src/download/client.ts` (`withDiscordIdentity`, plus tests in
+  `client.spec.ts`), as its finding suggested. T34's old preconditions ("only
+  `apps/tdr-bot/**` and `docs/**`", "only the tdr-bot image") could not hold. I ran
+  `pnpm lilnas ci detect --base origin/main --head HEAD --json` myself: 10 images
+  (auth, dashcam, dev-dashboard, download, equations, icloud-backup, me-token-tracker,
+  portal, tdr-bot, theater), 12 services in `pull`, `full`/`baseImages`/`decrypt`
+  false, 13 packages checked (tdr-code is checked, never deployed).
+- The owner decided, in this chat on 2026-12-24 (a question with two options): push
+  as is, 12 services. He was told it restarts auth, download, theater and
+  icloud-backup now and that the other services can only be rolled back by a revert.
+  The option he declined (my recommendation): a task moving the fix into
+  `apps/tdr-bot` and restoring `packages/utils` to main. Only tdr-bot calls
+  `withDiscordIdentity` (`DownloadClientFactory.forDiscord` and
+  `download-command.service.ts`), so that would have lost nothing.
+- Resolved `planned` with T34: body rewritten (allowed paths, the exact 10 and 12, a
+  `@lilnas/utils` test/lint/type-check precheck, CI-base check, a baseline of revision
+  labels and address status codes, per-service checks after the deploy, partial-deploy
+  handling, wider rollback text). No task added. `nexus_plan_check` ok (69 tasks, old
+  skill-path warnings only).
+- Facts measured on 2026-12-24 for judging T34's report:
+  - Before the push tdr-bot runs revision ec74c69f, the other eleven 40c22157 (a full
+    deploy on 2026-12-22), all restart count 0. Health checks exist only on auth,
+    auth-frontend, dev-dashboard, icloud-backup, icloud-backup-frontend.
+  - Unauthenticated status codes: auth 307, dashcam 200, dev 302, download 302,
+    equations 404, icloud-backup 302, portal 302 (`portal.lilnas.io`),
+    tdr `/generation` 302, theater 200. The 404 on equations is normal.
+  - A red check or build holds back only its own image (`docs/deploy.md`, "Partial
+    deploys"); the run is then red and is not a base, so the next push redeploys
+    everything since ec74c69f. T34 reports a held-back image and does not re-run.
+  - Rollback: `LILNAS_TAG=ec74c69f…` exists only for tdr-bot (that run built one
+    image); the other apps' last tag is 40c22157 if the registry cleanup has kept it.
+- If T34 reports another app held back by a red check that has nothing to do with this
+  diff (a flaky suite in `apps/download`, say): the owner's choices are
+  `gh run rerun <id> --failed` or a dispatch (`docs/deploy.md`, "Manual deploys"); T34
+  was told to do neither.
+- H4's card still says "deploys tdr-bot again" and "the bot is away for about a
+  minute"; an approved card's text cannot be changed. The owner's later answer here
+  supersedes it.
+- Phase 5's review runs after T34, so it reads the pushed code.
+- C9 is the same request again: the first `task_blocked` checkpoint was answered with
+  retry (not by me) at 09:14 on 2026-12-24, two minutes before the new body was on
+  disk, so attempt 2 ran the old body, stopped at the same gate and raised C9 with a
+  second checkpoint (`80f4d3b4-…`). Resolved `planned` with T34, no further edit
+  beyond a note that a missing `tdr-dev` container is fine (attempt 2 found none).
+  Lesson: when a blocked task's body needs a rewrite, `pause` the run first; a retry
+  from the run page reads whatever body is on disk at that moment.
+
+### C7: the flaky poller chain test (2026-12-23 night)
 - C7 (from R19): `generation-poller.chain.test.ts` "runs the steps one after the other
   to the end" sometimes ends with the last step `delivering`. It failed the jest check
   in the run worktree at 9e288153 and opened an `integration_conflict` (stage
@@ -2300,3 +2354,51 @@ Follow-ups carried from T40, for the final report:
 - R20's remaining members.fetch() branch was probably not exercised live
 
 Retried.
+
+### 2026-12-24 · T34 · blocked
+NOT PUSHED. No push, no production change, no trial cleanup. Do not retry until T34 is
+amended or the code changes, or it will stop at the same gate.
+
+Needed: an owner or planner decision on change request C8 (delivered, unresolved).
+A (recommended): amend T34 to allow packages/utils/src/download/** in the diff and the
+10-image, 12-service plan, and to check that all 12 services come up.
+B: move R13's fix into apps/tdr-bot and restore the two packages/utils files to main.
+
+Shas
+- head: 8f7f35ab
+- pushed: none
+- rollback (origin/main): ec74c69f07dac27c20f2c4b41a30334bb5519c30
+- CI run for this push: none. Production checks: not run.
+
+What A would redeploy
+- images: auth, dashcam, dev-dashboard, download, equations, icloud-backup,
+  me-token-tracker, portal, tdr-bot, theater
+- services: those, plus auth-frontend and icloud-backup-frontend
+- the 11 non-tdr-bot services run revision 40c221573cc3fa73a7ab7f8bc7041e3faa1ec556;
+  `git diff 40c22157..ec74c69f` outside apps/tdr-bot and docs is empty
+- withDiscordIdentity has two non-test callers, both in apps/tdr-bot
+- auth restarting may briefly affect sign-in on protected sites; download restarting
+  may interrupt downloads in progress (neither measured)
+
+Rollback after a push: revert the pushed commits on main and push. For tdr-bot only:
+`cd /opt/lilnas && sudo -u deploy env LILNAS_TAG=ec74c69f07dac27c20f2c4b41a30334bb5519c30 docker compose up -d tdr-bot`.
+That tag does not cover the other 11 services.
+
+Plan checks at 8f7f35ab: build, lint, type-check, jest 1865/1865 (99 suites),
+secrets verify and mockups:lint all pass. Tree is clean.
+
+Current state
+- trial checkout still at /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi (0dbbf265)
+- there is no tdr-dev container now, though T40 left the dev bot running; I did not
+  check why. lilnas-tdr-dev-db is up.
+
+Skipped or follow-up, for the final report
+- H3 was skipped (push-1 manual try and go/no-go)
+- 25 P2 review findings are noted and not fixed (F3-F13, F17-F23, F26-F31, F39)
+- the generation page shows 500s if opened before the API is up after a restart
+- sandbox video-edit output is image/avif posted as .png
+- R20's remaining members.fetch() branch was probably not exercised live
+
+Retried.
+
+The owner chose option A in the planner chat on 2026-12-24: push as is, 10 images and 12 services. Your task body was rewritten for that after the last attempt started, and C8 and C9 are resolved. Read the body again from the start and follow it, not the earlier version: the two packages/utils files and the 10-image, 12-service CI plan are now expected and are not a reason to stop. Do not raise the same plan-impact again.
