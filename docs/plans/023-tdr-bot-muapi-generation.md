@@ -2107,3 +2107,28 @@ Reproduced and fixed F37. The new tests failed on the old code and pass now.
 - `CancelJobDialog` loads the chain with `useGenerationJob`. It trusts the steps only once they have been fetched since the dialog opened and without error, so a chain cached from an opened row is ignored until it is re-read.
 - Left as is, outside the finding: with an earlier step `delivering` or `completed` (sent, but not cancelled by this action), a waiting step's dialog still says "Nothing has been sent to MuAPI".
 Checks: lint, type-check, `secrets verify` and `mockups:lint` pass. The full jest run had 1830 of 1831 passing. The one failure was `generation/poller/__tests__/generation-poller.chain.test.ts` ("runs the steps one after the other to the end"), server code this task doesn't touch. The `src/generation/poller` suites passed 63/63 when rerun alone, so it looks flaky under load.
+
+### 2026-12-24 · Phase 4 · review cycle 2
+All seven P1 findings from cycle 1 (F32-F38) are fixed with regression tests, and T44's compare-and-set submit matches its task. I read every hunk of the remediation diff and found no new P0 or P1 defects; two low-impact wording and targeting cases are noted for a person.
+
+Earlier findings: F32 fixed, F33 fixed, F34 fixed, F35 fixed, F36 fixed, F37 fixed, F38 fixed.
+
+Suspicions:
+- 'cancel that' may cancel an older price question instead of the page-link job just posted — apps/tdr-bot/src/llm/skills/generation/skill.ts:1453 · cancelWaiting always prefers a job awaiting confirmation, even when a newer job of the same user is preparing. The user is told 'ok, cancelled. nothing was charged' while the newer job carries on, and it may run if it is under the auto-run limit. R14's suggested fix asked for this order, so it may be accepted. · confirm by: A skill test with an awaiting_confirmation row and a newer preparing row for the same user and channel, plus a decision on which one 'that' means.
+
+Declined to judge:
+- The cancel dialog on a waiting step still says 'Nothing has been sent to MuAPI' while the earlier step is delivering. — The window is short, the cancel does not touch the delivering step, and the sentence is true of the steps being cancelled. R18 disclosed it.
+- Reply media on history messages stored before the senderId stamp is no longer offered. — It only affects old checkpointed messages. The stored item cannot show who replied, and the F35 fix asked for the author lookup on attachments only.
+- Invalid fill values on a step with a page link only surface after the download. — T28 already behaved this way for a single job, and nothing is charged.
+- 'cancel that' does not stop a lone submitted job, or a chain whose last step is already submitted. — This behaviour predates the fix and is outside F33. MuAPI bills an accepted job anyway.
+- No cancel record of a possible charge when a job is cancelled mid-submit and MuAPI then never answers. — T44 says to leave the row alone when the call failed and the row is no longer submitted.
+
+Checked:
+- A cancel during submit is overwritten — apps/tdr-bot/src/generation/service/generation.service.ts submit and startNextStep: Both outcomes use transition from 'submitted'. An accepted job on a cancelled row stores only the request id and submittedAt, and startNextStep returns none in both cases.
+- A cancel interleaves with claiming a prepared chain's rows — apps/tdr-bot/src/generation/service/generation.service.ts claimPrepared and cancel: Both walk the rows in step order with compare-and-set. No order leaves a row submitted without the cancel also reaching it.
+- Later-step page inputs are lost or written to the wrong row — apps/tdr-bot/src/generation/prepare/generation-prepare.service.ts prepare and fetchVideo: Each row stores its own inputs under its own held status (preparing or waiting). A restart skips converted inputs and resumes on a stored downloadJobId.
+- A failed later-step download leaves waiting rows — apps/tdr-bot/src/generation/prepare/generation-prepare.service.ts fail: Step 1 is marked failed and stopLaterSteps cancels the rest. The post says none of the steps were run or charged.
+- senderId does not match the id the resolver compares — apps/tdr-bot/src/messages/llm/llm-orchestration.service.ts sendMessage: The stamp and the graph state's userId are both finalUserId.
+- The cancel dialog trusts a stale cached chain — apps/tdr-bot/src/app/generation/CancelJobDialog.tsx with the 60 s staleTime in components/Provider.tsx: Steps are used only after a fetch made since the dialog opened and without an error. Otherwise the conditional sentence is shown, so it fails safe.
+- A cancelled job is wrongly described as not charged — apps/tdr-bot/src/llm/skills/generation/skill.ts cancelJob: nextPollAt is set only when a row is counted for a submit, and is null on waiting and awaiting_confirmation chain rows, so sent and unsent are told apart.
+- The header check rejects valid names or lets bad ones through — packages/utils/src/download/client.ts HEADER_SAFE: It allows tab, printable ASCII and 0x80-0xFF only. Tests check it against real Headers.
