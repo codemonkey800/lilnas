@@ -3,8 +3,9 @@ import {
   unescapeDiscordTokens,
 } from 'src/messages/response/response-sanitizer'
 
-// setup.ts mocks remark; these tests need the real one.
+// setup.ts mocks remark and unist-util-visit; these tests need the real ones.
 jest.unmock('remark')
+jest.unmock('unist-util-visit')
 
 describe('ResponseSanitizer', () => {
   it('keeps "-" list bullets instead of rewriting them to "*"', async () => {
@@ -38,7 +39,26 @@ describe('ResponseSanitizer', () => {
       'see [here](https://example.com/a_b_c)',
     )
 
-    expect(result).toBe('see [here](https://example.com/a_b_c)\n')
+    expect(result).toBe('see [here](<https://example.com/a_b_c>)\n')
+  })
+
+  it.each([
+    ['is its URL', 'https://example.com/a_b_'],
+    ['ends in a URL', 'docs at https://example.com/a_b_'],
+  ])('keeps a markdown link working when its text %s', async (_, text) => {
+    const result = await new ResponseSanitizer().sanitizeResponse(
+      `[${text}](https://example.com/a_b_)`,
+    )
+
+    expect(result).toBe(`[${text}](<https://example.com/a_b_>)\n`)
+  })
+
+  it('keeps brackets that are part of a bare URL', async () => {
+    const content = 'see https://example.com/q?f[_a_]=1 now\n'
+
+    const result = await new ResponseSanitizer().sanitizeResponse(content)
+
+    expect(result).toBe(content)
   })
 })
 

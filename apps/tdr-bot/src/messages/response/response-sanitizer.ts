@@ -20,9 +20,12 @@ export function unescapeDiscordTokens(markdown: string): string {
 /**
  * A bare http(s) URL in text: not the destination of '[text](url)' or an
  * autolink '<url>' (remark already keeps those intact), and without trailing
- * sentence punctuation or emphasis markers.
+ * sentence punctuation or emphasis markers. It also ends where link text
+ * closes ('](' or ']['), so '[url](url)' is never consumed as one URL; other
+ * brackets stay, as in '?a[0]=1'.
  */
-const BARE_URL_RE = /(?<![(<\w])https?:\/\/[^\s<>*`]*[^\s<>*`.,;:!?'")\]]/g
+const BARE_URL_RE =
+  /(?<![(<\w])https?:\/\/(?:(?!\][([])[^\s<>*`])*[^\s<>*`.,;:!?'")\]]/g
 
 const URL_PLACEHOLDER_RE = /zzurlprotect(\d+)zz/g
 
