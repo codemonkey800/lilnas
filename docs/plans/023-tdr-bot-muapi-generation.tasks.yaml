@@ -3964,13 +3964,10 @@ phases:
         title: Automated push-2 checklist on the dev bot and the admin page, with a report for the owner
         after:
           - T33
-          - R20
         files:
           - apps/tdr-bot/deploy.dev.yml
-        status: todo
-        round:
-          number: 2
-          after: R20
+        status: done
+        commit: 2247daafd458a730720a841921de9fc0d5158d9f
         body: |-
           The owner decides on the second push to `main` from a report, not by testing by hand.
           Run the whole checklist for inputs, video, chains and the admin page against the dev
