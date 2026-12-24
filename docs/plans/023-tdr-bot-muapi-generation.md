@@ -224,7 +224,47 @@ Research on 2026-12-12, so a cleared context does not lose it.
 - **Follow-ups not in this run:** Prometheus counters and a Grafana panel; the `generations`
   bucket in `infra/init-minio.sh` for the dev MinIO; audio and lipsync models.
 
-### C6 and T44: a cancel during the call to MuAPI (2026-12-23; newest, read first)
+### C7: the flaky poller chain test (2026-12-23 night; newest, read first)
+- C7 (from R19): `generation-poller.chain.test.ts` "runs the steps one after the other
+  to the end" sometimes ends with the last step `delivering`. It failed the jest check
+  in the run worktree at 9e288153 and opened an `integration_conflict` (stage
+  `run_checks`) on R13.
+- Cause, checked: `tick()` in
+  `apps/tdr-bot/src/generation/__tests__/helpers/chain-harness.ts` polled the rows for
+  200 `setImmediate` turns after `poller.tick`, and the delivery it waits for writes
+  real files under `/tmp/tdr-generations`. A node probe of only the file part (mkdir,
+  stream to a file, access, rm) on this host at load average 43 took a median of 67
+  turns, at most 646, and over 200 in 8 of 300 tries. The four test files that call
+  `h.tick` or `delivery.deliver` (poller, delivery, prepare and skill chain tests) run
+  several such deliveries per jest run.
+- R17 had already fixed it in its own commit: `tick()` now polls until a 3-second
+  clock deadline. R17's `files` does not list the harness; it edited it anyway. On
+  R17's branch the poller and delivery chain tests passed 12 of 12 (1.1 to 1.3 s a
+  run, so no test sits out the 3 s).
+- Resolved `no_change`: a second task on the same lines would only conflict with R17.
+  No task was added or edited.
+- If R17 is skipped or lands without the harness change (check with
+  `grep -n deadline` on the harness at the run branch tip), add a phase-4 task for it,
+  files: the harness only, and put it in T33's `after`. A stricter fix than the clock:
+  wrap `delivery.deliver` in the harness, keep the promises, and await them in `tick`.
+- Second cause with the same symptom, reasoned and not reproduced, not fixed: the
+  delivery's temp directory is `/tmp/tdr-generations/<job id>`, the chain tests mock
+  `nanoid` to `n1, n2, …`, and jest runs two workers (plus one jest per task worktree
+  during a run). One process's `rm` of the directory between another's `mkdir` and its
+  write stream opening gives ENOENT, the delivery throws, and the row stays
+  `delivering`. The window is a few file-system calls wide, so I left it as a
+  follow-up: a per-process temp root (an env var read by the delivery service, set in
+  `apps/tdr-bot/src/__tests__/setup.ts`) or job ids that include `process.pid` in the
+  four mocks. If the test fails again after R17's change, this is the first suspect.
+- R13's conflict checkpoint (`d0cb6701-…`) is the owner's to resolve; the fitting
+  verdict is `manual_resolved` (it retries the integration and keeps R13's work), best
+  once R17 is on the run branch. I did not resolve it: nobody asked me to.
+- When I looked, the host's load average was 25 to 43 with four tasks' checks running.
+  The bounded waits in the other generation tests (`flush` of 50 turns in
+  `generation-prepare.service.test.ts`, 100 turns in `generation-prepare.chain.test.ts`)
+  wait on promises only, no file I/O, so load does not stretch them.
+
+### C6 and T44: a cancel during the call to MuAPI (2026-12-23)
 - State when written: phase 4's tasks are done and its review (cycle 1) made seven P1 fix
   tasks in phase "R5": R13 (non-Latin-1 display names break page links), R14 (chat cancel
   for a job being fetched or a running chain), R15 (an edit with no input ran as text
@@ -414,7 +454,7 @@ Research on 2026-12-12, so a cleared context does not lose it.
   of C4; dismissing that finding needs the owner's word first.
 
 ### State on 2026-12-21 (read this first; the 2026-12-12 sections below are history)
-- **Newest first:** the sections above ("C6 and T44", "C5", then "C4 and T43", 2026-12-23) are the current state; push 1
+- **Newest first:** the sections above ("C7", "C6 and T44", "C5", then "C4 and T43", 2026-12-23) are the current state; push 1
   has shipped since this list was written. Then "C3, T42 and the restart check" below. The
   "Latest" bullet here is two steps behind.
 - The owner started the run with tasks on `sonnet` at high effort, 4 in parallel, reviewer
@@ -1981,3 +2021,12 @@ Checks: lint, type-check, secrets verify and mockups:lint pass. Jest: 1837 passe
 The failure is src/generation/poller/__tests__/generation-poller.chain.test.ts, "runs the steps one after the other to the end"
 (got delivering/waiting, expected completed/submitted). Run alone three times it failed twice and passed once.
 That test does not import the generation skill, and I did not change it or its harness.
+
+### 2026-12-23 · R17 · done
+F36 reproduced by the new tests, then fixed.
+- A chain with a page link in any step is stored with step 1 `preparing` and the rest `waiting`, even if step 1 has no link. So step 1 doesn't run until every linked video is in.
+- GenerationPrepareService now fetches page inputs from every row of the chain, keeping each `downloadJobId` on its own row, then calls continuePrepared once.
+- A failed download for a later step marks step 1 `failed` and cancels the rest. Nothing is priced, submitted or charged.
+- PAGE_IN_LATER_STEP_MESSAGE is gone. The test that expected the refusal was replaced, as the finding suggested.
+- Test harness: added a `swap` model (video + image). `tick()` now waits up to 3 s on the clock instead of 200 setImmediate turns. With the old wait, one new test and the existing poller chain test "runs the steps one after the other to the end" failed in the full run and passed alone.
+- Unit tests only; nothing was tried against Discord or MuAPI.
