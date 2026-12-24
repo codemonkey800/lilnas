@@ -3097,7 +3097,8 @@ phases:
           - apps/tdr-bot/src/generation/service/
           - apps/tdr-bot/src/generation/generation.module.ts
           - apps/tdr-bot/src/generation/__tests__/generation.modules.test.ts
-        status: todo
+        status: done
+        commit: 2ceb6bbfd2328e0e83a6206d439848e40e47562c
         body: |-
           Requests can now carry media: files attached to the message, files on the message it
           replies to, links pasted in the text, media from the person's earlier messages, and

@@ -1553,3 +1553,15 @@ Decisions:
 - The job list reads `limit + 1` rows, so `nextCursor` is null on the last page.
 Known limit: the cursor is an ISO time with millisecond precision while `createdAt` can hold microseconds, so an older job created in the same millisecond as a page's last job would be skipped.
 Route tests run a Nest app on 127.0.0.1 with fakes, as the reminders controller tests do. No `api.module.ts` change was needed. I did not run the routes against the live app.
+
+### 2026-12-23 · T26 · done
+- `GenerationInputResolver` is provided and exported by `GenerationModule`. Inject it and call `available(...)`. The skill still passes `inputs: []`, so nothing calls `available` yet.
+- No upload path: T7 found that MuAPI accepts both Discord and storage.lilnas.io links. The resolver does not use `MuapiClient` or `GENERATION_BUCKET`; the bucket comes from the URL.
+- DI: `Client` and `MINIO_CONNECTION` are `@Optional()` in the resolver. `GraphTestModule` builds `GenerationModule` with neither, and a new DI test covers that.
+- `GenerationService`'s constructor now takes the resolver fifth, before the test-only options.
+- `ready` throwing `InputError` makes `request` return `{ kind: 'error', message }` and write no row. `confirm` does not re-ready; it sends the stored body.
+- History: stored messages carry no author id, so `available` asks Discord who wrote each one (cache first, at most 20 messages per call). Stamping `userId` into `additional_kwargs` in `llm-orchestration.service.ts` would remove those lookups.
+- Duplicates are left out: a link already offered as an A or R URL, and history media already offered as A or R. P is not filtered, so a replied-to delivery can show under both R and P.
+- Pasted links (`source: 'link'` or `'page'`) are never fetched over HTTP, even on Discord's CDN, so such a video has no length and pricing asks first. A pasted link to our own storage is measured through MinIO.
+- `available` returns link and page inputs with `name` set to the URL. `request` still refuses `kind: 'page'`.
+- `generation.live.test.ts` got the new constructor argument. It was type-checked but not run.
