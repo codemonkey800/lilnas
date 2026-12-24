@@ -2132,3 +2132,27 @@ Checked:
 - The cancel dialog trusts a stale cached chain — apps/tdr-bot/src/app/generation/CancelJobDialog.tsx with the 60 s staleTime in components/Provider.tsx: Steps are used only after a fetch made since the dialog opened and without an error. Otherwise the conditional sentence is shown, so it fails safe.
 - A cancelled job is wrongly described as not charged — apps/tdr-bot/src/llm/skills/generation/skill.ts cancelJob: nextPollAt is set only when a row is counted for a submit, and is null on waiting and awaiting_confirmation chain rows, so sent and unsent are told apart.
 - The header check rejects valid names or lets bad ones through — packages/utils/src/download/client.ts HEADER_SAFE: It allows tab, printable ASCII and 0x80-0xFF only. Tests check it against real Headers.
+
+### 2026-12-24 · T33 · done
+Full suite, run once with --maxWorkers=2: "Tests: 3160 passed, 3160 total" (156 suites). No failing suites.
+
+Trial checkout: /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi, detached at 93632d36 (same as this branch's HEAD).
+
+Health (http://127.0.0.1:8091/api/generation/health):
+{"configured":true,"sandbox":true,"enabled":true,"catalogModels":688,"pollerRunning":true,"activeJobs":0}
+/generation answers 200. lilnas-tdr-dev is healthy with 0 restarts. The log has "TDR bot initialized" (Discord ready event) and 6 guild commands registered in the dev guild. No errors and no "Can't resolve" lines since the last start.
+
+Restart command: docker restart lilnas-tdr-dev
+If the container was removed:
+docker compose -p lilnas-dev -f /home/jeremy/.local/share/lilnas-trials/tdr-bot-muapi/apps/tdr-bot/deploy.dev.yml up -d
+
+For the push-2 checklist:
+- The idle reaper's default is 2 hours (DEFAULT_MAX_IDLE_HOURS=2). I did not check whether Discord traffic counts as activity, so confirm lilnas-tdr-dev is up before testing and restart it if not.
+- The trial's .env.dev already had both tester-id lines and no DOWNLOAD_API_URL or DOWNLOAD_URL, so it was not edited.
+- The trial keeps apps/tdr-bot/.env.prod.decrypted, which compose needs. All *.decrypted files in this task's worktree were removed.
+- tdr-dev-db was already running and was not recreated.
+- The entrypoint still does not build @lilnas/ui. The trial already had packages/ui/dist, and packages/ui has not changed since the previous trial commit.
+
+Plan checks: lint and type-check clean, scoped jest "Tests: 1861 passed, 1861 total", secrets verify and mockups:lint pass.
+
+No commits: nothing to integrate.
