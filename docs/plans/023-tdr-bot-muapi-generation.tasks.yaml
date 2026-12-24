@@ -3557,7 +3557,8 @@ phases:
           - apps/tdr-bot/src/api/api.client.ts
           - apps/tdr-bot/src/components/AppShell.tsx
           - apps/tdr-bot/src/components/__tests__/AppShell.spec.tsx
-        status: todo
+        status: done
+        commit: 622374c9d3804b8f57b120519a22cf19f13e0c7b
         body: |-
           Build the admin page at `/generation` in tdr-bot's Next.js UI from the approved mockup
           `docs/features/tdr-bot/designs/generation.html` (sources in

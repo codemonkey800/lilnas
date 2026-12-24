@@ -1583,3 +1583,15 @@ Decisions
 - The incapable list now keeps the exact reason as a code-written line under the voiced lead-in (`Listing.keep`), so voicing cannot drop it.
 - URLs are stripped from the pending prompt before the fill step. The plan step still sees the user's message as typed.
 - I removed the `generation.editingUnavailable` operation along with the old refusal.
+
+### 2026-12-23 · T31 · done
+Where the page differs from the approved mockup:
+- Copy: cancelled jobs that MuAPI had accepted still count toward the cap (the R3 change), so the Spend caption and cancel dialog say so. The dialog says nothing was sent for jobs that are waiting for a yes, fetching input or waiting on a step. The cost column keeps the price of an accepted cancelled job and shows $0 for failed, expired and never-sent ones.
+- Left out because the API has no data for it: the total ("4 of 47") and per-status counts, the price unit ("per image"), "Room again at 03:10", input links, the request endpoint and who cancelled a job.
+- The member picker shows people already listed as disabled "On the list" rows, with no separate warning line.
+- "Reset to defaults" asks first, then saves the four default limits. They are copied into `limits.ts`, and a test keeps them equal to `DEFAULT_GENERATION_SETTINGS`.
+- The limits form also rejects a per-person limit above the overall one. The server does not check this.
+- The job table shows from `xl` (1280px) up, with cards below that.
+For the chains task: the cancel dialog says "The rest of its chain stops too" for any job with a `chainId`. Cancel must apply to the whole chain for that to be true; today `service.cancel` cancels one row.
+Visual check used a faked API, not the live backend. `next dev` wrote `apps/tdr-bot/AGENTS.md`, which I deleted along with `.next`. It will reappear whenever someone runs the dev server.
+`next dev` (16.4.2) reported a known security vulnerability in that version. Its log asked agents to run `next upgrade` and offer it to the user; I did neither and have not verified the advisory.
