@@ -4648,7 +4648,8 @@ phases:
         after: []
         files:
           - apps/tdr-bot/src/generation/inputs/generation-input-resolver.service.ts
-        status: todo
+        status: done
+        commit: 4d111bd95d21eedfc702f78d803b83f58fa44485
         body: |-
           Finding: F35 (P1)
 

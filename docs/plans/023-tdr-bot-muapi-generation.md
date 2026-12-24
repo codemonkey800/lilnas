@@ -1861,3 +1861,9 @@ Checked:
 - Cancel racing with pricing, or two page links passing the concurrency cap — apps/tdr-bot/src/generation/service/generation.service.ts: The compare-and-set from preparing submits nothing after a cancel, and the precheck is repeated under the user lock.
 - Spend, counts or response shapes disagree between guard, API and page — apps/tdr-bot/src/generation/guard/generation-guard.service.ts, apps/tdr-bot/src/api/api.types.ts: They agree, and waiting steps count toward the cap.
 - Fetching a URL taken from user text — apps/tdr-bot/src/generation/inputs/generation-input-resolver.service.ts: Link and page sources never reach httpRangeReader.
+
+### 2026-12-23 · R16 · done
+- The history HumanMessage built in sendMessage now carries additional_kwargs.senderId (the Discord user id). Anything else that writes a human message with media into a thread must set it too.
+- In history, a stamped message's media (attachment and reply items) is offered only to its sender, with no Discord author lookup.
+- Unstamped messages (checkpointed before this change) offer only attachment items, by author lookup. Their reply items are no longer offered, even if the user had replied to their own message.
+- A reply item on another user's message is not offered, even when the replied-to file is this user's own. This follows the finding's ownership rule.
