@@ -2225,3 +2225,39 @@ Screenshot: /storage/files/tdr-bot/plan-023/push-2/12-members-error-after-reload
 RemindersController.members() calls guild.members.fetch() only when members.cache.size < guild.memberCount, and concurrent requests share the one in-flight fetch. Otherwise it serves the cache, which the GuildMembers intent keeps current (read in discord.js 14.27.0 source).
 For T40 re-check 12: move the dev bot's trial checkout to a commit containing 61ed7497, load /generation, then reload within 30 s. Not verified against real Discord here, only with fakes.
 Remaining edge: on a freshly restarted bot, if the previous process fetched all members less than about 30 s earlier, the first load can still be rate limited and return 500 until a later request succeeds. So leave about 30 s between the restart and the first load if the old process had just served the page.
+
+### 2026-12-24 · T40 · done
+Re-check: 18 of 18 checks pass on trial commit 0dbbf265. No blocking defect.
+Report: /storage/files/tdr-bot/plan-023/push-2/report.md
+https://files.lilnas.io/tdr-bot/plan-023/push-2/report.md (screenshots beside it)
+
+| # | check | result |
+|---|---|---|
+| 1 | edit attachment | pass |
+| 2 | edit earlier result | pass |
+| 3 | animate attachment | pass |
+| 4 | video priced by length ($0.52 for 4 s) | pass |
+| 5 | image link as reference | pass |
+| 6 | reply to a picture | pass |
+| 7 | capability check | pass |
+| 8 | video page link | pass |
+| 9 | chain | pass |
+| 10 | status | pass |
+| 11 | voice (0 fallbacks) | pass |
+| 12 | page loads and reloads | pass |
+| 13 | settings | pass |
+| 14 | spend and cap | pass |
+| 15 | job history | pass |
+| 16 | cancel | pass |
+| 17 | people | pass |
+| 18 | off switch | pass |
+
+R20: quick reloads and concurrent member requests all returned 200, with 0 rate-limit lines.
+The dev guild is tiny, so the remaining members.fetch() branch was probably not exercised
+live (not measured); only R20's unit tests cover it.
+Not failures, listed in the report for the owner: the page shows 500s if opened before the
+API is up after a restart; sandbox video-edit output is image/avif posted as .png.
+Logs: 0 ERROR and 0 WARN lines. Settings row restored, dev bot left running.
+Plan checks: lint, type-check, jest (1865/1865), secrets verify and mockups:lint pass.
+
+No commits: nothing to integrate.
