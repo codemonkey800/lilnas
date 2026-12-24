@@ -330,6 +330,10 @@ export const NO_JOBS_TEXT = "you haven't made anything in this channel yet."
 
 export const CANCELLED_TEXT = 'ok, cancelled. nothing was charged.'
 
+/** A cancel that came after a step had gone to MuAPI, which bills it anyway. */
+export const CANCELLED_AFTER_SEND_TEXT =
+  'ok, i cancelled what i could. anything already sent to MuAPI may still be charged.'
+
 export const NOT_CANCELLABLE_TEXT =
   "that one can't be cancelled any more. it may have already finished."
 

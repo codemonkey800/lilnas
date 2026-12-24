@@ -47,6 +47,7 @@ import {
 import { PromptService } from 'src/messages/prompts/prompt.service'
 
 import {
+  CANCELLED_AFTER_SEND_TEXT,
   CANCELLED_TEXT,
   CATALOG_UNAVAILABLE_TEXT,
   cleanForReply,
@@ -168,6 +169,9 @@ const LIST_NOISE = new Set([
 
 /** Other models offered when the chosen one cannot take the media. */
 const MAX_ALTERNATIVES = 3
+
+/** Newest jobs searched for one to cancel; finished ones can bury a running one. */
+const CANCEL_LOOKBACK = 25
 
 /** Longest prompt kept on the job row. */
 const PROMPT_SUMMARY_CHARS = 200
@@ -1421,17 +1425,33 @@ export class GenerationSkill implements Skill {
     )
   }
 
+  /**
+   * "cancel that" with no follow-up: the user's newest job waiting for a yes,
+   * or else their newest one still fetching its input or with steps to run.
+   */
   private async cancelWaiting(
     input: SkillInput,
     ctx: SkillContext,
   ): Promise<SkillOutput> {
-    const job = await this.service.pendingConfirmation(
-      input.userId,
-      input.channelId,
-    )
+    const job =
+      (await this.service.pendingConfirmation(input.userId, input.channelId)) ??
+      (await this.unfinishedJob(input))
     if (!job) return this.nothingWaiting(input, ctx)
 
     return this.cancelJob(job.id, input, ctx)
+  }
+
+  /** A chain with steps to run has a `waiting` row, so it is found by that. */
+  private async unfinishedJob(input: SkillInput) {
+    const jobs = await this.service.recent(
+      input.userId,
+      input.channelId,
+      CANCEL_LOOKBACK,
+    )
+
+    return jobs.find(
+      job => job.status === 'preparing' || job.status === 'waiting',
+    )
   }
 
   private nothingWaiting(
@@ -1450,16 +1470,29 @@ export class GenerationSkill implements Skill {
     ctx: SkillContext,
   ): Promise<SkillOutput> {
     const cancelled = await this.service.cancel(jobId, input.userId)
+    if (!cancelled) {
+      return this.say(input, ctx, {
+        operation: 'generation.notCancellable',
+        text: NOT_CANCELLABLE_TEXT,
+      })
+    }
 
-    return cancelled
-      ? this.say(input, ctx, {
-          operation: 'generation.cancelled',
-          text: CANCELLED_TEXT,
-        })
-      : this.say(input, ctx, {
-          operation: 'generation.notCancellable',
-          text: NOT_CANCELLABLE_TEXT,
-        })
+    const rows = cancelled.chainId
+      ? await this.jobs.listChain(cancelled.chainId)
+      : [cancelled]
+    // a row gets its poll time when it is counted for a submit, so one whose
+    // request id is not stored yet still counts as sent
+    const sent = rows.some(row => row.muapiRequestId || row.nextPollAt)
+
+    return this.say(input, ctx, {
+      operation: 'generation.cancelled',
+      ...(sent
+        ? {
+            text: CANCELLED_AFTER_SEND_TEXT,
+            require: ['may still be charged'],
+          }
+        : { text: CANCELLED_TEXT }),
+    })
   }
 
   private async status(

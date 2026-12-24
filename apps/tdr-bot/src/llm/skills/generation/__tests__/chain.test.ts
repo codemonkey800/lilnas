@@ -1,8 +1,16 @@
 import { HumanMessage } from '@langchain/core/messages'
 import { Logger } from '@nestjs/common'
 
-import { chainHarness } from 'src/generation/__tests__/helpers/chain-harness'
+import {
+  chainHarness,
+  draft,
+  restyle,
+} from 'src/generation/__tests__/helpers/chain-harness'
 import { GenerationInput } from 'src/generation/generation.types'
+import {
+  CANCELLED_TEXT,
+  NOTHING_WAITING_TEXT,
+} from 'src/llm/skills/generation/format'
 import { Plan, PlanSchema, PlanStep } from 'src/llm/skills/generation/schemas'
 import { GenerationSkill } from 'src/llm/skills/generation/skill'
 import { FakeLlmClient } from 'src/llm/testing/fake-llm-client'
@@ -255,5 +263,115 @@ describe('GenerationSkill, a chained request', () => {
       expect.objectContaining({ chainId: null, model: 'img' }),
     ])
     expect(output.text).toContain('on it: img, about $0.01')
+  })
+})
+
+describe("GenerationSkill, 'cancel that' with nothing waiting for a yes", () => {
+  /** The skill's two lookups, over the harness's rows. */
+  function cancelSetup(planned: Plan) {
+    const t = setup(planned)
+    const newestFirst = () =>
+      t.h.jobs.all().sort((a, b) => +b.createdAt - +a.createdAt)
+    Object.assign(t.h.jobs, {
+      latestAwaitingConfirmation: async () =>
+        newestFirst().find(row => row.status === 'awaiting_confirmation') ??
+        null,
+      recentForUser: async (_user: string, _channel: string, limit: number) =>
+        newestFirst().slice(0, limit),
+    })
+    const cancel = () => {
+      t.llm.script('generation.plan', plan([], { intent: 'cancel' }))
+      return t.run('cancel that')
+    }
+    return { ...t, cancel }
+  }
+
+  const PAGE: GenerationInput = {
+    ref: 'L1',
+    kind: 'page',
+    source: 'page',
+    use: 'source',
+    url: 'https://video.example/watch/1',
+  }
+
+  const fromPage = draft({
+    taskType: 'video-to-video',
+    model: 'restyle',
+    inputs: [PAGE],
+  })
+
+  it('cancels a job whose video is still being fetched', async () => {
+    const { h, cancel } = cancelSetup(plan([]))
+    await h.service.request(fromPage)
+    expect(h.jobs.statuses()).toEqual(['preparing'])
+
+    const output = await cancel()
+
+    expect(h.jobs.statuses()).toEqual(['cancelled'])
+    expect(output.text).toBe(CANCELLED_TEXT)
+  })
+
+  it('cancels a chain that is still fetching, with nothing charged', async () => {
+    const { h, cancel } = cancelSetup(plan([]))
+    await h.service.requestChain([fromPage, restyle(1)])
+
+    const output = await cancel()
+
+    expect(h.jobs.statuses()).toEqual(['cancelled', 'cancelled'])
+    expect(output.text).toBe(CANCELLED_TEXT)
+  })
+
+  it('stops a running chain and does not say nothing was charged', async () => {
+    const { h, run, cancel } = cancelSetup(plan([step(), ANIMATE, RESTYLE]))
+    await run()
+    expect(h.jobs.statuses()).toEqual(['submitted', 'waiting', 'waiting'])
+
+    const output = await cancel()
+
+    expect(h.jobs.statuses()).toEqual(['cancelled', 'cancelled', 'cancelled'])
+    expect(output.text).toContain('may still be charged')
+    expect(output.text).not.toContain('nothing was charged')
+
+    h.finish('req-1', {})
+    await h.tick()
+    expect(h.muapi.submit).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts a step whose submit is still on the wire as sent', async () => {
+    const { h, run, cancel } = cancelSetup(plan([step(), ANIMATE]))
+    let answer = () => {}
+    h.muapi.submit.mockImplementationOnce(
+      (endpoint, body) =>
+        new Promise(resolve => {
+          answer = () =>
+            resolve({
+              requestId: 'req-1',
+              status: 'processing',
+              endpoint,
+              body,
+            })
+        }),
+    )
+    const asked = run()
+    while (h.muapi.submit.mock.calls.length === 0) {
+      await new Promise(resolve => setImmediate(resolve))
+    }
+
+    const output = await cancel()
+    answer()
+    await asked
+
+    expect(output.text).toContain('may still be charged')
+    expect(h.jobs.all()[1].status).toBe('cancelled')
+  })
+
+  it('says nothing is waiting when every job is past stopping', async () => {
+    const { h, run, cancel } = cancelSetup(plan([step()]))
+    await run('make a knight')
+
+    const output = await cancel()
+
+    expect(output.text).toBe(NOTHING_WAITING_TEXT)
+    expect(h.jobs.statuses()).toEqual(['submitted'])
   })
 })
