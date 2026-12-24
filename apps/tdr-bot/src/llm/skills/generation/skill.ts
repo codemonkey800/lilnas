@@ -704,9 +704,20 @@ export class GenerationSkill implements Skill {
 
       const misfit = misfitOf(model, pending.inputs ?? [])
       if (misfit) {
-        return this.stepBlocked(index, `${model.name} ${misfit}.`, input, ctx, [
-          model.name,
-        ])
+        const names = (await this.alternativesFor(model, pending, ctx)).map(
+          other => other.name,
+        )
+        const offer =
+          names.length > 0
+            ? ` these could: ${names.join(', ')}. ask again with one of those.`
+            : ''
+        return this.stepBlocked(
+          index,
+          `${model.name} ${misfit}.${offer}`,
+          input,
+          ctx,
+          [model.name, ...names],
+        )
       }
 
       let fill: Fill
@@ -1045,6 +1056,31 @@ export class GenerationSkill implements Skill {
   }
 
   /**
+   * Up to three models that can take the request's media, nearest first; none
+   * when the catalog cannot be loaded.
+   */
+  private async alternativesFor(
+    model: CatalogModel,
+    pending: PendingGeneration,
+    ctx: SkillContext,
+  ): Promise<CatalogModel[]> {
+    const inputs = pending.inputs ?? []
+    try {
+      const models = await this.catalog.list({ taskType: pending.taskType })
+      return findAlternatives(
+        models.filter(other => takesPrompt(other) && !misfitOf(other, inputs)),
+        // The named model may be of another kind than the media makes this.
+        { ...model, category: MUAPI_CATEGORY[pending.taskType] },
+        mediaNeed(inputs),
+        MAX_ALTERNATIVES,
+      )
+    } catch (error) {
+      ctx.logger.warn({ error, model: model.name }, 'No alternatives')
+      return []
+    }
+  }
+
+  /**
    * The model cannot take the chosen media: says why and offers up to three
    * that can. Picking one carries on with the same request.
    */
@@ -1056,24 +1092,9 @@ export class GenerationSkill implements Skill {
     ctx: SkillContext,
     note?: string,
   ): Promise<SkillOutput> {
-    const inputs = pending.inputs ?? []
-    let alternatives: CatalogModel[] = []
-    try {
-      const models = await this.catalog.list({ taskType: pending.taskType })
-      alternatives = findAlternatives(
-        models.filter(other => takesPrompt(other) && !misfitOf(other, inputs)),
-        // The named model may be of another kind than the media makes this.
-        { ...model, category: MUAPI_CATEGORY[pending.taskType] },
-        mediaNeed(inputs),
-        MAX_ALTERNATIVES,
-      )
-    } catch (error) {
-      ctx.logger.warn({ error, model: model.name }, 'No alternatives')
-    }
-
     return this.sayIncapable(
       [`${model.name} ${misfit}.`],
-      alternatives,
+      await this.alternativesFor(model, pending, ctx),
       pending,
       input,
       ctx,

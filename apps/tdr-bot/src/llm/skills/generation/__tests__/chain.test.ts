@@ -4,6 +4,7 @@ import { Logger } from '@nestjs/common'
 import {
   chainHarness,
   draft,
+  MODELS,
   restyle,
 } from 'src/generation/__tests__/helpers/chain-harness'
 import { GenerationInput } from 'src/generation/generation.types'
@@ -208,7 +209,7 @@ describe('GenerationSkill, a chained request', () => {
     [
       'gives its model media it cannot take',
       { ...ANIMATE, modelQuery: 'img' },
-      'img takes no images',
+      'img takes no images. these could: anim.',
     ],
   ])('starts nothing when a step %s', async (_name, second, why) => {
     const { h, run } = setup(plan([step(), second]))
@@ -222,6 +223,61 @@ describe('GenerationSkill, a chained request', () => {
     expect(output.followUp).toBeNull()
     expect(h.jobs.rows.size).toBe(0)
     expect(h.muapi.submit).not.toHaveBeenCalled()
+  })
+
+  describe('when a step is given a video and an image it cannot take', () => {
+    const CLIP: GenerationInput = {
+      ref: 'A1',
+      kind: 'video',
+      source: 'attachment',
+      use: 'source',
+      url: 'https://cdn.discordapp.com/attachments/1/2/clip.mp4',
+    }
+    const SWAP = step({
+      taskType: 'video-to-video',
+      modelQuery: 'restyle',
+      prompt: 'replace the person with the robot',
+      inputs: [
+        { ref: 'A1', use: 'source' },
+        { ref: 'S1', use: 'reference' },
+      ],
+    })
+    const why =
+      "i didn't start anything: step 2 can't be done. restyle takes a video but no reference images."
+
+    function swapSetup() {
+      const t = setup(plan([step(), SWAP]), [CLIP])
+      const swap = {
+        ...MODELS.restyle,
+        name: 'swap',
+        family: 'swap',
+        inputFields: ['prompt', 'video_url', 'image_url'],
+      }
+      t.h.muapi.listModels.mockResolvedValue([...Object.values(MODELS), swap])
+      return t
+    }
+
+    it('names the models that can', async () => {
+      const { h, run } = swapSetup()
+
+      const output = await run('make a robot, then put it in this video')
+
+      expect(output.text).toBe(
+        `${why} these could: swap. ask again with one of those.`,
+      )
+      expect(output.followUp).toBeNull()
+      expect(h.jobs.rows.size).toBe(0)
+    })
+
+    it('keeps the plain reason when the alternatives cannot be listed', async () => {
+      const { h, run } = swapSetup()
+      jest.spyOn(h.catalog, 'list').mockRejectedValue(new Error('down'))
+
+      const output = await run('make a robot, then put it in this video')
+
+      expect(output.text).toBe(why)
+      expect(h.jobs.rows.size).toBe(0)
+    })
   })
 
   it("starts nothing when a step's values stay invalid", async () => {
