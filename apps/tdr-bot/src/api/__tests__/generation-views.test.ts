@@ -1,4 +1,8 @@
-import { isCancellable, toGenerationJobView } from 'src/api/generation-views'
+import {
+  isCancellable,
+  roomAt,
+  toGenerationJobView,
+} from 'src/api/generation-views'
 import { JOB_STATUSES } from 'src/generation/generation.types'
 import type { GenerationJob } from 'src/generation/jobs/generation-jobs.repository'
 
@@ -145,5 +149,41 @@ describe('toGenerationJobView', () => {
       'waiting',
       'submitted',
     ])
+  })
+})
+
+describe('roomAt', () => {
+  const windowMs = 24 * 60 * 60 * 1000
+  const at = (hour: number) => new Date(Date.UTC(2026, 11, 22, hour))
+  const rows = (...costs: number[]) =>
+    costs.map((costUsd, i) => ({ createdAt: at(i + 1), costUsd }))
+  const leaves = (hour: number) => new Date(at(hour).getTime() + windowMs)
+
+  it('is null below the cap', () => {
+    expect(roomAt(rows(4, 5.9999), 10, windowMs)).toBeNull()
+    expect(roomAt([], 10, windowMs)).toBeNull()
+  })
+
+  it('is when the oldest row leaves, for spend exactly at the cap', () => {
+    expect(roomAt(rows(4, 6), 10, windowMs)).toEqual(leaves(1))
+  })
+
+  it('waits for as many rows as it takes to get below the cap', () => {
+    // 13 → 12 is still over, 12 → 10 is still at the cap, 10 → 4 is under.
+    expect(roomAt(rows(1, 2, 6, 4), 10, windowMs)).toEqual(leaves(3))
+  })
+
+  it('rounds at each step, so float error does not free room early', () => {
+    // Unrounded, 0.1 + 0.1 + 0.7 - 0.1 is 0.7999999999999999, under the cap.
+    expect(roomAt(rows(0.1, 0.1, 0.7), 0.8, windowMs)).toEqual(leaves(2))
+  })
+
+  it('is null for a cap of 0 or less', () => {
+    expect(roomAt(rows(1), 0, windowMs)).toBeNull()
+    expect(roomAt(rows(1), -1, windowMs)).toBeNull()
+  })
+
+  it('passes over a row without a cost', () => {
+    expect(roomAt(rows(0, 10), 10, windowMs)).toEqual(leaves(2))
   })
 })

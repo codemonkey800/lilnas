@@ -2,7 +2,7 @@
 
 import { Button, EmptyState, Select, Skeleton, Spinner } from '@lilnas/ui'
 import { useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 
 import type { GenerationJobView } from 'src/api/api.types'
 import type { JobStatus } from 'src/generation/generation.types'
@@ -43,9 +43,12 @@ function FilterSelect({
 }: {
   label: string
   value: string
-  options: { value: string; label: string }[]
+  /** A `count` trails its option, and describes it to a screen reader. */
+  options: { value: string; label: string; count?: number }[]
   onChange: (value: string) => void
 }) {
+  const id = useId()
+
   return (
     <div className="sm:w-60">
       <Select.Root
@@ -59,11 +62,29 @@ function FilterSelect({
           <Select.Value />
         </Select.Trigger>
         <Select.Popup>
-          {options.map(o => (
-            <Select.Item key={o.value} value={o.value}>
-              {o.label}
-            </Select.Item>
-          ))}
+          {options.map(o =>
+            o.count === undefined ? (
+              <Select.Item key={o.value} value={o.value}>
+                {o.label}
+              </Select.Item>
+            ) : (
+              <Select.Item
+                key={o.value}
+                aria-describedby={`${id}-${o.value}`}
+                className="[&>*:first-child]:flex"
+                value={o.value}
+              >
+                <span className="min-w-0 flex-1 truncate">{o.label}</span>
+                <span
+                  aria-hidden
+                  className="shrink-0 pl-3 font-mono text-mono-sm text-ink-3"
+                  id={`${id}-${o.value}`}
+                >
+                  {o.count}
+                </span>
+              </Select.Item>
+            ),
+          )}
         </Select.Popup>
       </Select.Root>
     </div>
@@ -143,7 +164,20 @@ export function JobsSection({
     setPerson(null)
   }
 
-  const count = `${jobs.length}${list.hasNextPage ? '+' : ''} ${jobs.length === 1 && !list.hasNextPage ? 'job' : 'jobs'}`
+  // The first page carries the counts, and every refresh re-reads it.
+  const counts = list.data?.pages[0]?.counts
+  const statusOptions = [
+    {
+      value: ANY,
+      label: 'All statuses',
+      count:
+        counts && Object.values(counts.byStatus).reduce((a, b) => a + b, 0),
+    },
+    ...STATUS_OPTIONS.map(option => ({
+      ...option,
+      count: counts?.byStatus[option.value],
+    })),
+  ]
   const retry = (
     <Button icon="refresh" variant="accent" onClick={() => void list.refetch()}>
       Try again
@@ -162,7 +196,7 @@ export function JobsSection({
       <div className="flex gap-3 max-sm:flex-col sm:items-center">
         <FilterSelect
           label="Filter by status"
-          options={[{ value: ANY, label: 'All statuses' }, ...STATUS_OPTIONS]}
+          options={statusOptions}
           value={status}
           onChange={value => setStatus(value as JobStatus | typeof ANY)}
         />
@@ -177,9 +211,11 @@ export function JobsSection({
             setPerson(id === ANY ? null : { id, name: choices.get(id) ?? id })
           }
         />
-        {list.data && (
+        {counts && (
           <p className="font-mono text-mono-sm text-ink-3 sm:ml-auto">
-            {count}
+            {counts.total === 0
+              ? '0 jobs'
+              : `${jobs.length} of ${counts.total}`}
           </p>
         )}
       </div>
@@ -231,7 +267,7 @@ export function JobsSection({
             Load more
           </Button>
           <p className="font-mono text-mono-sm text-ink-3">
-            Showing {jobs.length}
+            Showing {jobs.length} of {counts?.matching}
           </p>
         </div>
       )}

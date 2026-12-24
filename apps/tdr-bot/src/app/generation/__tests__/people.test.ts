@@ -55,8 +55,20 @@ describe('people', () => {
     const rows = spendRows(
       settings,
       [
-        { userId: '3', userName: 'Removed', spentUsd: 1, capUsd: 10 },
-        { userId: '2', userName: 'sam', spentUsd: 10, capUsd: 10 },
+        {
+          userId: '3',
+          userName: 'Removed',
+          spentUsd: 1,
+          capUsd: 10,
+          roomAt: null,
+        },
+        {
+          userId: '2',
+          userName: 'sam',
+          spentUsd: 10,
+          capUsd: 10,
+          roomAt: '2026-12-13T03:10:00.000Z',
+        },
       ],
       MEMBERS,
     )
@@ -65,6 +77,11 @@ describe('people', () => {
       ['Sam K', 10, true],
       ['Removed', 1, false],
       ['Jeremy', 0, false],
+    ])
+    expect(rows.map(r => r.roomAt)).toEqual([
+      '2026-12-13T03:10:00.000Z',
+      null,
+      null,
     ])
     expect(spendDetail(rows[0])).toBe('$10.00 of $10.00')
     expect(spendDetail(rows[2])).toBe('$0 of $10.00')

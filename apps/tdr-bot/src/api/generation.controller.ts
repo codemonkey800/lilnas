@@ -16,7 +16,7 @@ import {
 import { Client } from 'discord.js'
 
 import { MuapiCatalogService } from 'src/generation/catalog/muapi-catalog.service'
-import { TASK_TYPES } from 'src/generation/generation.types'
+import { JobStatus, TASK_TYPES } from 'src/generation/generation.types'
 import { GenerationJobsRepository } from 'src/generation/jobs/generation-jobs.repository'
 import { MuapiClient } from 'src/generation/muapi/muapi.client'
 import { GenerationPollerService } from 'src/generation/poller/generation-poller.service'
@@ -31,6 +31,7 @@ import {
 } from 'src/generation/settings/generation-settings.service'
 
 import type {
+  GenerationJobCounts,
   GenerationJobDetail,
   GenerationJobsResponse,
   GenerationJobView,
@@ -47,7 +48,7 @@ import {
   generationModelsQuerySchema,
   generationSettingsPatchBodySchema,
 } from './generation.schema'
-import { isCancellable, toGenerationJobView } from './generation-views'
+import { isCancellable, roomAt, toGenerationJobView } from './generation-views'
 import type { ReminderResolver as NameResolver } from './reminder-views'
 import { ZodValidationPipe } from './zod-validation.pipe'
 
@@ -65,6 +66,9 @@ export interface GenerationHealth {
   pollerRunning: boolean
   activeJobs: number
 }
+
+const sumCounts = (counts: Record<JobStatus, number>): number =>
+  Object.values(counts).reduce((total, n) => total + n, 0)
 
 function invalidSettings(
   message: string,
@@ -160,12 +164,16 @@ export class GenerationController {
       sandbox: this.client.sandbox,
       balanceUsd,
       activeJobs,
-      spend: spend.map(row => ({
-        userId: row.userId,
-        userName: resolve.userName(row.userId) ?? (row.userName || row.userId),
-        spentUsd: row.spentUsd,
-        capUsd: settings.dailyCapUsd,
-      })),
+      spend: await Promise.all(
+        spend.map(async row => ({
+          userId: row.userId,
+          userName:
+            resolve.userName(row.userId) ?? (row.userName || row.userId),
+          spentUsd: row.spentUsd,
+          capUsd: settings.dailyCapUsd,
+          roomAt: await this.readRoomAt(row, settings.dailyCapUsd, since),
+        })),
+      ),
     }
   }
 
@@ -175,12 +183,15 @@ export class GenerationController {
     { status, userId, limit, cursor }: GenerationJobsQuery,
   ): Promise<GenerationJobsResponse> {
     // One extra row says whether an older page exists.
-    const rows = await this.jobs.list({
-      status,
-      userId,
-      limit: limit + 1,
-      cursor: cursor ? new Date(cursor) : undefined,
-    })
+    const [rows, counts] = await Promise.all([
+      this.jobs.list({
+        status,
+        userId,
+        limit: limit + 1,
+        cursor: cursor ? new Date(cursor) : undefined,
+      }),
+      this.countJobs(status, userId),
+    ])
     const page = rows.slice(0, limit)
     const resolve = this.resolver()
 
@@ -190,6 +201,7 @@ export class GenerationController {
         rows.length > limit
           ? (page.at(-1)?.createdAt.toISOString() ?? null)
           : null,
+      counts,
     }
   }
 
@@ -220,6 +232,35 @@ export class GenerationController {
       throw new ConflictException('This job can no longer be cancelled')
     }
     return toGenerationJobView(cancelled, this.resolver())
+  }
+
+  private async countJobs(
+    status?: JobStatus,
+    userId?: string,
+  ): Promise<GenerationJobCounts> {
+    // `total` is everyone's, so a person filter needs a second query.
+    const [byStatus, everyone] = await Promise.all([
+      this.jobs.countByStatus(userId),
+      userId ? this.jobs.countByStatus() : null,
+    ])
+
+    return {
+      total: sumCounts(everyone ?? byStatus),
+      matching: status ? byStatus[status] : sumCounts(byStatus),
+      byStatus,
+    }
+  }
+
+  /** Only someone at the cap, by the page's rule, costs a query. */
+  private async readRoomAt(
+    { userId, spentUsd }: { userId: string; spentUsd: number },
+    capUsd: number,
+    since: Date,
+  ): Promise<string | null> {
+    if (spentUsd <= 0 || spentUsd < capUsd) return null
+
+    const rows = await this.jobs.chargedSince(userId, since)
+    return roomAt(rows, capUsd, SPEND_WINDOW_MS)?.toISOString() ?? null
   }
 
   private async settingsResponse(): Promise<GenerationSettingsResponse> {

@@ -222,6 +222,11 @@ export interface GenerationSummary {
     userName: string
     spentUsd: number
     capUsd: number
+    /**
+     * ISO time the person next has room under the cap. Null below the cap, and
+     * when no job leaving the window can make room.
+     */
+    roomAt: string | null
   }[]
 }
 
@@ -255,11 +260,26 @@ export interface GenerationJobView {
   cancellable: boolean
 }
 
+export interface GenerationJobCounts {
+  /** Every job, whatever the filters. */
+  total: number
+  /** Jobs that match the request's `status` and `userId`; equals `total` with no filter. */
+  matching: number
+  /**
+   * Jobs per status for the request's `userId` (everyone when absent). The
+   * `status` filter does not narrow it. Every JobStatus is a key; 0 when there
+   * are none.
+   */
+  byStatus: Record<JobStatus, number>
+}
+
 /** One page of `GET /generation/jobs`, newest first. */
 export interface GenerationJobsResponse {
   jobs: GenerationJobView[]
   /** `cursor` for the next older page, or null at the end. */
   nextCursor: string | null
+  /** The same on every page: `cursor` does not change it. */
+  counts: GenerationJobCounts
 }
 
 /** `GET /generation/jobs/:id`; `chain` is there when the job has a `chainId`. */

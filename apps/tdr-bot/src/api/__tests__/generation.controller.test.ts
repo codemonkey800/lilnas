@@ -5,6 +5,7 @@ import { Client } from 'discord.js'
 import { GenerationController } from 'src/api/generation.controller'
 import type { CatalogModel } from 'src/generation/catalog/muapi-catalog.service'
 import { MuapiCatalogService } from 'src/generation/catalog/muapi-catalog.service'
+import { JOB_STATUSES, JobStatus } from 'src/generation/generation.types'
 import {
   GenerationJob,
   GenerationJobsRepository,
@@ -151,6 +152,18 @@ const MODELS = [
   endpoint: model.name,
 })) as unknown as CatalogModel[]
 
+function byStatus(
+  counts: Partial<Record<JobStatus, number>> = {},
+): Record<JobStatus, number> {
+  return {
+    ...(Object.fromEntries(JOB_STATUSES.map(s => [s, 0])) as Record<
+      JobStatus,
+      number
+    >),
+    ...counts,
+  }
+}
+
 function job(overrides: Partial<GenerationJob> = {}): GenerationJob {
   return {
     id: 'gen_1',
@@ -195,7 +208,9 @@ describe('GenerationController admin routes', () => {
     findById: jest.fn(),
     listChain: jest.fn(),
     countActive: jest.fn(),
+    countByStatus: jest.fn(),
     spentSinceByUser: jest.fn(),
+    chargedSince: jest.fn(),
   }
   const settings = {
     get: jest.fn(),
@@ -266,6 +281,8 @@ describe('GenerationController admin routes', () => {
     client.getBalance.mockResolvedValue({ balanceUsd: 12.5 })
     jobs.countActive.mockResolvedValue(2)
     jobs.spentSinceByUser.mockResolvedValue([])
+    jobs.chargedSince.mockResolvedValue([])
+    jobs.countByStatus.mockResolvedValue(byStatus())
     jobs.list.mockResolvedValue([])
   })
 
@@ -438,15 +455,70 @@ describe('GenerationController admin routes', () => {
         balanceUsd: 12.5,
         activeJobs: 2,
         spend: [
-          { userId: 'u1', userName: 'Ada', spentUsd: 3.5, capUsd: 10 },
-          { userId: 'u2', userName: 'gone', spentUsd: 1, capUsd: 10 },
-          { userId: 'u3', userName: 'u3', spentUsd: 0.5, capUsd: 10 },
+          {
+            userId: 'u1',
+            userName: 'Ada',
+            spentUsd: 3.5,
+            capUsd: 10,
+            roomAt: null,
+          },
+          {
+            userId: 'u2',
+            userName: 'gone',
+            spentUsd: 1,
+            capUsd: 10,
+            roomAt: null,
+          },
+          {
+            userId: 'u3',
+            userName: 'u3',
+            spentUsd: 0.5,
+            capUsd: 10,
+            roomAt: null,
+          },
         ],
       })
       const since: Date = jobs.spentSinceByUser.mock.calls[0][0]
       const day = 24 * 60 * 60 * 1000
       expect(since.getTime()).toBeGreaterThanOrEqual(before - day)
       expect(since.getTime()).toBeLessThanOrEqual(Date.now() - day)
+    })
+
+    it('says when a person at the cap next has room', async () => {
+      jobs.spentSinceByUser.mockResolvedValue([
+        { userId: 'u1', userName: 'stored', spentUsd: 10 },
+        { userId: 'u2', userName: 'gone', spentUsd: 9.99 },
+      ])
+      jobs.chargedSince.mockResolvedValue([
+        { createdAt: new Date('2026-12-22T03:10:00.000Z'), costUsd: 2 },
+        { createdAt: new Date('2026-12-22T09:00:00.000Z'), costUsd: 8 },
+      ])
+
+      const res = await get('/summary')
+
+      expect(res.body.spend).toEqual([
+        expect.objectContaining({
+          userId: 'u1',
+          roomAt: '2026-12-23T03:10:00.000Z',
+        }),
+        expect.objectContaining({ userId: 'u2', roomAt: null }),
+      ])
+      expect(jobs.chargedSince).toHaveBeenCalledTimes(1)
+      expect(jobs.chargedSince).toHaveBeenCalledWith(
+        'u1',
+        jobs.spentSinceByUser.mock.calls[0][0],
+      )
+    })
+
+    it('does not read the rows of anyone below the cap', async () => {
+      jobs.spentSinceByUser.mockResolvedValue([
+        { userId: 'u1', userName: 'stored', spentUsd: 9.9999 },
+      ])
+
+      const res = await get('/summary')
+
+      expect(res.body.spend[0].roomAt).toBeNull()
+      expect(jobs.chargedSince).not.toHaveBeenCalled()
     })
 
     it('reports a null balance when MuAPI does not answer', async () => {
@@ -464,6 +536,61 @@ describe('GenerationController admin routes', () => {
   describe('GET /generation/jobs', () => {
     const at = (hour: number) =>
       new Date(`2026-12-22T${String(hour).padStart(2, '0')}:00:00.000Z`)
+
+    /** Everyone's counts, or u1's when asked for one user. */
+    const countFor = async (userId?: string) =>
+      userId
+        ? byStatus({ completed: 4, failed: 1 })
+        : byStatus({ completed: 36, failed: 3, submitted: 8 })
+
+    it.each([
+      [
+        'no filter',
+        '',
+        { total: 47, matching: 47 },
+        { completed: 36, failed: 3, submitted: 8 },
+        [[undefined]],
+      ],
+      [
+        'a status',
+        'status=failed',
+        { total: 47, matching: 3 },
+        { completed: 36, failed: 3, submitted: 8 },
+        [[undefined]],
+      ],
+      [
+        'a user',
+        'userId=u1',
+        { total: 47, matching: 5 },
+        { completed: 4, failed: 1 },
+        [['u1'], []],
+      ],
+      [
+        'a status and a user',
+        'status=failed&userId=u1',
+        { total: 47, matching: 1 },
+        { completed: 4, failed: 1 },
+        [['u1'], []],
+      ],
+    ] as const)('counts with %s', async (_, query, counts, per, calls) => {
+      jobs.countByStatus.mockImplementation(countFor)
+
+      const res = await get(`/jobs?${query}`)
+
+      expect(res.body.counts).toEqual({ ...counts, byStatus: byStatus(per) })
+      expect(jobs.countByStatus.mock.calls).toEqual(calls)
+    })
+
+    it('gives the same counts on a later page', async () => {
+      jobs.countByStatus.mockImplementation(countFor)
+
+      const first = await get('/jobs?status=failed')
+      const later = await get(
+        '/jobs?status=failed&cursor=2026-12-22T10:00:00.000Z',
+      )
+
+      expect(later.body.counts).toEqual(first.body.counts)
+    })
 
     it('asks for 30 jobs by default and ends without a cursor', async () => {
       jobs.list.mockResolvedValue([job()])

@@ -13,7 +13,11 @@ import type {
   MemberInfo,
 } from 'src/api/api.types'
 import GenerationPage from 'src/app/generation/page'
-import type { TaskType } from 'src/generation/generation.types'
+import {
+  JOB_STATUSES,
+  type JobStatus,
+  type TaskType,
+} from 'src/generation/generation.types'
 
 const mockGetSettings = jest.fn()
 const mockUpdateSettings = jest.fn()
@@ -100,7 +104,15 @@ const SUMMARY: GenerationSummary = {
   sandbox: false,
   balanceUsd: 42.18,
   activeJobs: 0,
-  spend: [{ userId: SAM, userName: 'Sam K', spentUsd: 0.92, capUsd: 10 }],
+  spend: [
+    {
+      userId: SAM,
+      userName: 'Sam K',
+      spentUsd: 0.92,
+      capUsd: 10,
+      roomAt: null,
+    },
+  ],
 }
 
 function job(
@@ -133,10 +145,30 @@ function job(
   }
 }
 
-const jobs = (
+/** A page whose counts match its own rows, unless told otherwise. */
+function jobs(
   list: GenerationJobView[],
   nextCursor: string | null = null,
-): GenerationJobsResponse => ({ jobs: list, nextCursor })
+  counts: Partial<GenerationJobsResponse['counts']> = {},
+): GenerationJobsResponse {
+  const byStatus = Object.fromEntries(
+    JOB_STATUSES.map(status => [
+      status,
+      list.filter(item => item.status === status).length,
+    ]),
+  ) as Record<JobStatus, number>
+
+  return {
+    jobs: list,
+    nextCursor,
+    counts: {
+      total: list.length,
+      matching: list.length,
+      byStatus,
+      ...counts,
+    },
+  }
+}
 
 function renderPage() {
   const client = new QueryClient({
@@ -600,7 +632,10 @@ describe('GenerationPage', () => {
       const { unmount } = renderPage()
       await loaded()
 
-      expect(await screen.findByText(/At the cap\./)).toBeInTheDocument()
+      expect(await screen.findByText(/At the cap\./)).toHaveTextContent(
+        'At the cap. New jobs wait until older ones pass 24 hours.',
+      )
+      expect(screen.queryByText(/Room again at/)).not.toBeInTheDocument()
       unmount()
 
       mockGetSummary.mockResolvedValue({ ...SUMMARY, spend: [] })
@@ -611,6 +646,29 @@ describe('GenerationPage', () => {
           'No one has spent anything in the last 24 hours.',
         ),
       ).toBeInTheDocument()
+    })
+  })
+
+  describe('spend at the cap', () => {
+    it('says what time there is room again', async () => {
+      const roomAt = '2026-12-13T03:10:00.000Z'
+      mockGetSummary.mockResolvedValue({
+        ...SUMMARY,
+        spend: [{ ...SUMMARY.spend[0], spentUsd: 10, roomAt }],
+      })
+      renderPage()
+      await loaded()
+
+      const clock = new Date(roomAt).toLocaleTimeString(undefined, {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+      const when = await screen.findByText(`Room again at ${clock}`)
+      expect(when).toHaveClass('font-mono')
+      expect(when.parentElement).toHaveTextContent('At the cap')
+      expect(
+        screen.queryByText(/New jobs wait until older ones/),
+      ).not.toBeInTheDocument()
     })
   })
 
@@ -679,6 +737,67 @@ describe('GenerationPage', () => {
         await screen.findByRole('heading', { name: 'No jobs yet' }),
       ).toBeInTheDocument()
       expect(screen.queryByRole('table')).not.toBeInTheDocument()
+      expect(screen.getByText('0 jobs')).toBeInTheDocument()
+    })
+
+    it('counts the rows shown against every job and every match', async () => {
+      mockGetJobs.mockResolvedValue(
+        jobs([job('job_1'), job('job_2')], '2026-12-20T00:00:00.000Z', {
+          total: 47,
+          matching: 36,
+        }),
+      )
+      renderPage()
+      await row('job_1')
+
+      expect(screen.getByText('2 of 47')).toBeInTheDocument()
+      expect(screen.getByText('Showing 2 of 36')).toBeInTheDocument()
+    })
+
+    it('keeps the total when a filter matches nothing', async () => {
+      const user = userEvent.setup()
+      mockGetJobs.mockImplementation(async (page: { status?: string }) =>
+        jobs(page.status ? [] : [job('job_1')], null, {
+          total: 47,
+          matching: page.status ? 0 : 47,
+        }),
+      )
+      renderPage()
+      await row('job_1')
+      expect(screen.getByText('1 of 47')).toBeInTheDocument()
+
+      await user.click(picker('Filter by status'))
+      await user.click(await screen.findByRole('option', { name: 'Failed' }))
+
+      expect(await screen.findByText('0 of 47')).toBeInTheDocument()
+    })
+
+    it('shows how many jobs have each status in the filter', async () => {
+      const user = userEvent.setup()
+      const byStatus = {
+        ...jobs([]).counts.byStatus,
+        completed: 36,
+        failed: 3,
+      }
+      mockGetJobs.mockResolvedValue(
+        jobs([job('job_1')], null, { total: 39, matching: 39, byStatus }),
+      )
+      renderPage()
+      await row('job_1')
+
+      await user.click(picker('Filter by status'))
+
+      for (const [name, count] of [
+        ['All statuses', '39'],
+        ['Done', '36'],
+        ['Failed', '3'],
+        ['Expired', '0'],
+      ]) {
+        const option = await screen.findByRole('option', { name })
+        expect(option).toHaveAccessibleDescription(count)
+        expect(option).toHaveTextContent(`${name}${count}`)
+      }
+      expect(picker('Filter by status')).toHaveTextContent(/^All statuses$/)
     })
 
     it('filters by status and person, and clears a filter with no match', async () => {
@@ -734,16 +853,19 @@ describe('GenerationPage', () => {
       const user = userEvent.setup()
       mockGetJobs.mockImplementation(async (page: { cursor?: string }) =>
         page.cursor
-          ? jobs([job('job_2')])
-          : jobs([job('job_1')], '2026-12-20T00:00:00.000Z'),
+          ? jobs([job('job_2')], null, { total: 2, matching: 2 })
+          : jobs([job('job_1')], '2026-12-20T00:00:00.000Z', {
+              total: 2,
+              matching: 2,
+            }),
       )
       renderPage()
       await row('job_1')
 
-      expect(screen.getByText('1+ jobs')).toBeInTheDocument()
+      expect(screen.getByText('1 of 2')).toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: 'Load more' }))
 
-      expect(await screen.findByText('2 jobs')).toBeInTheDocument()
+      expect(await screen.findByText('2 of 2')).toBeInTheDocument()
       expect(await row('job_2')).toBeInTheDocument()
       expect(mockGetJobs).toHaveBeenLastCalledWith({
         status: undefined,

@@ -56,6 +56,8 @@ export interface SpendRow extends Person {
   spentUsd: number
   capUsd: number
   atCap: boolean
+  /** ISO time there is room again; null when below the cap or unknown. */
+  roomAt: string | null
 }
 
 /**
@@ -90,6 +92,7 @@ export function spendRows(
         spentUsd,
         capUsd,
         atCap: spentUsd > 0 && spentUsd >= capUsd,
+        roomAt: row?.roomAt ?? null,
       }
     })
     .sort((a, b) => b.spentUsd - a.spentUsd)

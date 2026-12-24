@@ -1,5 +1,6 @@
 import type { JobStatus } from 'src/generation/generation.types'
 import type { GenerationJob } from 'src/generation/jobs/generation-jobs.repository'
+import { roundUsd } from 'src/generation/money'
 
 import type { GenerationJobView } from './api.types'
 import type { ReminderResolver as NameResolver } from './reminder-views'
@@ -14,6 +15,28 @@ const CANCELLABLE_STATUSES: readonly JobStatus[] = [
 
 export function isCancellable(status: JobStatus): boolean {
   return CANCELLABLE_STATUSES.includes(status)
+}
+
+/**
+ * When the spend of `rows` (oldest first) next falls below `capUsd`: the moment
+ * the row that brings it under leaves the window. Null when it is below the cap
+ * already, or the cap is 0 or less and no row leaving can make room.
+ */
+export function roomAt(
+  rows: { createdAt: Date; costUsd: number }[],
+  capUsd: number,
+  windowMs: number,
+): Date | null {
+  if (capUsd <= 0) return null
+
+  let total = rows.reduce((sum, row) => roundUsd(sum + row.costUsd), 0)
+  if (total < capUsd) return null
+
+  for (const row of rows) {
+    total = roundUsd(total - row.costUsd)
+    if (total < capUsd) return new Date(row.createdAt.getTime() + windowMs)
+  }
+  return null
 }
 
 const iso = (date: Date | null): string | null => date?.toISOString() ?? null

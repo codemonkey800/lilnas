@@ -91,14 +91,19 @@ export function ago(iso: string, now: Date): string {
   return `${Math.floor(hours / 24)}d ago`
 }
 
+/** Hour and minute in the browser's locale. */
+export function formatClock(iso: string): string {
+  return new Date(iso).toLocaleTimeString(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
 /** The clock time today, the date before that. */
 export function clockOrDate(iso: string, now: Date): string {
   const date = new Date(iso)
   return date.toDateString() === now.toDateString()
-    ? date.toLocaleTimeString(undefined, {
-        hour: '2-digit',
-        minute: '2-digit',
-      })
+    ? formatClock(iso)
     : date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
 }
 

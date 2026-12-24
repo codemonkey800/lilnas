@@ -2,8 +2,27 @@ import { Avatar, Icon, Meter, Skeleton } from '@lilnas/ui'
 
 import { formatUsd } from 'src/generation/money'
 
+import { formatClock } from './format'
 import { initials, spendDetail, type SpendRow } from './people'
 import { ErrorNote, SectionCard } from './shared'
+
+function AtCapNote({ roomAt }: { roomAt: string | null }) {
+  return (
+    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-cap text-bad">
+      <Icon className="shrink-0" name="alert" size={12} />
+      {roomAt ? (
+        <>
+          At the cap
+          <span className="font-mono text-mono-sm">
+            Room again at {formatClock(roomAt)}
+          </span>
+        </>
+      ) : (
+        'At the cap. New jobs wait until older ones pass 24 hours.'
+      )}
+    </p>
+  )
+}
 
 export function SpendSection({
   rows,
@@ -59,16 +78,7 @@ export function SpendSection({
                     max={row.capUsd}
                     value={row.spentUsd}
                   />
-                  {row.atCap && (
-                    <p className="flex items-start gap-2 text-cap text-bad">
-                      <Icon
-                        className="mt-0.5 shrink-0"
-                        name="alert"
-                        size={12}
-                      />
-                      At the cap. New jobs wait until older ones pass 24 hours.
-                    </p>
-                  )}
+                  {row.atCap && <AtCapNote roomAt={row.roomAt} />}
                 </div>
               </li>
             ))}

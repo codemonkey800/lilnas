@@ -4,6 +4,7 @@ import { DrizzleService } from 'src/db/drizzle.service'
 import {
   ACTIVE_STATUSES,
   CHARGED_STATUSES,
+  JOB_STATUSES,
 } from 'src/generation/generation.types'
 import {
   GenerationJobsRepository,
@@ -236,6 +237,62 @@ describe('GenerationJobsRepository', () => {
   it('reports zero spend when the user has no charged jobs', async () => {
     const { repo } = fakeDb([{ total: null }])
     expect(await repo.spentSince('u1', new Date())).toBe(0)
+  })
+
+  const noJobs = Object.fromEntries(JOB_STATUSES.map(status => [status, 0]))
+
+  it('counts jobs per status, with 0 for the missing ones', async () => {
+    const { repo, calls } = fakeDb([
+      { status: 'completed', value: '36' },
+      { status: 'failed', value: 3 },
+    ])
+
+    expect(await repo.countByStatus()).toEqual({
+      ...noJobs,
+      completed: 36,
+      failed: 3,
+    })
+    expect(argOf(calls, 'where')).toBeUndefined()
+    expect(has(calls, 'groupBy')).toBe(true)
+  })
+
+  it('counts jobs per status for one user', async () => {
+    const { repo, calls } = fakeDb([])
+
+    expect(await repo.countByStatus('u1')).toEqual(noJobs)
+    const where = sqlOf(argOf(calls, 'where'))
+    expect(where.sql).toContain('"user_id" = $1')
+    expect(where.params).toEqual(['u1'])
+  })
+
+  it("lists a user's charged rows since a date, oldest first", async () => {
+    const first = new Date('2026-12-11T13:00:00Z')
+    const second = new Date('2026-12-11T14:00:00Z')
+    const { repo, calls } = fakeDb([
+      { createdAt: first, costUsd: '1.2500' },
+      { createdAt: second, costUsd: null },
+    ])
+    const since = new Date('2026-12-11T12:00:00Z')
+
+    expect(await repo.chargedSince('u1', since)).toEqual([
+      { createdAt: first, costUsd: 1.25 },
+      { createdAt: second, costUsd: 0 },
+    ])
+    const where = sqlOf(argOf(calls, 'where'))
+    expect(where.sql).toContain('"user_id" = $1')
+    expect(where.sql).toContain('"status" in ($2, $3, $4, $5)')
+    expect(where.sql).toContain(
+      '("generation_jobs"."status" = $6 and "generation_jobs"."muapi_request_id" is not null)',
+    )
+    expect(where.sql).toContain('"created_at" >= $7')
+    expect(where.params).toEqual([
+      'u1',
+      ...CHARGED_STATUSES,
+      'cancelled',
+      since.toISOString(),
+    ])
+    expect(orderSql(calls)).toMatch(/"created_at"/)
+    expect(orderSql(calls)).not.toMatch(/desc/)
   })
 
   it('sums spend per user, biggest first, with numeric amounts', async () => {

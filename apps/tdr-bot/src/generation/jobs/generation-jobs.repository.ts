@@ -26,6 +26,7 @@ import {
 import {
   ACTIVE_STATUSES,
   CHARGED_STATUSES,
+  JOB_STATUSES,
   JobStatus,
 } from 'src/generation/generation.types'
 import { roundUsd } from 'src/generation/money'
@@ -172,6 +173,21 @@ export class GenerationJobsRepository {
     return Number(row?.value ?? 0)
   }
 
+  /** Rows per status, for one user when given. Statuses with no rows are 0. */
+  async countByStatus(userId?: string): Promise<Record<JobStatus, number>> {
+    const rows = await this.drizzle.db
+      .select({ status: generationJobs.status, value: count() })
+      .from(generationJobs)
+      .where(userId ? eq(generationJobs.userId, userId) : undefined)
+      .groupBy(generationJobs.status)
+
+    const counts = Object.fromEntries(
+      JOB_STATUSES.map(status => [status, 0]),
+    ) as Record<JobStatus, number>
+    for (const row of rows) counts[row.status] = Number(row.value)
+    return counts
+  }
+
   /**
    * Rows that count toward the 24-hour spend: CHARGED_STATUSES, plus cancelled
    * jobs MuAPI had already accepted (cancelling stops our polling, not the bill).
@@ -201,6 +217,34 @@ export class GenerationJobsRepository {
         ),
       )
     return roundUsd(Number(row?.total ?? 0))
+  }
+
+  /**
+   * The rows `spentSince` sums for this user, oldest first. A row without a
+   * cost counts as 0.
+   */
+  async chargedSince(
+    userId: string,
+    since: Date,
+  ): Promise<{ createdAt: Date; costUsd: number }[]> {
+    const rows = await this.drizzle.db
+      .select({
+        createdAt: generationJobs.createdAt,
+        costUsd: generationJobs.estimatedCostUsd,
+      })
+      .from(generationJobs)
+      .where(
+        and(
+          eq(generationJobs.userId, userId),
+          this.chargedCondition(),
+          gte(generationJobs.createdAt, since),
+        ),
+      )
+      .orderBy(asc(generationJobs.createdAt))
+    return rows.map(row => ({
+      createdAt: row.createdAt,
+      costUsd: Number(row.costUsd ?? 0),
+    }))
   }
 
   /** Charged spend per user since `since`, biggest spender first. */
