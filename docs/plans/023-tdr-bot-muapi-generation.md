@@ -224,7 +224,85 @@ Research on 2026-12-12, so a cleared context does not lose it.
 - **Follow-ups not in this run:** Prometheus counters and a Grafana panel; the `generations`
   bucket in `infra/init-minio.sh` for the dev MinIO; audio and lipsync models.
 
-### C5: the dev admin page in a browser needs `localhost` (2026-12-23; newest, read first)
+### C6 and T44: a cancel during the call to MuAPI (2026-12-23; newest, read first)
+- State when written: phase 4's tasks are done and its review (cycle 1) made seven P1 fix
+  tasks in phase "R5": R13 (non-Latin-1 display names break page links), R14 (chat cancel
+  for a job being fetched or a running chain), R15 (an edit with no input ran as text
+  only; now asks for the media), R16 (history media reached by a reply), R17 (a page
+  link in a later chain step), R18 (cancel dialog wording for chains), R19 (alternatives
+  for a chain step). R15 and R16 were done, the rest running or waiting. F39 is noted.
+- C6 (from R14) is review finding F17 (P2, noted since phase 2): `submit()` in
+  `apps/tdr-bot/src/generation/service/generation.service.ts` writes `submitted` (or
+  `failed`) with an unconditional `jobs.update`, so a cancel that lands during the call
+  to MuAPI is undone and the job is polled and posted. I read the code and it is so.
+- Resolved `planned` with T44 and T33. T44 (phase 4, `after` T29; files: the service
+  and `service/__tests__/generation.service.test.ts` and `generation.chain.test.ts`):
+  `submit` writes its result with `transition` from `submitted`; a row cancelled
+  meanwhile gets only `muapiRequestId` and `submittedAt` (so the spend still counts it),
+  and a failed call leaves such a row alone; `startNextStep` returns `{ kind: 'none' }`
+  for a step cancelled during the call. No exported type or signature changes. T33 is
+  `after` T32 and T44.
+- Why the window is real: a chat turn holds the channel lock while it submits, so a
+  chat "cancel that" cannot land inside its own channel's submit. It can land while the
+  delivery worker starts the next step of a chain (`startNextStep`, outside any turn),
+  while a fetched page-link job is continued, and from the admin page at any time.
+- T44 shares `generation.service.ts` with R17 (still to run), so the two never run
+  together; whichever is second starts from the other's result. R17's `files` lists
+  only the service, though it will also edit the prepare service and the chain test.
+  If T44 and R17 conflict in `generation.chain.test.ts`, that is why.
+- Planner picks, not confirmed by the owner: doing T44 in this run instead of leaving
+  F17 noted; a cancelled step whose call failed stays `cancelled` and its error text is
+  not stored (a row without a request id is never in the spend, cancelled or failed);
+  the reply of a chat turn whose own submit was cancelled from the admin page in that
+  instant still says "on it" (the row is right; the skill was not touched because R14
+  and R19 are editing it); no new T40 check, since a sandbox submit takes milliseconds
+  and the window cannot be hit from Discord on purpose.
+- Not checked: whether the runner's second review cycle for phase 4 reads T44's diff.
+  If it does not, T44 reaches push 2 on its own tests and the checks, as T36 to T38 did
+  for push 1.
+- Left on 2026-12-23: `nexus_plan_check` ok (68 tasks, 5 human; only the old skill-path
+  warnings on T37, T38, T39). C6 resolved; no change request is open. The summary was
+  given in this chat the same day.
+- T44 had not started when I left: all four slots were taken by R13, R17, R18 and R19,
+  and R17 holds T44's file. The runner had already committed the tasks file with T44 in
+  it. If the run sits idle with T44 still `todo` after R17 lands, `pause` then `resume`
+  makes the runner read the plan again (that worked for T37 and T38).
+
+- Code facts behind T44, checked at 56cb1674, for judging its result or a follow-up:
+  - `submit(job)` is private and reached only through `trackedSubmit` (which feeds the
+    shutdown wait). Callers: `startNextStep` (from the delivery worker's own
+    `startNextStep`, which posts only when the result is `failed`), `submitChain`, and
+    the locked paths of `request`, `confirm` and the continued page-link job.
+  - `cancel(jobId, userId)` moves every row of the chain whose status is in
+    `CANCELLABLE` (`awaiting_confirmation`, `preparing`, `waiting`, `submitted`) to
+    `cancelled` with `jobs.transition`; `delivering` cannot be cancelled.
+  - The repository has `update` (unconditional) and `transition` (compare-and-set on
+    status); T44 needs no repository change. The poller lists rows due for a poll by
+    status `submitted`, so a cancelled row is never polled whatever its `nextPollAt`.
+  - Test files: `service/__tests__/generation.service.test.ts` (`FakeJobs`, `FakeGuard`,
+    a describe "shutdown while a submit is in flight" with an `untilSent` helper that
+    holds a submit open, and a describe "cancel") and `generation.chain.test.ts`
+    ("confirming and cancelling a chain").
+  - The live test (`apps/tdr-bot/src/generation/__tests__/generation.live.test.ts`)
+    builds the service by hand; T44 changes no constructor, so it is not affected.
+- Ruled out for C6: `no_change` (F17 was only noted, but R14 made the window reachable
+  from chat, and the result is a paid job posted after a cancel); folding the fix into
+  R17, which owns the same file (R17 is a runner-made task tied to finding F36, with a
+  "Not reproduced" exit that must not cover a second change); a new `RequestResult`
+  kind for "cancelled meanwhile" (the skill would have to handle it, and R14 and R19
+  hold `skill.ts`); storing the error text on a cancelled row whose call failed (no
+  reader needs it, and the row is outside the spend either way); putting T44 in phase 5
+  (phase 5's review runs after the push, so the fix would ship unreviewed for certain;
+  in phase 4 the second review cycle may read it); listing R17 in T44's `after` (a
+  numbered-phase task may not name an R-phase task; the shared file keeps them apart).
+- If T44 comes back failed or partial: T33 is `after` it, so phase 5 waits. Fix T44's
+  body, or set T44 to `status: skipped` and take it out of T33's `after`; F17 then
+  stays a noted finding and push 2 ships with the race.
+- Nothing from the owner or the parent session `ede26a25-52b8-4c16-acb3-182ecc38003c`
+  is unanswered. Open picks the owner has not confirmed are listed in this section, in
+  "C5" (leaving `allowedDevOrigins` alone) and in "C4 and T43".
+
+### C5: the dev admin page in a browser needs `localhost` (2026-12-23)
 - State when written: phase 4's tasks are all done or landing (T26 to T31, T43, T28, T29
   done; T32 finished its work and committed its live test as 57d9660d on its own branch,
   9 of 9 live tests passing). Run branch tip 6ab8c03b. Phase 5 (T33, T40, H4, T34) pending.
@@ -336,7 +414,7 @@ Research on 2026-12-12, so a cleared context does not lose it.
   of C4; dismissing that finding needs the owner's word first.
 
 ### State on 2026-12-21 (read this first; the 2026-12-12 sections below are history)
-- **Newest first:** the sections above ("C5", then "C4 and T43", 2026-12-23) are the current state; push 1
+- **Newest first:** the sections above ("C6 and T44", "C5", then "C4 and T43", 2026-12-23) are the current state; push 1
   has shipped since this list was written. Then "C3, T42 and the restart check" below. The
   "Latest" bullet here is two steps behind.
 - The owner started the run with tasks on `sonnet` at high effort, 4 in parallel, reviewer
@@ -1886,3 +1964,10 @@ Reproduced first: the four new cancel scenarios failed on the old code, then pas
   finding did not cover it.
 - The new tests add `latestAwaitingConfirmation` and `recentForUser` to the harness's fake jobs
   inside chain.test.ts, so the shared chain-harness.ts is unchanged.
+
+### 2026-12-23 · R13 · run branch fails its own checks
+This is not a merge conflict. R13 is done and verified, but the run branch fails its own checks in the run worktree `/home/jeremy/.nexus-code/worktrees/lilnas/feat-tdr-bot-muapi-generation`, with or without R13:
+
+- `pnpm --filter @lilnas/utils build && pnpm --filter @lilnas/ui build && pnpm --filter @lilnas/media build && NODE_OPTIONS='--experimental-vm-modules --no-warnings=ExperimentalWarning' pnpm --filter @lilnas/tdr-bot exec jest --maxWorkers=2 src/generation src/llm src/messages src/api src/app src/components src/commands/__tests__`
+
+That is usually a gitignored build output or install the run worktree lacks, or a check already red on the run branch. No resolver can fix it, since resolvers work in the task worktree. Fix the run worktree (or the plan’s `setup:`/`checks:`) and press **Retry integration**, which keeps R13’s work. Skipping the task is also possible, but the next task’s checks will fail the same way.
