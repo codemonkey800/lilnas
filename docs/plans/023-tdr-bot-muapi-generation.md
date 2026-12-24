@@ -2100,3 +2100,10 @@ Resolve with an agent: claude, opus (try 1).
 Merged feat/tdr-bot-muapi-generation (at ba14f120) into R18. The only conflict was `tick` in chain-harness.ts, where both sides fixed the same flaky wait. The merged version waits for the delivery promises to settle (R18), limited to 3 seconds (run branch). SWAP_MODEL and extraModels from the run branch are kept, and R18's cancelCopy change is intact.
 Checks: builds, lint, type-check, secrets verify and mockups:lint pass; jest 1861/1861 tests in 99 suites.
 The run branch has since gained two plan-doc-only commits (80e30656, e8d3090d). They are not in this merge; a trial merge with them has no conflicts.
+
+### 2026-12-23 · R18 · done
+Reproduced and fixed F37. The new tests failed on the old code and pass now.
+- `cancelCopy(job, steps?)` says MuAPI may still bill when the job or any step of its chain is `submitted`. For a chain job whose steps are unknown, it uses a conditional sentence ("If MuAPI has already started a step of that chain…") instead of claiming nothing was sent.
+- `CancelJobDialog` loads the chain with `useGenerationJob`. It trusts the steps only once they have been fetched since the dialog opened and without error, so a chain cached from an opened row is ignored until it is re-read.
+- Left as is, outside the finding: with an earlier step `delivering` or `completed` (sent, but not cancelled by this action), a waiting step's dialog still says "Nothing has been sent to MuAPI".
+Checks: lint, type-check, `secrets verify` and `mockups:lint` pass. The full jest run had 1830 of 1831 passing. The one failure was `generation/poller/__tests__/generation-poller.chain.test.ts` ("runs the steps one after the other to the end"), server code this task doesn't touch. The `src/generation/poller` suites passed 63/63 when rerun alone, so it looks flaky under load.

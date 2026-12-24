@@ -4795,7 +4795,8 @@ phases:
         after: []
         files:
           - apps/tdr-bot/src/app/generation/format.ts
-        status: todo
+        status: done
+        commit: c532b1df33bc994c256b1be9c00c23635564e755
         body: |-
           Finding: F37 (P1)
 
