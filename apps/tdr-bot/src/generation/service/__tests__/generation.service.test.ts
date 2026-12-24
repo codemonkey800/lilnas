@@ -27,6 +27,7 @@ import {
 import {
   GenerationDraft,
   GenerationService,
+  NOT_PREPARING,
   SHUTDOWN_DRAIN_MS,
   SUBMIT_GRACE_MS,
 } from 'src/generation/service/generation.service'
@@ -132,6 +133,32 @@ function video(over: Partial<GenerationInput> = {}): GenerationInput {
     url: 'https://cdn.discordapp.com/a/clip.mp4',
     ...over,
   }
+}
+
+const PAGE: GenerationInput = {
+  ref: 'L1',
+  kind: 'page',
+  source: 'page',
+  use: 'source',
+  url: 'https://www.instagram.com/reel/abc/',
+}
+
+const DOWNLOADED: GenerationInput = {
+  ...PAGE,
+  kind: 'video',
+  url: 'https://storage.lilnas.io/videos/d1/part0.mp4',
+  downloadJobId: 'd1',
+}
+
+function pageDraft(over: Partial<GenerationDraft> = {}): GenerationDraft {
+  return draft({
+    taskType: 'video-to-video',
+    model: VIDEO_EDIT.name,
+    values: { prompt: 'make it snow' },
+    inputs: [PAGE],
+    promptSummary: 'make it snow',
+    ...over,
+  })
 }
 
 /* -------------------------------------------------------------------------- */
@@ -586,33 +613,6 @@ describe('GenerationService', () => {
         message: 'no',
       })
       expect(catalog.detail).not.toHaveBeenCalled()
-      expect(jobs.insertCalls).toBe(0)
-      expect(submit).not.toHaveBeenCalled()
-    })
-
-    it('refuses a link to a video page as unsupported', async () => {
-      const { service, jobs, submit } = setup()
-      const page: GenerationInput = {
-        ref: 'L1',
-        kind: 'page',
-        source: 'page',
-        use: 'source',
-      }
-
-      await expect(
-        service.request(
-          draft({
-            taskType: 'video-to-video',
-            model: VIDEO_EDIT.name,
-            values: { prompt: 'x' },
-            inputs: [page],
-          }),
-        ),
-      ).resolves.toEqual({
-        kind: 'refused',
-        reason: 'unsupported',
-        message: "links to video pages aren't supported yet",
-      })
       expect(jobs.insertCalls).toBe(0)
       expect(submit).not.toHaveBeenCalled()
     })
@@ -1286,6 +1286,219 @@ describe('GenerationService', () => {
 
       expect(jobs.recentForUser).toHaveBeenNthCalledWith(1, USER, CHANNEL, 5)
       expect(jobs.recentForUser).toHaveBeenNthCalledWith(2, USER, CHANNEL, 2)
+    })
+  })
+
+  describe('request: a link to a video page', () => {
+    it('writes a preparing row and prices, sends and fetches nothing', async () => {
+      const { service, jobs, guard, resolver, submit } = setup()
+
+      const result = await service.request(pageDraft())
+
+      expect(result.kind).toBe('preparing')
+      expect(jobs.only()).toMatchObject({
+        status: 'preparing',
+        userId: USER,
+        userName: 'Jeremy',
+        guildId: 'g1',
+        channelId: CHANNEL,
+        requestMessageId: 'm1',
+        taskType: 'video-to-video',
+        model: VIDEO_EDIT.name,
+        endpoint: VIDEO_EDIT.endpoint,
+        body: { draft: { values: { prompt: 'make it snow' } } },
+        inputs: [PAGE],
+        promptSummary: 'make it snow',
+        estimatedCostUsd: null,
+      })
+      expect(resolver.ready).not.toHaveBeenCalled()
+      expect(guard.price).not.toHaveBeenCalled()
+      expect(submit).not.toHaveBeenCalled()
+    })
+
+    it('writes no row when the precheck refuses', async () => {
+      const { service, jobs, guard } = setup()
+      guard.config.precheck = {
+        action: 'refuse',
+        reason: 'user_concurrency',
+        message: 'wait',
+      }
+
+      await expect(service.request(pageDraft())).resolves.toMatchObject({
+        kind: 'refused',
+        reason: 'user_concurrency',
+      })
+      expect(jobs.insertCalls).toBe(0)
+    })
+
+    it('checks the cap again under the lock, so two links at once cannot both pass', async () => {
+      const { service, jobs, guard } = setup()
+      guard.precheck.mockImplementation(async () => {
+        await tick()
+        return jobs.rows.size > 0
+          ? { action: 'refuse', reason: 'user_concurrency', message: 'wait' }
+          : null
+      })
+
+      const results = await Promise.all([
+        service.request(pageDraft()),
+        service.request(pageDraft()),
+      ])
+
+      expect(results.map(result => result.kind).sort()).toEqual([
+        'preparing',
+        'refused',
+      ])
+      expect(jobs.insertCalls).toBe(1)
+    })
+  })
+
+  describe('continuePrepared', () => {
+    /** A preparing row whose video has been downloaded. */
+    async function downloaded(
+      ctx: ReturnType<typeof setup>,
+      over: Partial<GenerationDraft> = {},
+    ): Promise<string> {
+      await ctx.service.request(pageDraft(over))
+      const { id } = ctx.jobs.only()
+      await ctx.jobs.update(id, { inputs: [DOWNLOADED] })
+      return id
+    }
+
+    it('submits on the same row, never a second one', async () => {
+      const ctx = setup()
+      const id = await downloaded(ctx)
+
+      const result = await ctx.service.continuePrepared(id)
+
+      expect(result.kind).toBe('submitted')
+      expect(ctx.jobs.insertCalls).toBe(1)
+      expect(ctx.jobs.only()).toMatchObject({
+        id,
+        status: 'submitted',
+        requestMessageId: 'm1',
+        body: { prompt: 'make it snow', video_url: DOWNLOADED.url },
+        inputs: [DOWNLOADED],
+        estimatedCostUsd: 0.1,
+        muapiRequestId: 'req-1',
+      })
+      expect(ctx.submit).toHaveBeenCalledWith(VIDEO_EDIT.endpoint, {
+        prompt: 'make it snow',
+        video_url: DOWNLOADED.url,
+      })
+    })
+
+    it('prices with the length readied for the downloaded video', async () => {
+      const ctx = setup()
+      ctx.resolver.ready.mockImplementation(async inputs =>
+        inputs.map(input => ({ ...input, durationSec: 6 })),
+      )
+      const id = await downloaded(ctx)
+
+      await ctx.service.continuePrepared(id)
+
+      expect(ctx.guard.price).toHaveBeenCalledWith(
+        VIDEO_EDIT.name,
+        expect.anything(),
+        { sourceVideoSec: 6, maxDuration: 8 },
+      )
+    })
+
+    it('asks first when the price calls for it', async () => {
+      const ctx = setup()
+      pricey(ctx.guard, 1.5)
+      const id = await downloaded(ctx)
+
+      await expect(ctx.service.continuePrepared(id)).resolves.toMatchObject({
+        kind: 'needs_confirmation',
+        costUsd: 1.5,
+        job: { id, status: 'awaiting_confirmation' },
+      })
+      expect(ctx.jobs.insertCalls).toBe(1)
+      expect(ctx.submit).not.toHaveBeenCalled()
+
+      // and the yes runs the stored body
+      await expect(ctx.service.confirm(id, USER)).resolves.toMatchObject({
+        kind: 'submitted',
+      })
+    })
+
+    it('returns the guard refusal and the failed estimate', async () => {
+      const ctx = setup()
+      const id = await downloaded(ctx)
+      ctx.guard.config.dailyCapUsd = 0
+
+      await expect(ctx.service.continuePrepared(id)).resolves.toMatchObject({
+        kind: 'refused',
+        reason: 'daily_cap',
+      })
+
+      ctx.guard.config.price = new Error('boom')
+      await expect(ctx.service.continuePrepared(id)).resolves.toMatchObject({
+        kind: 'refused',
+        reason: 'estimate_failed',
+      })
+      expect(ctx.submit).not.toHaveBeenCalled()
+    })
+
+    it('returns incapable when the model cannot take the video', async () => {
+      const ctx = setup()
+      const id = await downloaded(ctx, { model: IMAGE_ONLY_VIDEO.name })
+
+      await expect(ctx.service.continuePrepared(id)).resolves.toMatchObject({
+        kind: 'incapable',
+      })
+    })
+
+    it('returns invalid when the stored values do not build a body', async () => {
+      const ctx = setup()
+      const id = await downloaded(ctx, { values: {} })
+
+      await expect(ctx.service.continuePrepared(id)).resolves.toMatchObject({
+        kind: 'invalid',
+      })
+    })
+
+    it('returns the error of an input that cannot be readied', async () => {
+      const ctx = setup()
+      const id = await downloaded(ctx)
+      ctx.resolver.ready.mockRejectedValue(new InputError('gone'))
+
+      await expect(ctx.service.continuePrepared(id)).resolves.toEqual({
+        kind: 'error',
+        message: 'gone',
+      })
+    })
+
+    it('returns an error for a failed submit, with the row failed', async () => {
+      const ctx = setup()
+      const id = await downloaded(ctx)
+      ctx.submit.mockRejectedValue(new MuapiError('bad input', { status: 400 }))
+
+      await expect(ctx.service.continuePrepared(id)).resolves.toMatchObject({
+        kind: 'error',
+      })
+      expect(ctx.jobs.only()).toMatchObject({ id, status: 'failed' })
+    })
+
+    it('refuses a row that was cancelled, before or during pricing', async () => {
+      const ctx = setup()
+      const id = await downloaded(ctx)
+      ctx.guard.price.mockImplementationOnce(async () => {
+        await ctx.service.cancel(id, USER)
+        return { costUsd: 0.1, lengthUnknown: false }
+      })
+
+      await expect(ctx.service.continuePrepared(id)).resolves.toMatchObject({
+        kind: 'refused',
+        reason: NOT_PREPARING,
+      })
+      await expect(ctx.service.continuePrepared(id)).resolves.toMatchObject({
+        kind: 'refused',
+        reason: NOT_PREPARING,
+      })
+      expect(ctx.jobs.only().status).toBe('cancelled')
+      expect(ctx.submit).not.toHaveBeenCalled()
     })
   })
 })

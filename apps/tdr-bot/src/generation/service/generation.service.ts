@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common'
 import { Mutex } from 'async-mutex'
+import { z } from 'zod'
 
 import {
   CatalogModel,
@@ -68,6 +69,14 @@ export type RequestResult =
 /** What the locked part of a request decided: an answer, or a counted job to send. */
 type Locked = { result: RequestResult } | { send: GenerationJob }
 
+/** What a `preparing` row keeps in its `body` column until it is priced. */
+const PreparingBodySchema = z.object({
+  draft: z.object({ values: z.record(z.string(), z.unknown()) }),
+})
+
+/** The refusal reason of {@link GenerationService.continuePrepared} for a row that moved on. */
+export const NOT_PREPARING = 'not_preparing'
+
 /** Statuses a user may still cancel; a submitted job is no longer polled once cancelled. */
 const CANCELLABLE: GenerationJob['status'][] = [
   'awaiting_confirmation',
@@ -92,6 +101,12 @@ export const SUBMIT_GRACE_MS = 60 * 1000
  * force-exits 8 s after a SIGTERM; this leaves time to store the request ids.
  */
 export const SHUTDOWN_DRAIN_MS = 6 * 1000
+
+const NOT_PREPARING_MESSAGE =
+  "that generation isn't waiting on a download any more."
+
+const PREPARING_LOST_MESSAGE =
+  "i lost the details of that request, so i didn't start it. ask again if you still want it."
 
 const NOT_FOUND_MESSAGE =
   "i can't find a generation waiting for your yes. it may have expired or already started."
@@ -126,6 +141,22 @@ function maxDurationOf(spec: ModelInputSpec): number | undefined {
     .map(Number)
     .filter(value => Number.isFinite(value) && value > 0)
   return options.length > 0 ? Math.max(...options) : undefined
+}
+
+/** The columns a job row takes from its draft, priced or not. */
+function rowOf(draft: GenerationDraft, spec: ModelInputSpec) {
+  return {
+    id: newJobId(),
+    userId: draft.user.userId,
+    userName: draft.user.displayName ?? draft.user.username,
+    guildId: draft.guildId,
+    channelId: draft.channelId,
+    requestMessageId: draft.requestMessageId ?? null,
+    taskType: draft.taskType,
+    model: draft.model,
+    endpoint: spec.endpoint,
+    promptSummary: draft.promptSummary,
+  }
 }
 
 /**
@@ -194,36 +225,113 @@ export class GenerationService implements OnModuleDestroy {
     return refusal ? { reason: refusal.reason, message: refusal.message } : null
   }
 
+  /**
+   * A new request. One with a link to a video page is only written down, as
+   * `preparing`: its price is not known until the video has been downloaded,
+   * which takes too long for a chat turn.
+   */
   async request(draft: GenerationDraft): Promise<RequestResult> {
-    const userId = draft.user.userId
-
-    // 1. the guard's precheck: a refusal writes no row
-    const refusal = await this.guard.precheck(userId)
+    // the guard's precheck: a refusal writes no row and starts no download
+    const refusal = await this.guard.precheck(draft.user.userId)
     if (refusal) return refused(refusal.reason, refusal.message)
 
-    // 2. the model's schema
-    let spec: ModelInputSpec
+    const spec = await this.spec(draft.model)
+    if (!spec) return this.specFailed(draft.model)
+
+    return draft.inputs.some(input => input.kind === 'page')
+      ? this.insertPreparing(draft, spec)
+      : this.priceAndSend(draft, spec)
+  }
+
+  /**
+   * Prices and runs a `preparing` job whose page inputs have since been
+   * downloaded (each one now a video with a URL on our storage), on the same
+   * row. Refused with {@link NOT_PREPARING} when the row was cancelled or has
+   * already moved on. There is no precheck: the row itself already holds its
+   * place under the concurrency caps.
+   */
+  async continuePrepared(jobId: string): Promise<RequestResult> {
+    const job = await this.jobs.findById(jobId)
+    if (job?.status !== 'preparing') {
+      return refused(NOT_PREPARING, NOT_PREPARING_MESSAGE)
+    }
+
+    const stored = PreparingBodySchema.safeParse(job.body)
+    if (!stored.success || job.inputs.some(input => input.kind === 'page')) {
+      this.logger.error({ jobId }, 'preparing row cannot be continued')
+      return { kind: 'error', message: PREPARING_LOST_MESSAGE }
+    }
+
+    const spec = await this.spec(job.model)
+    if (!spec) return this.specFailed(job.model)
+
+    return this.priceAndSend(
+      {
+        user: { userId: job.userId, username: job.userName },
+        guildId: job.guildId,
+        channelId: job.channelId,
+        requestMessageId: job.requestMessageId ?? undefined,
+        taskType: job.taskType,
+        model: job.model,
+        values: stored.data.draft.values,
+        inputs: job.inputs,
+        promptSummary: job.promptSummary,
+      },
+      spec,
+      job.id,
+    )
+  }
+
+  /** The model's input fields; null when its schema cannot be loaded. */
+  private async spec(model: string): Promise<ModelInputSpec | null> {
     try {
-      spec = parseInputSpec(await this.catalog.detail(draft.model))
+      return parseInputSpec(await this.catalog.detail(model))
     } catch (err) {
-      this.logger.warn(
-        { err, model: draft.model },
-        'could not load the model schema',
-      )
-      return {
-        kind: 'error',
-        message: `i couldn't load the details for ${draft.model}. try again in a bit.`,
-      }
+      this.logger.warn({ err, model }, 'could not load the model schema')
+      return null
     }
+  }
 
-    // 3. SEAM: a link to a video page has to be downloaded first. A later task
-    // replaces this refusal with the `preparing` path.
-    if (draft.inputs.some(input => input.kind === 'page')) {
-      return refused('unsupported', "links to video pages aren't supported yet")
+  private specFailed(model: string): RequestResult {
+    return {
+      kind: 'error',
+      message: `i couldn't load the details for ${model}. try again in a bit.`,
     }
+  }
 
-    // 4. fresh links and video lengths, then put each input with a URL where
-    // the model takes it
+  private insertPreparing(
+    draft: GenerationDraft,
+    spec: ModelInputSpec,
+  ): Promise<RequestResult> {
+    return this.withUserLock<RequestResult>(draft.user.userId, async () => {
+      // again under the lock: two links at once must not both pass the cap
+      const refusal = await this.guard.precheck(draft.user.userId)
+      if (refusal) return refused(refusal.reason, refusal.message)
+
+      const job = await this.jobs.insert({
+        ...rowOf(draft, spec),
+        status: 'preparing',
+        body: { draft: { values: draft.values } },
+        inputs: draft.inputs,
+      })
+      return { kind: 'preparing', job }
+    })
+  }
+
+  /**
+   * Everything after the precheck: ready the inputs, place the media, build
+   * the body, price it, decide, then store and maybe submit. The job is a new
+   * row, or the `preparing` row `preparedId`.
+   */
+  private async priceAndSend(
+    draft: GenerationDraft,
+    spec: ModelInputSpec,
+    preparedId?: string,
+  ): Promise<RequestResult> {
+    const userId = draft.user.userId
+
+    // fresh links and video lengths, then put each input with a URL where the
+    // model takes it
     let inputs: GenerationInput[]
     try {
       inputs = await this.resolver.ready(draft.inputs)
@@ -252,13 +360,13 @@ export class GenerationService implements OnModuleDestroy {
       }
     }
 
-    // 5. the request body
     const built = buildBody(spec, draft.values, placement.media)
     if (!built.ok) return { kind: 'invalid', issues: built.issues }
     const body = built.body
 
-    // 6 and 7, under the user's lock so two requests cannot both pass the cap.
-    // The lock is let go before the submit: a slow MuAPI call blocks nobody.
+    // Price, decide and store under the user's lock so two requests cannot both
+    // pass the cap. The lock is let go before the submit: a slow MuAPI call
+    // blocks nobody.
     const locked = await this.withUserLock<Locked>(userId, async () => {
       let price: Price
       try {
@@ -282,47 +390,40 @@ export class GenerationService implements OnModuleDestroy {
         return { result: refused(decision.reason, decision.message) }
       }
 
-      const row = {
-        id: newJobId(),
-        userId,
-        userName: draft.user.displayName ?? draft.user.username,
-        guildId: draft.guildId,
-        channelId: draft.channelId,
-        requestMessageId: draft.requestMessageId ?? null,
-        taskType: draft.taskType,
-        model: draft.model,
-        endpoint: spec.endpoint,
-        body,
-        inputs,
-        promptSummary: draft.promptSummary,
-        estimatedCostUsd: decision.costUsd,
-        costNote: price.note ?? null,
-      }
-
-      if (decision.action === 'confirm') {
-        const job = await this.jobs.insert({
-          ...row,
-          status: 'awaiting_confirmation',
-        })
-        return {
-          result: {
-            kind: 'needs_confirmation',
-            job,
-            costUsd: decision.costUsd,
-            ...(decision.note ? { note: decision.note } : {}),
-          },
-        }
-      }
-
-      // 'run': the row is inserted already counted against the cap (status
+      // 'run': the row is stored already counted against the cap (status
       // 'submitted') so the next request under this lock sees it. Its poll time
       // is the grace period, so the poller reaches it if the submit never lands.
+      const priced = {
+        body,
+        inputs,
+        estimatedCostUsd: decision.costUsd,
+        costNote: price.note ?? null,
+        ...(decision.action === 'confirm'
+          ? { status: 'awaiting_confirmation' as const }
+          : {
+              status: 'submitted' as const,
+              nextPollAt: this.submitGraceEnd(),
+            }),
+      }
+      const job = preparedId
+        ? await this.jobs.transition(preparedId, 'preparing', {
+            ...priced,
+            endpoint: spec.endpoint,
+          })
+        : await this.jobs.insert({ ...rowOf(draft, spec), ...priced })
+      // cancelled while it was being priced
+      if (!job) {
+        return { result: refused(NOT_PREPARING, NOT_PREPARING_MESSAGE) }
+      }
+
+      if (decision.action === 'run') return { send: job }
       return {
-        send: await this.jobs.insert({
-          ...row,
-          status: 'submitted',
-          nextPollAt: this.submitGraceEnd(),
-        }),
+        result: {
+          kind: 'needs_confirmation',
+          job,
+          costUsd: decision.costUsd,
+          ...(decision.note ? { note: decision.note } : {}),
+        },
       }
     })
     return 'result' in locked ? locked.result : this.trackedSubmit(locked.send)
