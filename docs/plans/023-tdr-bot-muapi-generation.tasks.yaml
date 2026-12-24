@@ -4323,3 +4323,64 @@ phases:
           > Restored: dailyCapUsd 50 → 10 (it was already 50 at start), GENERATION_ALLOWED_USER_IDS identical to before. Dev bot healthy on b5f65e15.
 
           Fix only this defect. Add a test that fails without the fix where one can; then T39 runs again to re-check.
+  - key: R4
+    name: Review remediation
+    tasks:
+      - id: R11
+        title: P1 A submit that failed or timed out is told as "refused", though MuAPI may have run and charged it
+        after: []
+        files:
+          - apps/tdr-bot/src/llm/skills/generation/skill.ts
+        status: todo
+        body: |-
+          Finding: F24 (P1)
+
+          From the review of phase 3 (cycle 1): a P1 finding.
+
+          Where: apps/tdr-bot/src/llm/skills/generation/skill.ts:860
+
+          Why: render() sends both 'refused' and 'error' results through refuse(), whose facts start with "The request was refused", although 'error' means a failed MuAPI submit or a failed model-detail load. T42 made the lost-job path say MuAPI may still have charged, but the same uncertainty in a live turn (MuapiError status 0 with code TIMEOUT or NETWORK_ERROR, or INVALID_RESPONSE on a 2xx, from GenerationService.submit) becomes kind 'error' with no `require` and no charge warning.
+
+          Failure scenario: MuAPI accepts a paid submit but answers after the 15 s client timeout: the row is marked failed with no request id, the result is never delivered, and the bot says the request was refused or couldn't start, so the user asks again and pays twice with no hint the first may have been charged. On a definite submit failure ('i couldn't start that generation. nothing was charged, try again in a bit.'), the voiced reply can likewise say the user was turned down instead of reporting a temporary failure.
+
+          Suggested fix: In render(), give 'error' its own case that calls say() with the message as text and facts and no refusal wording, under its own operation name added to OPERATIONS. In GenerationService.submit, detect the ambiguous failures (MuapiError code TIMEOUT, NETWORK_ERROR or INVALID_RESPONSE), return a message saying the bot can't tell if it started and MuAPI "may still have charged" for it, store a matching row error, and put "may still have charged" in `require` for that case. Keep definite HTTP rejections such as 402 as they are, do not resend, and add service and voiced skill tests for a TIMEOUT and for a plain error.
+
+          How to fix it:
+          1. First write a test that reproduces the failure scenario and fails on the
+             current code, in the package's test style, beside the tests the file
+             already has. Keep it: it is the regression test.
+          2. Then change the code so it passes, and run the plan's checks.
+          3. If you cannot make the scenario fail — the guard, type, or test that
+             already covers it — change nothing: delete the attempted test, leave the
+             tree clean, commit nothing, and report `status: done` with `commits: []`.
+             Open `notes` with `Not reproduced:` and say where the behaviour is covered.
+             The runner drops the finding on your word.
+      - id: R12
+        title: P1 Markdown links whose text contains a URL are broken by protectUrls
+        after: []
+        files:
+          - apps/tdr-bot/src/messages/response/response-sanitizer.ts
+        status: todo
+        body: |-
+          Finding: F25 (P1)
+
+          From the review of phase 3 (cycle 1): a P1 finding.
+
+          Where: apps/tdr-bot/src/messages/response/response-sanitizer.ts:25
+
+          Why: BARE_URL_RE allows ']' and '(' inside a match, so in '[https://a](https://a)' it swallows 'https://a](https://a' as one URL. Remark then sees '[zzurlprotect0zz)', escapes the '[', and remarkFixLinkPlugin never sees a link. The regex's own comment says link destinations are excluded, and this worked before the change.
+
+          Failure scenario: A chat reply contains '[https://example.com/a](https://example.com/a)' or '[docs at https://example.com/a](https://example.com/a)'. sanitizeResponse now returns '\[https://example.com/a](https://example.com/a)', so Discord shows raw broken markdown with a literal bracket and no embed suppression. The previous code returned '[https://example.com/a](<https://example.com/a>)'.
+
+          Suggested fix: In protectUrls, stop a bare URL match at ']' (for example, exclude '[' and ']' from the URL character class), so a URL in link text and the link destination are never consumed as one match. Add sanitizer tests with real remark for '[url](url)' and '[text url](url)', expecting a working link with a '<url>' destination, and keep the existing storage-link tests passing.
+
+          How to fix it:
+          1. First write a test that reproduces the failure scenario and fails on the
+             current code, in the package's test style, beside the tests the file
+             already has. Keep it: it is the regression test.
+          2. Then change the code so it passes, and run the plan's checks.
+          3. If you cannot make the scenario fail — the guard, type, or test that
+             already covers it — change nothing: delete the attempted test, leave the
+             tree clean, commit nothing, and report `status: done` with `commits: []`.
+             Open `notes` with `Not reproduced:` and say where the behaviour is covered.
+             The runner drops the finding on your word.
