@@ -2201,3 +2201,22 @@ Defects:
   Screenshot: /storage/files/tdr-bot/plan-023/push-2/12-members-error-after-reload-1280.png
 
 No commits: nothing to integrate.
+
+### 2026-12-24 · T40 · defects → R20
+T40 reported 1 blocking defect at attempt 1, sent to R20; it runs again at round 2 to re-check.
+
+- R20 · Reloading /generation soon after a load returns 500 on /api/reminders/members, with console errors and a members error on the page (`apps/tdr-bot/src/api/reminders.controller.ts:103`): Check 12 (page shows its data with no console error). No Discord message and no job row involved.
+Steps: open http://localhost:8091/generation, then reload within about 30 s.
+Expected: members load, no console error.
+Got: GET /api/reminders/members -> 500 {"statusCode":500,"message":"Internal server error"} (4 times with retries);
+console "Failed to load resource: the server responded with a status of 500"; the Access card shows
+"Couldn't load the server's members. People show as ids until the bot's API answers. Reload the page to try again."
+and a person cannot be added.
+Log: "[00:29:52.942] ERROR (642): Request with opcode 8 was rate limited. Retry after 21.095 seconds."
+(GatewayRateLimitError, url /reminders/members). 9 such ERROR lines in the window, the only errors.
+Reproduced twice; loads more than 30 s apart are clean.
+Cause: members() calls guild.members.fetch() on every request and Discord rate-limits that gateway call.
+The endpoint is also on main, where the reminders page calls it only from the reminder dialog; the new
+generation page (src/app/generation/page.tsx:45, useMembers) calls it on every load.
+curl http://127.0.0.1:8091/api/reminders/members inside the window also returns 500.
+Screenshot: /storage/files/tdr-bot/plan-023/push-2/12-members-error-after-reload-1280.png
