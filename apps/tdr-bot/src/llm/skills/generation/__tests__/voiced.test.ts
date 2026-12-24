@@ -557,6 +557,72 @@ describe('the voiced cases', () => {
   })
 })
 
+describe('a generation that failed to start', () => {
+  const TIMED_OUT =
+    "i can't tell if that generation started. MuAPI may still have charged for it."
+  const PLAIN =
+    "i couldn't start that generation. nothing was charged, try again in a bit."
+
+  const fail = async (result: RequestResult, voiced: string | Error) => {
+    const t = setup()
+    t.plan({ intent: 'generate' })
+    t.service.request.mockResolvedValue(result)
+    t.llm.script('generation.error', voiced)
+    const output = await t.run('make a fox')
+    const [call] = voiceCalls(t.llm)
+    return {
+      text: textOf(output),
+      operation: call.operation,
+      facts: String(call.messages.at(-1)?.content),
+    }
+  }
+
+  const timedOut: RequestResult = {
+    kind: 'error',
+    message: TIMED_OUT,
+    mayHaveCharged: true,
+  }
+
+  it('after a timeout, never says refused and tells the chat model about the charge', async () => {
+    const { text, operation, facts } = await fail(
+      timedOut,
+      'no idea if it started, muapi may still have charged you',
+    )
+
+    expect(operation).toBe('generation.error')
+    expect(facts).toContain(TIMED_OUT)
+    expect(facts).not.toMatch(/refused/i)
+    expect(text).toBe('no idea if it started, muapi may still have charged you')
+  })
+
+  it('after a timeout, uses the fixed text when the voiced reply drops the charge warning', async () => {
+    const { text } = await fail(timedOut, 'that did not work, ask again')
+
+    expect(text).toBe(TIMED_OUT)
+  })
+
+  it('after a plain error, reports a failure and not a refusal', async () => {
+    const { text, operation, facts } = await fail(
+      { kind: 'error', message: PLAIN },
+      'that one broke, nothing charged. try again soon',
+    )
+
+    expect(operation).toBe('generation.error')
+    expect(facts).toContain(PLAIN)
+    expect(facts).not.toMatch(/refused/i)
+    expect(text).toBe('that one broke, nothing charged. try again soon')
+  })
+
+  it('after a plain error, falls back to the message when voicing fails', async () => {
+    const { text } = await fail(
+      { kind: 'error', message: PLAIN },
+      new Error('boom'),
+    )
+
+    expect(text).toBe(PLAIN)
+  })
+})
+
 describe('the price confirmation follow-up after voicing', () => {
   const ask = async (t: Setup) => {
     t.plan({ intent: 'generate' })

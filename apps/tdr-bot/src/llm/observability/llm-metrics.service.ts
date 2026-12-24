@@ -59,6 +59,7 @@ export const OPERATIONS = [
   'generation.catalogUnavailable',
   'generation.detailsUnavailable',
   'generation.editingUnavailable',
+  'generation.error',
   'generation.incapable',
   'generation.invalid',
   'generation.listing',

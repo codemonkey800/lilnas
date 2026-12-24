@@ -856,8 +856,21 @@ export class GenerationSkill implements Skill {
           ),
         )
       case 'refused':
-      case 'error':
         return this.refuse(result.message, input, ctx, note)
+      case 'error':
+        // A failure, not a refusal: nobody turned the user down.
+        return this.say(
+          input,
+          ctx,
+          withNoteSay(
+            {
+              operation: 'generation.error',
+              text: result.message,
+              require: result.mayHaveCharged ? ['may still have charged'] : [],
+            },
+            note,
+          ),
+        )
       case 'incapable': {
         if (result.alternatives.length === 0) {
           return this.say(

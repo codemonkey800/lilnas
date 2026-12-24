@@ -58,7 +58,8 @@ export type RequestResult =
   | { kind: 'refused'; reason: string; message: string }
   | { kind: 'invalid'; issues: { field: string; message: string }[] }
   | { kind: 'incapable'; reasons: string[]; alternatives: CatalogModel[] }
-  | { kind: 'error'; message: string }
+  /** `mayHaveCharged`: no usable answer to a submit, so MuAPI may be running it. */
+  | { kind: 'error'; message: string; mayHaveCharged?: boolean }
 
 /** What the locked part of a request decided: an answer, or a counted job to send. */
 type Locked = { result: RequestResult } | { send: GenerationJob }
@@ -94,6 +95,19 @@ const NOT_FOUND_MESSAGE =
 /** The message a user sees when MuAPI's price estimate fails. */
 const ESTIMATE_FAILED_MESSAGE =
   "i couldn't work out what that would cost, so i didn't start it. try again in a bit."
+
+/**
+ * MuapiError codes of a submit that got no usable answer: MuAPI may have taken
+ * the job, run it and charged for it. Anything else is a definite failure.
+ */
+const UNANSWERED_CODES: ReadonlySet<string> = new Set([
+  'TIMEOUT',
+  'NETWORK_ERROR',
+  'INVALID_RESPONSE',
+])
+
+const MAY_HAVE_CHARGED_MESSAGE =
+  "i didn't get a proper answer from MuAPI, so i can't tell if that generation started. MuAPI may still have charged for it. i didn't resend it, so ask again if you still want it."
 
 function refused(reason: string, message: string): RequestResult {
   return { kind: 'refused', reason, message }
@@ -384,11 +398,25 @@ export class GenerationService implements OnModuleDestroy {
       requestId = sent.requestId
     } catch (err) {
       const text = err instanceof Error ? err.message : String(err)
+      const unanswered =
+        err instanceof MuapiError && UNANSWERED_CODES.has(err.code ?? '')
       this.logger.error(
         { err, jobId: job.id, model: job.model },
         'submit to MuAPI failed',
       )
-      await this.jobs.update(job.id, { status: 'failed', error: text })
+      await this.jobs.update(job.id, {
+        status: 'failed',
+        error: unanswered
+          ? `no answer from MuAPI, so it may still have charged: ${text}`
+          : text,
+      })
+      if (unanswered) {
+        return {
+          kind: 'error',
+          message: MAY_HAVE_CHARGED_MESSAGE,
+          mayHaveCharged: true,
+        }
+      }
       return {
         kind: 'error',
         message:

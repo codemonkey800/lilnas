@@ -767,6 +767,33 @@ describe('GenerationService', () => {
       })
     })
 
+    it.each([
+      ['TIMEOUT', 0, 'MuAPI POST /api/v1/x timed out after 15000ms'],
+      ['NETWORK_ERROR', 0, 'MuAPI POST /api/v1/x failed: fetch failed'],
+      ['INVALID_RESPONSE', 200, 'MuAPI submit response did not match'],
+    ])(
+      'says MuAPI may still have charged after a %s, and does not resend',
+      async (code, status, text) => {
+        const { service, jobs, submit } = setup()
+        submit.mockRejectedValue(new MuapiError(text, { status, code }))
+
+        const result = await service.request(draft())
+
+        expect(result).toEqual({
+          kind: 'error',
+          message:
+            "i didn't get a proper answer from MuAPI, so i can't tell if that generation started. MuAPI may still have charged for it. i didn't resend it, so ask again if you still want it.",
+          mayHaveCharged: true,
+        })
+        expect(submit).toHaveBeenCalledTimes(1)
+        expect(jobs.only()).toMatchObject({
+          status: 'failed',
+          error: `no answer from MuAPI, so it may still have charged: ${text}`,
+          muapiRequestId: null,
+        })
+      },
+    )
+
     it('does not count a failed job against the cap', async () => {
       const { service, jobs, submit } = setup()
       submit.mockRejectedValue(new Error('boom'))
