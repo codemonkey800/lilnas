@@ -1719,3 +1719,43 @@ For later tasks
 Not verified
 - The planner prompt for `steps` has only run against the fake LLM. Try "generate an image of a knight, then animate it" on the dev bot.
 - A database error between marking a step failed and cancelling the steps after it could leave a `waiting` row. It can be cancelled from the admin page.
+
+### 2026-12-23 · T32 · done
+Live test (MUAPI_LIVE=1, sandbox key, in lilnas-tdr-dev): "Tests: 9 passed, 9 total", 1 suite, 15.9 s.
+
+What was observed
+- Image edit (qwen-image-edit, $0.03): a PNG in `generations`, passed as its public link, was sent as `image_url` and delivered.
+- Video edit (happywan-prime-video-edit, 4 s MP4 made by ffmpeg in the container): durationSec 4, cost $0.60, equal to the 4-second estimate ($0.75 with no duration). It stopped at awaiting_confirmation with no `duration` in the body.
+- Incapable: two images on qwen-image-edit gave "takes no reference images" and 5 alternatives (first qwen-image-edit-plus). No row was written.
+- Chain (z-image-turbo, then wan2.2-image-to-video, $0.307): asked first, ran to the end after confirm. Step 2's image_url was step 1's stored output. Posts were "step 1 of 2: ..." with no mention, then the video with a mention.
+- Page link (19 s YouTube video): preparing, then downloaded to `videos`, durationSec 19.013, $3.00 (billed as 20 s, rounded up), awaiting_confirmation, with the price post and follow-up.
+- API: `jobs?limit=5` has counts {total, matching, byStatus}; with a status filter, total stays and matching narrows. Spend rows have `roomAt`: set for the person at the cap (oldest charged job + 24 h), null below it.
+
+Admin page against the mockup (1280 and 390)
+- Matches: panel order, two-column Limits and Default models, spend bars (amber, red, "At the cap, Room again at ..."), table columns, phone cards, no horizontal scroll at 390.
+- Known and wanted: no price unit; count reads "5 of 5".
+- Differences: the owner's "Set in the server's configuration" line is missing at 390 (defect below); zero shows as "$0", mockup has "$0.00"; dates and times are 12-hour US style ("Dec 23, 2026, 09:55 PM", mockup "12 Dec 2026, 09:12"), likely the browser locale; the Spend caption adds "nor do jobs cancelled before MuAPI accepted them" (intended per T31); no user avatar in the header, likely because the loopback port has no login.
+- Not compared: Load more, opened rows, pickers, cancel buttons and dialog.
+- A "1 Insight" dev badge is Next's security advisory for 16.4.2 (also noted by T31). Not upgraded.
+
+Decisions
+- The page-link test gives the download client no Discord identity, so the made-up user is not added to lilnas-auth's Discord account list. The real DownloadClientFactory headers are therefore not exercised.
+- It adds a unique query parameter to the YouTube URL, because videos are keyed by exact URL and deleting the job would otherwise remove an earlier download's files.
+- The dev database had no jobs, so I inserted 5 finished rows to check `roomAt` and the populated layout, then deleted them (count back to 0). Nothing was clicked that changes settings or jobs.
+
+Cleanup
+- Test inputs, outputs and the downloaded video return 404; the scratch database was dropped.
+- The production download service keeps one history row for the test (job KETxj-0BYZBaVdcJ2_8ck, completed, no files). Its delete route removes files only.
+- tdr-dev is stopped, tdr-dev-db left running; .env.dev, *.decrypted and screenshots removed.
+- `@lilnas/ui` was built on the host before starting the stack, to avoid the T23 defect.
+
+Checks: lint and type-check clean; scoped jest "Tests: 1822 passed, 1822 total"; secrets verify and mockups:lint pass.
+
+Defects:
+
+- not blocking · Admin UI never hydrates on the 127.0.0.1 loopback port · apps/tdr-bot/next.config.js (allowedDevOrigins)
+  Dev server logs: Blocked cross-origin request to Next.js dev resource /_next/hmr from "127.0.0.1". The browser makes 0 /api requests and stays on 'Fetching jobs…'; /reminders does the same, so it is not specific to this page. http://localhost:8091 works. Dev server only.
+- not blocking · Owner's configuration note is hidden at phone width · apps/tdr-bot/src/app/generation/AccessSection.tsx:51
+  At 390 only the Owner badge shows (class max-sm:hidden); the 390 mockup shows 'Set in the server's configuration' under the owner's username.
+- not blocking · Console 404 for favicon.ico · apps/tdr-bot admin app
+  GET http://localhost:8091/favicon.ico: 404, the only console error on the generation page.

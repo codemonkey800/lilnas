@@ -3751,7 +3751,8 @@ phases:
         files:
           - apps/tdr-bot/src/generation/__tests__/generation.live.test.ts
           - apps/tdr-bot/deploy.dev.yml
-        status: todo
+        status: done
+        commit: 3754b77ed65a3e27dffe3be245dac1fc79a7defd
         body: |-
           Check the second half of the generation feature against real MuAPI (sandbox key: mock
           outputs, no charge), Postgres, storage and the running admin UI, in tdr-bot's dev
