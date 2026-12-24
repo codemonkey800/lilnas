@@ -11,14 +11,33 @@ services:
         max-size: '10m'
         max-file: '3'
     user: '1000:1000'
-    # serv, read-only: without write flags or logins it refuses every change.
-    # lilnas-auth is the only login in front of it.
+    # lilnas-auth is the only login. It names the signed-in account in
+    # X-Forwarded-User, and serv believes that header from Traefik's address
+    # alone. SERV_AUTH (.env.files) declares the accounts serv accepts: one
+    # account email per line, no password. Anyone else gets a 403, so a new
+    # lilnas-auth grant for files.lilnas.io also needs a line there.
+    # Declared accounts can upload, edit, rename and delete. Deletes go to
+    # .serv-trash in the share; overwrites and edits are permanent.
+    env_file:
+      - .env.files.decrypted
     command:
       - --no-dotfiles
       - --allowed-hosts
       - files.lilnas.io
+      - --auth-header
+      - X-Forwarded-User
+      # Traefik's fixed address on files-proxy (proxy.yml)
+      - --trusted-proxy
+      - 10.231.57.2
+      - --write
+      - --trash
+      - --log-ip
+    # A network of its own, shared only with Traefik (proxy.yml): no other
+    # container can reach serv.
+    networks:
+      - files-proxy
     volumes:
-      - /storage/files:/data:ro
+      - /storage/files:/data
       # Thumbnail cache
       - files-cache:/var/cache/serv
     labels:
@@ -28,6 +47,10 @@ services:
       - traefik.http.routers.files.tls.certresolver=le
       - traefik.http.routers.files.middlewares=lilnas-auth
       - traefik.http.services.files.loadbalancer.server.port=8080
+
+# Declared in proxy.yml, which holds the subnet.
+networks:
+  files-proxy:
 
 volumes:
   files-cache:

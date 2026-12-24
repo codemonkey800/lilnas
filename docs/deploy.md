@@ -248,7 +248,7 @@ and `decrypt-env.sh --list`): tracked files matching `apps/*/.env.prod`,
 `infra/.env`, `infra/.env.*`, excluding `*.example` and `*.decrypted`. Today:
 `apps/{auth,dev,dev-idle-reaper,download,equations,icloud-backup,me-token-tracker,tdr-bot,theater}/.env.prod`,
 `infra/.env` (immich) and
-`infra/.env.{exportarr-radarr,exportarr-sabnzbd,exportarr-sonarr,l4d2,nexus-code,palworld,postgres-exporter,storage,traefik,turbo,valheim}`.
+`infra/.env.{exportarr-radarr,exportarr-sabnzbd,exportarr-sonarr,files,l4d2,nexus-code,palworld,postgres-exporter,storage,traefik,turbo,valheim}`.
 
 ### `.env.keys`
 

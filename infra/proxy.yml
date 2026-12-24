@@ -1,6 +1,14 @@
 networks:
   lilnas-proxy:
     external: true
+  # Traefik to serv (files.yml) and nothing else. serv trusts the sign-in
+  # header from Traefik's fixed address here, so ip_range keeps Docker from
+  # handing that address to another container.
+  files-proxy:
+    ipam:
+      config:
+        - subnet: 10.231.57.0/24
+          ip_range: 10.231.57.128/25
 
 services:
   traefik:
@@ -12,8 +20,10 @@ services:
         max-size: '10m'
         max-file: '3'
     networks:
-      - default
-      - lilnas-proxy
+      default:
+      lilnas-proxy:
+      files-proxy:
+        ipv4_address: 10.231.57.2
     command:
       - --api=true
       - --providers.docker=true

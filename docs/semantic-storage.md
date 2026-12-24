@@ -21,7 +21,7 @@ All data drives are single-device btrfs filesystems mounted at `/mnt/<drive>` vi
 | `/storage/downloads`      | `ssd3` | 3.7T | `active/` and `completed/` download folders                                               | None (temporary)                 |
 | `/storage/workspace`      | `ssd4` | 3.7T | Fast scratch area for edits and re-encodes. Empty today                                   | None (disposable)                |
 
-`/storage/files` is the exception: a real directory on the root NVMe, served read-only by [serv](https://github.com/codemonkey800/serv) at `files.lilnas.io`. It is not a drive alias.
+`/storage/files` is the exception: a real directory on the root NVMe, served by [serv](https://github.com/codemonkey800/serv) at `files.lilnas.io`, which can also write to it. It is not a drive alias.
 
 ## Conventions
 
@@ -81,8 +81,10 @@ All data drives are single-device btrfs filesystems mounted at `/mnt/<drive>` vi
 
 #### `/storage/files/` (root NVMe)
 
-- **Purpose:** Files shared over HTTP, copied in on the host (web uploads are off)
-- **Used by:** serv (`files.lilnas.io`, `infra/files.yml`), mounted read-only. Dotfiles are hidden, so `.hist/` (the index folder of copyparty, the previous server) is not served
+- **Purpose:** Files shared over HTTP, copied in on the host or uploaded in the browser
+- **Used by:** serv (`files.lilnas.io`, `infra/files.yml`), mounted read-write. Dotfiles are hidden, so `.hist/` (the index folder of copyparty, the previous server) is not served
+- **Sign-in:** lilnas-auth, which names the account to serv. serv only accepts the accounts in `infra/.env.files`, so a new lilnas-auth grant also needs a line there
+- **Deletes:** files deleted in serv move to `.serv-trash/` and are kept 30 days; restore one by moving it back out on the host. Overwrites and edits are permanent
 
 ### Backups and archive
 
@@ -158,7 +160,7 @@ emby:
 - /storage/app-data/letsencrypt:/letsencrypt
 
 # infra/files.yml — serv
-- /storage/files:/data:ro
+- /storage/files:/data
 ```
 
 ### Photos (`infra/immich.yml`)
