@@ -62,6 +62,7 @@ export const OPERATIONS = [
   'generation.incapable',
   'generation.invalid',
   'generation.listing',
+  'generation.missingMedia',
   'generation.modelNotFound',
   'generation.noMatch',
   'generation.noModels',

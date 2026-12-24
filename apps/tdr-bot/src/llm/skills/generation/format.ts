@@ -322,6 +322,10 @@ export function noMatchFacts(
 export const NOTHING_WAITING_TEXT =
   "there's nothing waiting for a yes right now."
 
+/** For a request about a picture or video when none was given. */
+export const MISSING_MEDIA_TEXT = (kind: 'image' | 'video') =>
+  `i don't have the ${kind} to work from, so i didn't make anything. attach it, link it or reply to the message that has it, and ask again.`
+
 export const NO_JOBS_TEXT = "you haven't made anything in this channel yet."
 
 export const CANCELLED_TEXT = 'ok, cancelled. nothing was charged.'

@@ -74,6 +74,7 @@ import {
   longUserText,
   MAX_MODEL_LINES,
   MAX_REPLY_CHARS,
+  MISSING_MEDIA_TEXT,
   NO_JOBS_TEXT,
   NO_MODELS_TEXT,
   noMatchFacts,
@@ -179,6 +180,10 @@ const NEEDS_MEDIA: ReadonlySet<TaskType> = new Set([
   'image-to-video',
   'video-to-video',
 ])
+
+/** Planned to work on a picture or video, with none chosen. */
+const lacksMedia = (taskType: TaskType | null, inputs: GenerationInput[]) =>
+  inputs.length === 0 && taskType !== null && NEEDS_MEDIA.has(taskType)
 
 const REROUTE: SkillOutput = { messages: [], followUp: null, reroute: true }
 
@@ -592,11 +597,12 @@ export class GenerationSkill implements Skill {
     }
     // one listed step is an ordinary request
     const request: PlanStep = plan.steps[0] ?? plan
-    const pending = this.pendingFor(
-      request,
-      chooseInputs(request.inputs, available),
-      input,
-    )
+    const inputs = chooseInputs(request.inputs, available)
+    // never run it from text alone: that is paid for and is not what was asked
+    if (lacksMedia(request.taskType, inputs)) {
+      return this.askForMedia(request.taskType, input, ctx)
+    }
+    const pending = this.pendingFor(request, inputs, input)
 
     const chosen = await this.chooseModel(
       request.modelQuery,
@@ -606,6 +612,21 @@ export class GenerationSkill implements Skill {
     )
     if (chosen.kind === 'reply') return chosen.output
     return this.makeWith(chosen.model, pending, input, ctx, chosen.note)
+  }
+
+  /** Asks for the media a request is about; nothing is filled or submitted. */
+  private askForMedia(
+    taskType: TaskType | null,
+    input: SkillInput,
+    ctx: SkillContext,
+  ): Promise<SkillOutput> {
+    return this.say(input, ctx, {
+      operation: 'generation.missingMedia',
+      text: MISSING_MEDIA_TEXT(
+        taskType === 'video-to-video' ? 'video' : 'image',
+      ),
+      require: [/attach/i, /link/i, /repl/i],
+    })
   }
 
   private pendingFor(
@@ -652,11 +673,12 @@ export class GenerationSkill implements Skill {
     const results: GenerationInput[] = []
 
     for (const [index, step] of steps.entries()) {
-      const pending = this.pendingFor(
-        step,
-        this.stepInputs(step, available, results),
-        input,
-      )
+      const inputs = this.stepInputs(step, available, results)
+      // only the first step can: a later one takes the step before it
+      if (lacksMedia(step.taskType, inputs)) {
+        return this.askForMedia(step.taskType, input, ctx)
+      }
+      const pending = this.pendingFor(step, inputs, input)
 
       let chosen: StepModel
       try {

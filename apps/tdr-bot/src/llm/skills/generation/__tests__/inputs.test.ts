@@ -341,8 +341,8 @@ describe('the task type, settled from the inputs', () => {
       'video-to-video',
       'video-to-video',
     ],
-    ['nothing, an image', [CAT], [], 'image-to-image', 'text-to-image'],
-    ['nothing, a video', [], [], 'image-to-video', 'text-to-video'],
+    ['nothing, an image', [CAT], [], 'text-to-image', 'text-to-image'],
+    ['nothing, a video', [], [], 'text-to-video', 'text-to-video'],
   ] as const)('%s', async (_name, attached, inputs, asked, expected) => {
     const t = setup()
     t.plan({ taskType: asked, inputs: [...inputs] })
@@ -352,6 +352,71 @@ describe('the task type, settled from the inputs', () => {
     expect(t.draft().taskType).toBe(expected)
     expect(t.draft().model).toBe(DEFAULT_MODELS[expected])
     expect(t.draft().inputs).toHaveLength(inputs.length)
+  })
+})
+
+describe('a plan that needs media and has none', () => {
+  const asks = (kind: 'image' | 'video') =>
+    `i don't have the ${kind} to work from, so i didn't make anything. attach it, link it or reply to the message that has it, and ask again.`
+
+  const nothingSpent = (t: ReturnType<typeof setup>) => {
+    expect(t.filled()).toBe(false)
+    expect(t.service.request).not.toHaveBeenCalled()
+  }
+
+  it.each([
+    ['image-to-image', 'image'],
+    ['image-to-video', 'image'],
+    ['video-to-video', 'video'],
+  ] as const)('%s asks for the %s and spends nothing', async (asked, kind) => {
+    const t = setup()
+    t.plan({ taskType: asked })
+
+    const result = await t.run('make this photo darker')
+
+    expect(textOf(result)).toBe(asks(kind))
+    expect(result.followUp).toBeNull()
+    nothingSpent(t)
+  })
+
+  it('asks when the only refs chosen are not in the list', async () => {
+    const t = setup()
+    t.plan({ inputs: [source('P1')] })
+
+    const result = await t.run('make this photo darker')
+
+    expect(textOf(result)).toBe(asks('image'))
+    nothingSpent(t)
+  })
+
+  it('asks before a chain whose first step has nothing to work on', async () => {
+    const t = setup()
+    const step = { modelQuery: null, options: PLAN.options, inputs: [] }
+    t.plan({
+      taskType: null,
+      steps: [
+        { ...step, taskType: 'image-to-image', prompt: 'make it darker' },
+        { ...step, taskType: 'image-to-video', prompt: 'it walks' },
+      ],
+    })
+
+    const result = await t.run('make this photo darker, then animate it')
+
+    expect(textOf(result)).toBe(asks('image'))
+    nothingSpent(t)
+  })
+
+  it.each([
+    ['says it in its own voice', 'attach it, link it or reply to it!', true],
+    ['uses the fixed text when the ways to send it are lost', 'no pic?', false],
+  ])('%s', async (_name, voiced, kept) => {
+    const t = setup()
+    t.plan({})
+    t.llm.script('generation.missingMedia', voiced)
+
+    const result = await t.run('make this photo darker')
+
+    expect(textOf(result)).toBe(kept ? voiced : asks('image'))
   })
 })
 
