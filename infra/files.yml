@@ -21,7 +21,6 @@ services:
     env_file:
       - .env.files.decrypted
     command:
-      - --no-dotfiles
       - --allowed-hosts
       - files.lilnas.io
       - --auth-header

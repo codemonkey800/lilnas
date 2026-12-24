@@ -82,7 +82,7 @@ All data drives are single-device btrfs filesystems mounted at `/mnt/<drive>` vi
 #### `/storage/files/` (root NVMe)
 
 - **Purpose:** Files shared over HTTP, copied in on the host or uploaded in the browser
-- **Used by:** serv (`files.lilnas.io`, `infra/files.yml`), mounted read-write. Dotfiles are hidden, so `.hist/` (the index folder of copyparty, the previous server) is not served
+- **Used by:** serv (`files.lilnas.io`, `infra/files.yml`), mounted read-write. Dotfiles are served but left out of listings until hidden files are toggled on; that includes `.hist/` (the index folder of copyparty, the previous server)
 - **Sign-in:** lilnas-auth, which names the account to serv. serv only accepts the accounts in `infra/.env.files`, so a new lilnas-auth grant also needs a line there
 - **Deletes:** files deleted in serv move to `.serv-trash/` and are kept 30 days; restore one by moving it back out on the host. Overwrites and edits are permanent
 
