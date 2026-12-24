@@ -1509,3 +1509,9 @@ protected whole. A test pins this.
 Test change: src/__tests__/setup.ts also mocks unist-util-visit, which made remarkFixLinkPlugin
 a no-op in the sanitizer tests. The file now unmocks it, so the existing
 "keeps the destination of a markdown link" test expects '(<url>)', which is what production emits.
+
+### 2026-12-23 · R11 · done
+- `RequestResult` kind 'error' has a new optional `mayHaveCharged`. It is set when `submit` gets a MuapiError with code TIMEOUT, NETWORK_ERROR or INVALID_RESPONSE; the row error then starts "no answer from MuAPI, so it may still have charged:". Nothing is resent.
+- `render()` now voices 'error' under the new operation `generation.error` (added to OPERATIONS), and requires "may still have charged" when the flag is set. 'refused' is unchanged.
+- HTTP rejections, including 402, keep their old message. That includes 5xx: a 502 or 504 from a gateway could also have reached MuAPI, but the task named only the three codes, so it is left as is.
+- Unchanged: a 'failed' row does not count against the daily cap, including one MuAPI may have charged for.
