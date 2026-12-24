@@ -186,17 +186,25 @@ export function stepNote(
   return 'Not started'
 }
 
-/** What the confirm dialog says, which depends on whether MuAPI has the job. */
+/**
+ * What the confirm dialog says, which depends on whether MuAPI has the job.
+ * Cancelling one step of a chain cancels them all, so `steps` is its chain;
+ * leave it out while that is unknown.
+ */
 export function cancelCopy(
   job: Pick<GenerationJobView, 'status' | 'userName' | 'taskType' | 'chainId'>,
+  steps?: readonly Pick<GenerationJobView, 'status'>[],
 ): { title: string; body: string } {
   const who = job.userName
   const task = TASK_LABELS[job.taskType].toLowerCase()
   const chain = job.chainId ? ' The rest of its chain stops too.' : ''
-  const spend =
-    job.status === 'submitted'
-      ? `MuAPI may still bill work it already started, so it still counts toward ${who}’s cap.`
-      : `Nothing has been sent to MuAPI, so it won’t count toward ${who}’s cap.`
+
+  let spend = `Nothing has been sent to MuAPI, so it won’t count toward ${who}’s cap.`
+  if ([job, ...(steps ?? [])].some(step => step.status === 'submitted')) {
+    spend = `MuAPI may still bill work it already started, so it still counts toward ${who}’s cap.`
+  } else if (job.chainId && !steps) {
+    spend = `If MuAPI has already started a step of that chain, it may still bill it, and it would still count toward ${who}’s cap.`
+  }
 
   return {
     title: `Cancel ${who}’s ${task}?`,

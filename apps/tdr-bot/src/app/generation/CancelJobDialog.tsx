@@ -3,7 +3,10 @@
 import { ConfirmDialog, useToast } from '@lilnas/ui'
 
 import type { GenerationJobView } from 'src/api/api.types'
-import { useCancelGenerationJob } from 'src/queries/useGeneration'
+import {
+  useCancelGenerationJob,
+  useGenerationJob,
+} from 'src/queries/useGeneration'
 
 import { cancelCopy } from './format'
 
@@ -16,7 +19,11 @@ export function CancelJobDialog({
 }) {
   const cancel = useCancelGenerationJob()
   const toast = useToast()
-  const copy = job ? cancelCopy(job) : null
+  const detail = useGenerationJob(job?.chainId ? job.id : null)
+  // A cached chain can predate a step being sent, so wait for a fresh read.
+  const steps =
+    detail.isFetchedAfterMount && !detail.error ? detail.data?.chain : undefined
+  const copy = job ? cancelCopy(job, steps) : null
 
   const close = () => {
     cancel.reset()

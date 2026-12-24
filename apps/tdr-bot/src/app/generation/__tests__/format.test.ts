@@ -210,6 +210,32 @@ describe('cancelCopy', () => {
     },
   )
 
+  it('says a waiting step may be billed when an earlier one is running', () => {
+    expect(
+      cancelCopy({ ...job, status: 'waiting', chainId: 'c1' }, [
+        { status: 'submitted' },
+        { status: 'waiting' },
+      ]).body,
+    ).toBe(
+      'It stops now. The rest of its chain stops too. MuAPI may still bill work it already started, so it still counts toward Lee’s cap.',
+    )
+  })
+
+  it('says nothing was sent when no step of the chain is running', () => {
+    expect(
+      cancelCopy({ ...job, status: 'waiting', chainId: 'c1' }, [
+        { status: 'preparing' },
+        { status: 'waiting' },
+      ]).body,
+    ).toContain('Nothing has been sent to MuAPI')
+  })
+
+  it('does not claim nothing was sent while the chain is unknown', () => {
+    expect(cancelCopy({ ...job, status: 'waiting', chainId: 'c1' }).body).toBe(
+      'It stops now. The rest of its chain stops too. If MuAPI has already started a step of that chain, it may still bill it, and it would still count toward Lee’s cap.',
+    )
+  })
+
   it('says the rest of a chain stops too', () => {
     expect(
       cancelCopy({ ...job, status: 'submitted', chainId: 'c1' }).body,

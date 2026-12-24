@@ -357,6 +357,7 @@ export function chainHarness(extraModels: MuapiModelDetail[] = []) {
     minio as never,
     service,
   )
+  const deliver = jest.spyOn(delivery, 'deliver')
   const poller = new GenerationPollerService(
     jobs as never,
     muapi as never,
@@ -367,13 +368,18 @@ export function chainHarness(extraModels: MuapiModelDetail[] = []) {
   /** One poll of every submitted job, then waits out the deliveries. */
   const tick = async (now: Date = NOW) => {
     await poller.tick(now)
-    // on the clock, not in turns: a delivery writes real temp files, which a
-    // busy machine takes many turns over
-    const deadline = Date.now() + 3000
-    do {
-      await new Promise(resolve => setImmediate(resolve))
-      if (!jobs.statuses().includes('delivering')) return
-    } while (Date.now() < deadline)
+    // on the deliveries themselves, not in turns: one writes real temp files,
+    // which a busy machine takes many turns over. The clock only bounds a
+    // delivery that never settles.
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([
+      Promise.allSettled(deliver.mock.results.map(result => result.value)),
+      new Promise(resolve => {
+        timer = setTimeout(resolve, 3000)
+      }),
+    ])
+    clearTimeout(timer)
+    await new Promise(resolve => setImmediate(resolve))
   }
 
   return {

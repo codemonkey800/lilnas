@@ -996,6 +996,79 @@ describe('GenerationPage', () => {
       expect(await row('job_1')).toHaveTextContent('Cancelled')
     })
 
+    describe('cancelling a waiting step of a chain', () => {
+      const first = job('job_1', {
+        status: 'submitted',
+        chainId: 'c1',
+        cancellable: true,
+        submittedAt: new Date().toISOString(),
+      })
+      const second = job('job_2', {
+        status: 'waiting',
+        chainId: 'c1',
+        stepIndex: 1,
+        cancellable: true,
+      })
+
+      async function openCancel() {
+        const user = userEvent.setup()
+        mockGetJobs.mockResolvedValue(jobs([second, first]))
+        renderPage()
+        await user.click(
+          within(await row('job_2')).getByRole('button', { name: 'Cancel' }),
+        )
+        return dialog('Cancel Sam K’s text to image?')
+      }
+
+      it('warns of the bill for an earlier step that is running', async () => {
+        mockGetJob.mockResolvedValue({ ...second, chain: [first, second] })
+        const confirm = await openCancel()
+
+        await waitFor(() =>
+          expect(confirm).toHaveTextContent(
+            'MuAPI may still bill work it already started',
+          ),
+        )
+        expect(confirm).not.toHaveTextContent('Nothing has been sent')
+        expect(mockGetJob).toHaveBeenCalledWith('job_2')
+      })
+
+      it('does not trust a chain cached before the dialog opened', async () => {
+        const user = userEvent.setup()
+        const queued = { ...first, status: 'preparing' as const }
+        mockGetJobs.mockResolvedValue(jobs([second, queued]))
+        mockGetJob.mockResolvedValue({ ...second, chain: [queued, second] })
+        renderPage()
+        const found = await row('job_2')
+        await user.click(
+          within(found).getByRole('button', { name: 'Show details for job_2' }),
+        )
+        await within(await table()).findByRole('list', { name: 'Chain steps' })
+        await user.click(
+          within(found).getByRole('button', { name: 'Hide details for job_2' }),
+        )
+
+        mockGetJob.mockReturnValue(new Promise(() => undefined))
+        await user.click(within(found).getByRole('button', { name: 'Cancel' }))
+
+        expect(
+          await dialog('Cancel Sam K’s text to image?'),
+        ).not.toHaveTextContent('Nothing has been sent')
+      })
+
+      it.each([
+        ['is loading', () => new Promise(() => undefined)],
+        ['failed to load', () => Promise.reject(new Error('down'))],
+      ])('claims nothing while the chain %s', async (_, answer) => {
+        mockGetJob.mockImplementation(answer)
+        const confirm = await openCancel()
+
+        await waitFor(() => expect(mockGetJob).toHaveBeenCalledWith('job_2'))
+        expect(confirm).toHaveTextContent('If MuAPI has already started')
+        expect(confirm).not.toHaveTextContent('Nothing has been sent')
+      })
+    })
+
     it('keeps the dialog open and says why a cancel failed', async () => {
       const user = userEvent.setup()
       mockGetJobs.mockResolvedValue(
