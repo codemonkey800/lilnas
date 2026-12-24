@@ -2080,3 +2080,8 @@ No exported name, type or public signature changed. The repository, skill, deliv
 - `submit` now writes its outcome with `transition` from `submitted`. If MuAPI accepted a job whose row has moved on, it stores only `muapiRequestId` and `submittedAt`.
 - `request` / `confirm` / `continuePrepared` can now return `{ kind: 'submitted', job }` with `job.status === 'cancelled'` (an admin cancel during the call). The skill's wording for that case is unchanged, as the task asked.
 - In the service test, `held` and `untilSent` moved to module level (`held` also has `fail`), and `FakeJobs` gained `listDuePolls`.
+
+### 2026-12-23 · R13 · conflict: manual_resolved
+This is not a merge conflict: the run branch fails its own checks in the run worktree `/home/jeremy/.nexus-code/worktrees/lilnas/feat-tdr-bot-muapi-generation` (`pnpm --filter @lilnas/utils build && pnpm --filter @lilnas/ui build && pnpm --filter @lilnas/media build && NODE_OPTIONS='--experimental-vm-modules --no-warnings=ExperimentalWarning' pnpm --filter @lilnas/tdr-bot exec jest --maxWorkers=2 src/generation src/llm src/messages src/api src/app src/components src/commands/__tests__`), with or without the task.
+
+The run worktree `/home/jeremy/.nexus-code/worktrees/lilnas/feat-tdr-bot-muapi-generation` was fixed by hand; the integration is retried with R13’s work kept.
