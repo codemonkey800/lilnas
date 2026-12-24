@@ -3285,7 +3285,8 @@ phases:
           - apps/tdr-bot/src/generation/generation-worker.module.ts
           - apps/tdr-bot/src/generation/__tests__/generation.modules.test.ts
           - apps/tdr-bot/src/llm/observability/llm-metrics.service.ts
-        status: todo
+        status: done
+        commit: a2e910664068a7a6bd8d5fa0d5df002677361e5a
         body: |-
           A link to a video page (Instagram, TikTok, YouTube and others) is not a file MuAPI can
           read. Fetch it through the existing download service, which stores the video in the

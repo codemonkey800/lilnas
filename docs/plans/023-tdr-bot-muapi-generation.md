@@ -1673,3 +1673,22 @@ Where the page differs from the approved mockup:
 For the chains task: the cancel dialog says "The rest of its chain stops too" for any job with a `chainId`. Cancel must apply to the whole chain for that to be true; today `service.cancel` cancels one row.
 Visual check used a faked API, not the live backend. `next dev` wrote `apps/tdr-bot/AGENTS.md`, which I deleted along with `.next`. It will reappear whenever someone runs the dev server.
 `next dev` (16.4.2) reported a known security vulnerability in that version. Its log asked agents to run `next upgrade` and offer it to the user; I did neither and have not verified the advisory.
+
+### 2026-12-23 · T28 · done
+Service (for T29)
+- `request` now does precheck, then model schema, then either inserts a `preparing` row or calls the private `priceAndSend(draft, spec, preparedId?)`. `continuePrepared` calls the same method with the row id.
+- The preparing insert repeats the precheck under the user's lock, so two links at once cannot both pass the cap.
+- `continuePrepared` expects every page input to have been rewritten to `kind: 'video'` with the storage URL (`source` stays 'page'). The prepare worker does that on the row before calling it.
+- It updates the row only while it is still `preparing`. Otherwise it returns `refused` with reason `NOT_PREPARING`, so a cancel is never undone.
+
+Worker
+- It runs on its own 2 s interval, not the poller's tick. The poller is unchanged.
+- A cancel is noticed on the next tick, which stops the wait and cancels the download job.
+- The row has no Discord handle, so the worker asks Discord for the user. If that fails it sends the stored display name as the username.
+- `DownloadClientFactory` is provided a second time in GenerationWorkerModule. It is stateless.
+- New operations: generation.prepared, generation.preparedPrice, generation.preparedStopped, generation.downloadFailed.
+- Instagram links work per T16, so there is no Instagram-specific message. The download service's error is shown to the user.
+
+Limits
+- Fill values are not checked until after the download. An `invalid` result then fails the job and tells the user, with no retry of the fill step.
+- A restart between pricing and the post loses that message. A price question then expires unseen after 30 minutes. A submitted job's result is still delivered.
