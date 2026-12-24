@@ -134,9 +134,6 @@ export const LATER_STEPS_DROPPED = 'the later steps were not run or charged.'
 
 const TOO_MANY_STEPS_MESSAGE = `i can do at most ${MAX_CHAIN_STEPS} steps in one go.`
 
-const PAGE_IN_LATER_STEP_MESSAGE =
-  'a link to a video page can only be used in the first step.'
-
 const BAD_STEP_INPUT_MESSAGE =
   "that step uses the result of a step that doesn't come before it."
 
@@ -427,6 +424,10 @@ export class GenerationService implements OnModuleDestroy {
    * guard decides once on the sum, and the rows are stored together under one
    * `chainId`: the first submitted (or all awaiting confirmation), the rest
    * `waiting` for {@link startNextStep}.
+   *
+   * A page link in any step holds all of that back: the chain is only written
+   * down (the first step `preparing`, the rest `waiting`) until every link has
+   * been fetched and {@link continuePrepared} prices it.
    */
   async requestChain(drafts: GenerationDraft[]): Promise<RequestResult> {
     const [first] = drafts
@@ -439,9 +440,6 @@ export class GenerationService implements OnModuleDestroy {
     if (refusal) return refused(refusal.reason, refusal.message)
 
     for (const [step, draft] of drafts.entries()) {
-      if (step > 0 && draft.inputs.some(input => input.kind === 'page')) {
-        return { kind: 'error', message: PAGE_IN_LATER_STEP_MESSAGE, step }
-      }
       const earlier = draft.inputs.map(sourceStep)
       if (earlier.some(from => from !== null && (from < 0 || from >= step))) {
         return { kind: 'error', message: BAD_STEP_INPUT_MESSAGE, step }
@@ -455,11 +453,14 @@ export class GenerationService implements OnModuleDestroy {
       specs.push(spec)
     }
 
-    // a first step with a page link is built once its video has been fetched
-    const fetches = first.inputs.some(input => input.kind === 'page')
+    // a step with a page link is built once its video has been fetched
+    const links = drafts.map(draft =>
+      draft.inputs.some(input => input.kind === 'page'),
+    )
+    const fetches = links.includes(true)
     const built: Extract<Built, { ok: true }>[] = []
     for (const [step, draft] of drafts.entries()) {
-      if (fetches && step === 0) continue
+      if (links[step]) continue
       const one = await this.build(draft, specs[step])
       if (!one.ok) return { ...one.result, step }
       built.push(one)

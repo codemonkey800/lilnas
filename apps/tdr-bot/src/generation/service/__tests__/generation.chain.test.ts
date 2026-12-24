@@ -8,6 +8,7 @@ import {
   restyle,
   stepInput,
   STORAGE,
+  SWAP_MODEL,
   USER,
 } from 'src/generation/__tests__/helpers/chain-harness'
 import { GenerationInput, JobOutput } from 'src/generation/generation.types'
@@ -455,16 +456,44 @@ describe('a chain that starts from a video page link', () => {
       'awaiting_confirmation',
     ])
   })
+})
 
-  it('refuses a page link in a later step', async () => {
-    const h = chainHarness()
+describe('a chain with a video page link in a later step', () => {
+  const swap = (from: number) =>
+    draft({
+      taskType: 'video-to-video',
+      model: 'swap',
+      values: { prompt: 'swap them for the wizard' },
+      inputs: [PAGE, { ...stepInput(from), use: 'reference' }],
+    })
+
+  it.each([
+    ['second', () => [draft(), swap(1)], ['preparing', 'waiting']],
+    [
+      'third',
+      () => [draft(), draft(), swap(2)],
+      ['preparing', 'waiting', 'waiting'],
+    ],
+  ])('is written down for a link in the %s step', async (_n, drafts, rows) => {
+    const h = chainHarness([SWAP_MODEL])
+
+    const result = await h.service.requestChain(drafts())
+
+    expect(result).toMatchObject({ kind: 'preparing' })
+    expect(h.jobs.statuses()).toEqual(rows)
+    expect(h.muapi.estimateCost).not.toHaveBeenCalled()
+    expect(h.muapi.submit).not.toHaveBeenCalled()
+  })
+
+  it('still checks the steps that fetch nothing before writing', async () => {
+    const h = chainHarness([SWAP_MODEL])
 
     const result = await h.service.requestChain([
-      draft(),
-      draft({ inputs: [PAGE] }),
+      draft({ values: {} }),
+      swap(1),
     ])
 
-    expect(result).toMatchObject({ kind: 'error', step: 1 })
+    expect(result).toMatchObject({ kind: 'invalid', step: 0 })
     expect(h.jobs.rows.size).toBe(0)
   })
 })

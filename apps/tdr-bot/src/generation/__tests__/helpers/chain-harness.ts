@@ -86,6 +86,21 @@ export const MODELS: Record<string, MuapiModelDetail> = Object.fromEntries(
   ].map(detail => [detail.name, detail]),
 )
 
+/**
+ * Puts what is in an image into a video. Not in {@link MODELS}: a test that
+ * needs it adds it, so it is not offered as an alternative everywhere else.
+ */
+export const SWAP_MODEL = model(
+  'swap',
+  'Video to Video',
+  {
+    prompt: PROMPT,
+    video_url: { type: 'string', field: 'video' },
+    image_url: { type: 'string', field: 'image' },
+  },
+  ['prompt', 'video_url', 'image_url'],
+)
+
 /** The rows of `generation_jobs`, in memory. */
 export class FakeJobs {
   rows = new Map<string, GenerationJob>()
@@ -204,7 +219,11 @@ export interface Post {
   allowedMentions: { users: string[] }
 }
 
-export function chainHarness() {
+export function chainHarness(extraModels: MuapiModelDetail[] = []) {
+  const catalogue: Record<string, MuapiModelDetail> = {
+    ...MODELS,
+    ...Object.fromEntries(extraModels.map(detail => [detail.name, detail])),
+  }
   const jobs = new FakeJobs()
   const settings = {
     enabled: true,
@@ -230,13 +249,14 @@ export function chainHarness() {
     edit: 0.02,
     anim: 0.2,
     restyle: 0,
+    swap: 0.5,
   }
   let requests = 0
   const results = new Map<string, MuapiResult>()
   const muapi = {
     configured: true,
-    listModels: jest.fn(async () => Object.values(MODELS)),
-    getModel: jest.fn(async (name: string) => MODELS[name]),
+    listModels: jest.fn(async () => Object.values(catalogue)),
+    getModel: jest.fn(async (name: string) => catalogue[name]),
     estimateCost: jest.fn(
       async (name: string, body: Record<string, unknown>) => ({
         costUsd:
@@ -347,10 +367,13 @@ export function chainHarness() {
   /** One poll of every submitted job, then waits out the deliveries. */
   const tick = async (now: Date = NOW) => {
     await poller.tick(now)
-    for (let i = 0; i < 200; i++) {
+    // on the clock, not in turns: a delivery writes real temp files, which a
+    // busy machine takes many turns over
+    const deadline = Date.now() + 3000
+    do {
       await new Promise(resolve => setImmediate(resolve))
       if (!jobs.statuses().includes('delivering')) return
-    }
+    } while (Date.now() < deadline)
   }
 
   return {

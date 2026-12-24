@@ -6,7 +6,7 @@ import { Client } from 'discord.js'
 import { z } from 'zod'
 
 import { GenerationDeliveryService } from 'src/generation/delivery/generation-delivery.service'
-import { GenerationInput } from 'src/generation/generation.types'
+import { GenerationInput, JobStatus } from 'src/generation/generation.types'
 import {
   GenerationJob,
   GenerationJobsRepository,
@@ -40,6 +40,9 @@ const ApiErrorBodySchema = z.object({ message: z.string() })
 
 /** A download that ended without a video; the message is the error. */
 class DownloadFailed extends Error {}
+
+/** Writes a row's inputs back; null when it was cancelled meanwhile. */
+type StoreInputs = (inputs: GenerationInput[]) => Promise<GenerationJob | null>
 
 function cut(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 3)}...` : text
@@ -94,11 +97,12 @@ function stepPrefix(result: {
 
 /**
  * The background half of a request made with a link to a video page: fetches
- * each such `preparing` job's video through the download service (which puts
- * it on our public storage), has {@link GenerationService.continuePrepared}
- * price and run it, and tells the user what happened.
+ * the videos of each `preparing` job, and of every later step of its chain,
+ * through the download service (which puts them on our public storage), has
+ * {@link GenerationService.continuePrepared} price and run it, and tells the
+ * user what happened.
  *
- * All its state is on the job row (`downloadJobId` on the input), so a restart
+ * All its state is on the job rows (`downloadJobId` on the input), so a restart
  * picks the job up again.
  */
 @Injectable()
@@ -176,25 +180,37 @@ export class GenerationPrepareService implements OnModuleDestroy {
     if (job?.status !== 'preparing') return
 
     const download = this.downloads.forDiscord(await this.identityOf(job))
-    let inputs = job.inputs
+    const rows = job.chainId ? await this.jobs.listChain(job.chainId) : [job]
     let note: string | undefined
 
-    for (const [index, input] of job.inputs.entries()) {
-      if (input.kind !== 'page') continue
+    for (const row of rows) {
+      // a chain's later steps wait behind its first, which is the one preparing
+      const held: JobStatus = row.id === job.id ? 'preparing' : 'waiting'
+      const store: StoreInputs = inputs =>
+        this.jobs.transition(row.id, held, { inputs })
+      let inputs = row.inputs
 
-      const urls = await this.fetchVideo(job, download, inputs, index, stop)
-      if (!urls) return
-      if (urls.length > 1) {
-        note = `that link has ${urls.length} videos, so i used the first one.`
+      for (const [index, input] of row.inputs.entries()) {
+        if (input.kind !== 'page') continue
+
+        const urls = await this.fetchVideo(
+          job,
+          download,
+          inputs,
+          index,
+          store,
+          stop,
+        )
+        if (!urls) return
+        if (urls.length > 1) {
+          note = `that link has ${urls.length} videos, so i used the first one.`
+        }
+
+        inputs = inputs.map((item, i) =>
+          i === index ? { ...item, kind: 'video', url: urls[0] } : item,
+        )
+        if (!(await store(inputs))) return
       }
-
-      inputs = inputs.map((item, i) =>
-        i === index ? { ...item, kind: 'video', url: urls[0] } : item,
-      )
-      const stored = await this.jobs.transition(job.id, 'preparing', {
-        inputs,
-      })
-      if (!stored) return
     }
     if (this.stopping) return
 
@@ -212,6 +228,7 @@ export class GenerationPrepareService implements OnModuleDestroy {
     download: DownloadClient,
     inputs: GenerationInput[],
     index: number,
+    store: StoreInputs,
     stop: AbortSignal,
   ): Promise<[string, ...string[]] | null> {
     const input = inputs[index]
@@ -227,9 +244,8 @@ export class GenerationPrepareService implements OnModuleDestroy {
         return this.downloadFailed(job, err)
       }
       inputs[index] = { ...input, downloadJobId }
-      const stored = await this.jobs.transition(job.id, 'preparing', { inputs })
       // cancelled while the download was being created
-      if (!stored) {
+      if (!(await store(inputs))) {
         await this.cancelQuietly(download, job.id, downloadJobId)
         return null
       }
@@ -378,7 +394,8 @@ export class GenerationPrepareService implements OnModuleDestroy {
   /**
    * Marks a `preparing` row failed and tells the user. A row that has left
    * `preparing` was cancelled, and is left alone and unsaid unless
-   * `tellAnyway`. The first step of a chain takes the rest with it.
+   * `tellAnyway`. The first step of a chain takes the rest with it, whichever
+   * step's link it was that failed.
    */
   private async fail(
     job: GenerationJob,
