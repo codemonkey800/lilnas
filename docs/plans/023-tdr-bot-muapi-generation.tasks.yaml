@@ -3610,12 +3610,141 @@ phases:
           Provides: the `/generation` admin page and its nav link.
           Proven by: the tests in `apps/tdr-bot/src/app/generation/__tests__/` and the updated
           `apps/tdr-bot/src/components/__tests__/AppShell.spec.tsx`.
+      - id: T43
+        title: 'Admin page: job counts and "Room again at" from the server'
+        after:
+          - T31
+        files:
+          - apps/tdr-bot/src/api/generation.controller.ts
+          - apps/tdr-bot/src/api/generation-views.ts
+          - apps/tdr-bot/src/api/api.types.ts
+          - apps/tdr-bot/src/api/api.client.ts
+          - apps/tdr-bot/src/api/__tests__/generation.controller.test.ts
+          - apps/tdr-bot/src/api/__tests__/generation-views.test.ts
+          - apps/tdr-bot/src/generation/jobs/
+          - apps/tdr-bot/src/app/generation/
+          - apps/tdr-bot/src/queries/useGeneration.ts
+        status: todo
+        body: |-
+          The generation admin page (`apps/tdr-bot/src/app/generation/`, route `/generation`)
+          was built from the approved mockup `docs/features/tdr-bot/designs/generation.html`
+          (sources `docs/features/tdr-bot/designs/src/mixins/generation.pug` and
+          `docs/features/tdr-bot/designs/src/data/generation.mjs`), but left out two things the
+          admin API had no data for: how many jobs there are ("12 of 47", and a count beside
+          each status in the filter), and when a person at the 24-hour cap next has room
+          ("Room again at 03:10"). Add both to the API and show them on the page. No schema
+          change, no migration, no new dependency, and no change to `packages/ui`.
+
+          **Server.** Types in `apps/tdr-bot/src/api/api.types.ts`:
+          ```ts
+          export interface GenerationJobCounts {
+            /** Every job, whatever the filters. */
+            total: number
+            /** Jobs that match the request's `status` and `userId`; equals `total` with no filter. */
+            matching: number
+            /** Jobs per status for the request's `userId` (everyone when absent). The `status`
+             *  filter does not narrow it. Every JobStatus is a key; 0 when there are none. */
+            byStatus: Record<JobStatus, number>
+          }
+          export interface GenerationJobsResponse {
+            jobs: GenerationJobView[]
+            nextCursor: string | null
+            counts: GenerationJobCounts     // new; the same on every page, `cursor` does not change it
+          }
+          // each row of GenerationSummary.spend gains:
+          //   roomAt: string | null   // ISO time; see below
+          ```
+          `apps/tdr-bot/src/generation/jobs/generation-jobs.repository.ts` gains:
+          ```ts
+          /** Rows per status, for one user when given. Statuses with no rows are 0. */
+          async countByStatus(userId?: string): Promise<Record<JobStatus, number>>
+          /** The rows `spentSince` sums for this user (same `chargedCondition()`), oldest first. */
+          async chargedSince(userId: string, since: Date): Promise<{ createdAt: Date; costUsd: number }[]>
+          ```
+          and `apps/tdr-bot/src/api/generation-views.ts` a pure function:
+          ```ts
+          /** When the spend of `rows` (oldest first) next falls below `capUsd`, or null. */
+          export function roomAt(rows: { createdAt: Date; costUsd: number }[], capUsd: number, windowMs: number): Date | null
+          ```
+          - `GET /generation/jobs` (`listJobs` in
+            `apps/tdr-bot/src/api/generation.controller.ts`) returns `counts`. With no
+            `userId`, one grouped query gives `byStatus` and `total` is its sum. With a
+            `userId`, `total` still counts every user's jobs, so that is a second query.
+            `matching` is `byStatus[status]` when a status is given, else the sum of
+            `byStatus`.
+          - `roomAt`: the spending guard refuses a job when the person's charged spend for
+            the last 24 hours plus the job's price is above the cap
+            (`apps/tdr-bot/src/generation/guard/`), so a person has room again once enough
+            old rows have left the window that the spend is below the cap. Walk the rows
+            oldest first, taking each one's cost off the total (use `roundUsd` from
+            `apps/tdr-bot/src/generation/money.ts` at each step); the answer is the
+            `createdAt` of the first row whose removal leaves the total below the cap, plus
+            `windowMs`. Null when the total is already below the cap, and null when the cap
+            is 0 or less (no row leaving can make room). A row without a cost counts as 0.
+          - `GET /generation/summary` sets `roomAt` on each spend row: null unless
+            `spentUsd > 0 && spentUsd >= capUsd` (the page's own "at the cap" rule in
+            `apps/tdr-bot/src/app/generation/people.ts`), else the function's answer as an
+            ISO string, from `chargedSince(userId, since)` with the route's own `since` and
+            `SPEND_WINDOW_MS`. Call `chargedSince` only for people at the cap.
+
+          **Page.**
+          - Job history toolbar (`apps/tdr-bot/src/app/generation/JobsSection.tsx`, where
+            the count now reads "12+ jobs"): show "`<rows shown> of <counts.total>`" as the
+            mockup does (frames `jobs-full`, `jobs-failed-open`, `jobs-filtered-empty`), and
+            "0 jobs" when `total` is 0 (frame `jobs-empty`). Under "Load more" show
+            "Showing `<rows shown>` of `<counts.matching>`". Take `counts` from the first
+            page of the infinite query; the 5-second refresh keeps it current.
+          - Status filter: each option shows its count from `byStatus`, and "All statuses"
+            the sum, as in the mockup frame `jobs-filter-open`. If the `Select` from
+            `@lilnas/ui` that the filter uses can show a trailing detail per option, use
+            that; if it cannot, put the count in the label ("Failed (3)"). The counts follow
+            the person filter because the request carries `userId`.
+          - Spend (`apps/tdr-bot/src/app/generation/SpendSection.tsx`, rows built by
+            `spendRows` in `people.ts`): a person at the cap shows "At the cap" and, in the
+            mono style of the mockup frame `spend-at-cap`, "Room again at 03:10": the time
+            of day only (hour and minute, the browser's locale), since it is always within
+            the next 24 hours. When `roomAt` is null keep today's line ("New jobs wait
+            until older ones pass 24 hours.").
+          - Keep `data-testid`s, roles and labels that the existing tests use. Leave the
+            price unit ("per image", "per second") out: MuAPI's catalog has no unit, and a
+            unit guessed from the task type would be wrong for flat-priced video models.
+
+          The response types change, so update what builds or fakes them: the fake jobs
+          repository and the list and summary expectations in
+          `apps/tdr-bot/src/api/__tests__/generation.controller.test.ts`, and the fixtures in
+          `apps/tdr-bot/src/app/generation/__tests__/`. Touch
+          `apps/tdr-bot/src/api/api.client.ts` and
+          `apps/tdr-bot/src/queries/useGeneration.ts` only if the types make you.
+
+          Tests must cover:
+          - repository (in the style of
+            `apps/tdr-bot/src/generation/jobs/__tests__/generation-jobs.repository.test.ts`):
+            `countByStatus` with and without a user, missing statuses as 0, numbers not
+            strings; `chargedSince` uses the charged condition, the user and the time, oldest
+            first
+          - `roomAt`: below the cap; exactly at the cap (the oldest row's time plus the
+            window); a case where two rows must leave; a cap of 0; a row without a cost
+          - controller: `counts` with no filter, with `status`, with `userId`, with both, and
+            unchanged by `cursor`; the summary's `roomAt` for a person at the cap and null
+            for one below it; `chargedSince` not called for people below the cap
+          - page: the toolbar count unfiltered, filtered and empty; the "Showing" line; the
+            counts in the status filter; the at-cap row with a `roomAt` and with null
+
+          Provides: `counts` on `GET /generation/jobs`, `roomAt` on each spend row of
+          `GET /generation/summary`, `GenerationJobsRepository.countByStatus` and
+          `chargedSince`, and the page showing both.
+          Proven by: the tests above in
+          `apps/tdr-bot/src/generation/jobs/__tests__/generation-jobs.repository.test.ts`,
+          `apps/tdr-bot/src/api/__tests__/generation-views.test.ts`,
+          `apps/tdr-bot/src/api/__tests__/generation.controller.test.ts` and
+          `apps/tdr-bot/src/app/generation/__tests__/`.
       - id: T32
         title: 'Live check: inputs, video, a chain and the admin page on the dev stack'
         after:
           - T23
           - T29
           - T31
+          - T43
         files:
           - apps/tdr-bot/src/generation/__tests__/generation.live.test.ts
           - apps/tdr-bot/deploy.dev.yml
@@ -3660,7 +3789,13 @@ phases:
           use `curl` against `http://127.0.0.1:8091/api/generation/…` and say so): the page
           loads with real data and no console error. Take screenshots at 1280 and 390 wide and
           compare them with `docs/features/tdr-bot/designs/generation.html`; list visible
-          differences. Change nothing on the page. Clicking through settings, people, job
+          differences. Two are known and wanted: the page shows no price unit ("per image",
+          "per second") beside a model's price, because MuAPI's catalog has none, and the job
+          count reads "N of <total>" from `counts` on `GET /generation/jobs`. Check that
+          `curl -s http://127.0.0.1:8091/api/generation/jobs?limit=5` has `counts` (`total`,
+          `matching`, `byStatus`) and that each spend row of
+          `http://127.0.0.1:8091/api/generation/summary` has a `roomAt` key. Change nothing on
+          the page. Clicking through settings, people, job
           history and cancel is a later task's work, done against jobs made through Discord
           (the live test's jobs sit in a scratch database, so this page does not list them).
 
@@ -3752,7 +3887,7 @@ phases:
           the dev stack.
 
           **Setup.**
-          - Read `plugins/lilnas/skills/tdr-bot-test/SKILL.md` and follow it. `pnpm ai-test`
+          - Read `/home/jeremy/lilnas/.claude/skills/tdr-bot-test/SKILL.md` and follow it. `pnpm ai-test`
             posts as a dev-only tester bot (Discord id `1583203573058109442`) in the dev guild
             and prints JSON: `sent.id`, and for each entry of `replies` its `id`, `content`,
             `attachments`, `replyTo` and `msSinceSent`. It records every message tdr-bot posts
@@ -3879,8 +4014,21 @@ phases:
               `estimated_cost_usd` over its rows in `submitted`, `delivering`, `completed` and
               `waiting` from the last 24 hours, plus cancelled rows that have a
               `muapi_request_id`. The MuAPI balance is shown.
+              Then, in the page's limits form, set the daily cap to $0.01 (the tester's
+              spend from the checks above is higher; if it is not, skip this part and say
+              so) and save: the
+              tester's row says "At the cap" with "Room again at" and a time of day, and
+              that time is the `roomAt` of the tester's row in
+              `http://127.0.0.1:8091/api/generation/summary` (not null, within the next 24
+              hours). Set the cap back to 50 on the page and save before the next check;
+              the row's `roomAt` is null again. A cap you could not put back is blocking.
           15. *Job history.* The jobs from checks 1 to 9 are listed with the statuses of their
               rows; opening a row shows its model, price, inputs and result.
+              The count beside the filters reads "<rows shown> of <total>", and <total>
+              equals `select count(*) from generation_jobs`. Pick the status "Done": the
+              rows are all done, and the number shown for that status equals
+              `select count(*) from generation_jobs where status = 'completed'`. Clear the
+              filter.
           16. *Cancel.* In Discord, ask for something that needs a yes and do not answer. On
               the page, cancel that job. Pass: the row is `cancelled`, and a "yes" sent in
               Discord afterwards starts nothing.

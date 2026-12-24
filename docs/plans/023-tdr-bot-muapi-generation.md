@@ -224,9 +224,87 @@ Research on 2026-12-12, so a cleared context does not lose it.
 - **Follow-ups not in this run:** Prometheus counters and a Grafana panel; the `generations`
   bucket in `infra/init-minio.sh` for the dev MinIO; audio and lipsync models.
 
+### C4 and T43: counts and "Room again at" on the admin page (2026-12-23; newest, read first)
+- State when written: push 1 is in production (H5 approved, T25 done, phase 3 reviewed, R11
+  and R12 fixed). Phase 4: T26, T27, T30, T31 done; T28 running; T43 new; T29 and T32
+  pending. Run branch tip e642294d. No change request is open.
+- C4 (from T31) asked for three optional server additions to restore parts of the mockup.
+  Resolved `planned` with T43, T32 and T40:
+  - T43 (phase 4, `after` T31; files: the generation controller, views, `api.types.ts`,
+    `api.client.ts`, their tests, `apps/tdr-bot/src/generation/jobs/`,
+    `apps/tdr-bot/src/app/generation/`, `useGeneration.ts`) adds `counts: { total, matching,
+    byStatus }` to `GET /generation/jobs` and `roomAt` to each spend row of
+    `GET /generation/summary`, and the page shows them. Its files do not overlap T28 or T29,
+    so it runs beside them.
+  - Declined: a price unit on `GenerationModelOption`. The catalog model has `cost` and
+    `dynamic_pricing` only; `cost_strategy` is an opaque name, and a unit by task type is
+    wrong for flat-priced video models. Reading every model's schema for a `duration` field
+    would be one request per model.
+  - T32 is `after` T43 and lists the missing unit as a known difference. T40's checks 14 and
+    15 gained a cap check (set the cap to $0.01 on the page, see "Room again at", put 50
+    back) and a count check against the database. T40's skill path now points at
+    `/home/jeremy/lilnas/.claude/skills/tdr-bot-test/SKILL.md` (review finding F31; the
+    `plan_check` warnings that remain are for done tasks T37, T38, T39).
+- Planner picks, not confirmed by the owner: doing T43 at all (the mockup was approved at
+  H2 and the cost is one small task); `total` counts every job even with a person filter,
+  to match the mockup's "0 of 47"; `byStatus` follows the person filter but not the status
+  filter; "room" means the 24-hour spend is below the cap (the guard refuses when spend
+  plus price is above it), so a job dearer than the gap still waits.
+- T31 also left out, and nobody asked for: input links in an open row, the request
+  endpoint, and who cancelled a job. Its note for T29: the cancel dialog says the rest of a
+  chain stops, which is true only once T29 makes `cancel` apply to the chain (T29's body
+  already says so).
+- T31 saw `next dev` (16.4.2) write `apps/tdr-bot/AGENTS.md` and report a security advisory
+  for that version; neither is handled in this run.
+- If T40's cap check fails for a reason that is not the code: the page's limits form saves
+  through `PUT /generation/settings`, which is seen at once; a database edit takes up to 30 s.
+
+- Left on 2026-12-23 after resolving C4: `nexus_plan_check` ok (60 tasks, 5 human; the only
+  warnings are the old skill path in done tasks T37, T38, T39, which I left alone). The run
+  stayed `running` and dispatched T43 at once, beside T28 (worktree `…--T43`). Both plan
+  files were uncommitted in the run worktree; the runner commits them as "record plan
+  edits". Next, not mine: T43 and T28 land, T29, then T32, phase 4 review, phase 5 (T33,
+  T40, H4 for the owner, T34).
+- The summary of C4 was given in this chat on 2026-12-23 (the table of the three items, the
+  T32 and T40 edits, the three picks above, what T31 left out unasked). Nothing from the
+  owner or the parent session `ede26a25-52b8-4c16-acb3-182ecc38003c` is unanswered.
+- Code facts behind T43, checked at e642294d, for judging its result or a follow-up:
+  - `GenerationJobsRepository` (`apps/tdr-bot/src/generation/jobs/generation-jobs.repository.ts`)
+    has `list(filter)` (status, userId, cursor, limit; newest first), `countActive`,
+    `spentSince`, `spentSinceByUser` and a private `chargedCondition()` (`CHARGED_STATUSES`
+    plus cancelled rows with a request id). Its test renders SQL with `PgDialect` over a
+    fake db; no database is needed.
+  - `listJobs` in `apps/tdr-bot/src/api/generation.controller.ts` reads `limit + 1` rows;
+    `summary()` uses `SPEND_WINDOW_MS` (24 h) and sets `capUsd` from `settings.dailyCapUsd`
+    on every row. The guard (`apps/tdr-bot/src/generation/guard/`) refuses when
+    `roundUsd(spent + cost) > dailyCapUsd`.
+  - The page: `JobsSection.tsx` showed "12+ jobs" and "Showing N"; the status filter is a
+    `Select` from `@lilnas/ui` fed by `STATUS_OPTIONS` in `format.ts` (label "Done" for
+    `completed`); `people.ts` sets `atCap: spentUsd > 0 && spentUsd >= capUsd`;
+    `SpendSection.tsx` shows "At the cap. New jobs wait until older ones pass 24 hours.";
+    `ModelsSection.tsx` shows "from $X" when `dynamicPricing`. `clockOrDate` in `format.ts`
+    shows a date for any other day, which is why T43 asks for the time of day only.
+  - The limits form (`limits.ts`) rejects a per-person limit above the overall one and has
+    no rule tying the auto-run price to the cap; `UsdSchema` allows 0 to 1000, so T40 can
+    set the cap to $0.01 on the page.
+  - `GenerationJobsResponse` and `GenerationSummary` are used only by the controller,
+    `api.client.ts`, `useGeneration.ts` and `apps/tdr-bot/src/app/generation/` (all in T43's
+    `files`); the live test builds the repository by hand and is not broken by new methods.
+- Ruled out for C4: `no_change` for all three (the owner approved the mockup with the
+  counts and the room time); a unit guessed per task type or from each model's schema; a
+  new T40 check number (the report's numbering stays 1 to 18, so the cap and count checks
+  were added inside checks 14 and 15); adding input links, the endpoint and "who cancelled"
+  to T43 (not asked, and "who cancelled" would need a schema change).
+- If T43 fails or comes back partial: T32 is `after` it, so phase 4 waits. Either fix
+  T43's body, or set T43 to `status: skipped` and take the count and cap parts out of
+  T32's paragraph and T40's checks 14 and 15, which would then fail on purpose.
+- If the phase-4 reviewer flags the mockup's price unit as missing: it is the declined part
+  of C4; dismissing that finding needs the owner's word first.
+
 ### State on 2026-12-21 (read this first; the 2026-12-12 sections below are history)
-- **Newest first:** read "C3, T42 and the restart check" below before this list. The
-  "Latest" bullet here is one step behind it.
+- **Newest first:** the section above ("C4 and T43", 2026-12-23) is the current state; push 1
+  has shipped since this list was written. Then "C3, T42 and the restart check" below. The
+  "Latest" bullet here is two steps behind.
 - The owner started the run with tasks on `sonnet` at high effort, 4 in parallel, reviewer
   `strong` (not `frontier` as first written). Phases 1 and 2 are done and reviewed (R1 to R5
   fixed the P1 findings; P2 findings F3 to F23 are noted, not fixed, F20 excepted).
