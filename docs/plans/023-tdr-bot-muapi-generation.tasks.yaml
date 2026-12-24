@@ -3908,7 +3908,8 @@ phases:
           - T44
         files:
           - apps/tdr-bot/deploy.dev.yml
-        status: todo
+        status: done
+        commit: 766e8459085cb761abb8b18963f1c03d6a4b2a90
         body: |-
           The last build phase has been reviewed. Before a person tries it and decides on the
           second push to `main`, run the whole tdr-bot test suite once and put the dev Discord
