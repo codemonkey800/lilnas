@@ -224,7 +224,41 @@ Research on 2026-12-12, so a cleared context does not lose it.
 - **Follow-ups not in this run:** Prometheus counters and a Grafana panel; the `generations`
   bucket in `infra/init-minio.sh` for the dev MinIO; audio and lipsync models.
 
-### C4 and T43: counts and "Room again at" on the admin page (2026-12-23; newest, read first)
+### C5: the dev admin page in a browser needs `localhost` (2026-12-23; newest, read first)
+- State when written: phase 4's tasks are all done or landing (T26 to T31, T43, T28, T29
+  done; T32 finished its work and committed its live test as 57d9660d on its own branch,
+  9 of 9 live tests passing). Run branch tip 6ab8c03b. Phase 5 (T33, T40, H4, T34) pending.
+- C5 (from T32): in a browser, `http://127.0.0.1:8091/generation` never loads its data.
+  Next 16.4.2's dev server blocks `/_next/hmr` for that origin ("Blocked cross-origin
+  request to Next.js dev resource /_next/hmr from "127.0.0.1"" in `docker logs
+  lilnas-tdr-dev`), the page never hydrates and makes no `/api/` call; `/reminders` does
+  the same. `http://localhost:8091/generation` works (T32 saw the API calls and took its
+  screenshots there). `curl` works on both. I read this in T32's transcript and the
+  container log; I did not start the dev stack to repeat it.
+- Resolved `planned` with T40: its admin-page block now opens `http://localhost:8091`,
+  says why, waits for `/api/generation/` requests before check 12, and forbids editing
+  `apps/tdr-bot/next.config.js`. Its `curl` lines keep `127.0.0.1`. T33 only curls the
+  page for a 200, which still works, so it is unchanged.
+- Declined: adding `'127.0.0.1'` to `allowedDevOrigins` in `apps/tdr-bot/next.config.js`
+  (today `['dev.lilnas.io', '*.dev.lilnas.io']`). It is a file that ships in push 2, it
+  would need its own task and a check pass in phase 4, and T40 does not need it. It is a
+  fair follow-up outside this run: the comment in `apps/tdr-bot/deploy.dev.yml` says the
+  loopback port is for curl and headless-browser checks.
+- T32 also reported (for the phase-4 review or T40, not change requests): the page hides
+  "Set in the server's configuration" below the `sm` width though the 390 mockup shows it
+  (`AccessSection.tsx`); a cancelled row shows `$0` only when it has no `submittedAt`
+  (`format.ts`), which is as designed; the "1 Insight" badge is Next's own advisory for
+  16.4.2. The trial checkout was still on 7a0d2194; T33 moves it. `lilnas-tdr-dev` was
+  stopped by T32's clean-up.
+- Left on 2026-12-23: `nexus_plan_check` ok (60 tasks, 5 human; the only warnings are
+  the old skill path in done tasks T37, T38, T39). C5 resolved `planned` with T40; no
+  change request is open. Both plan files were uncommitted in the run worktree (the
+  runner commits them as "record plan edits"). Next, not mine: T32 lands, phase 4's
+  review, then phase 5 (T33, T40, H4 for the owner, T34).
+- The summary of C5 was given in this chat on 2026-12-23. Planner pick the owner has not
+  confirmed: leaving `allowedDevOrigins` alone in this run.
+
+### C4 and T43: counts and "Room again at" on the admin page (2026-12-23)
 - State when written: push 1 is in production (H5 approved, T25 done, phase 3 reviewed, R11
   and R12 fixed). Phase 4: T26, T27, T30, T31 done; T28 running; T43 new; T29 and T32
   pending. Run branch tip e642294d. No change request is open.
@@ -302,7 +336,7 @@ Research on 2026-12-12, so a cleared context does not lose it.
   of C4; dismissing that finding needs the owner's word first.
 
 ### State on 2026-12-21 (read this first; the 2026-12-12 sections below are history)
-- **Newest first:** the section above ("C4 and T43", 2026-12-23) is the current state; push 1
+- **Newest first:** the sections above ("C5", then "C4 and T43", 2026-12-23) are the current state; push 1
   has shipped since this list was written. Then "C3, T42 and the restart check" below. The
   "Latest" bullet here is two steps behind.
 - The owner started the run with tasks on `sonnet` at high effort, 4 in parallel, reviewer
@@ -590,7 +624,8 @@ Research on 2026-12-12, so a cleared context does not lose it.
     half of Instagram reels, so T40 accepts a clear error and falls back to the YouTube link.
   - files.lilnas.io is copyparty over `/storage/files` behind `lilnas-auth`
     (`infra/files.yml`); `/storage/files` is writable by jeremy; `ffmpeg` and `playwright-cli`
-    are on the host. Loopback `http://127.0.0.1:8091` skips the login for the dev admin UI.
+    are on the host. Loopback `http://127.0.0.1:8091` skips the login for the dev admin UI
+    (for `curl`; a browser must use `http://localhost:8091`, see "C5" above).
   - T38's fallback warnings in the logs read "dropped a fact" and "could not voice".
 - Runner behaviour seen in nexus-code (`~/dev/nexus-code/packages/server/src/plan-run/`):
   the plan is re-read on every advance pass (a task settling triggers one, which is how T40
@@ -1759,3 +1794,70 @@ Defects:
   At 390 only the Owner badge shows (class max-sm:hidden); the 390 mockup shows 'Set in the server's configuration' under the owner's username.
 - not blocking · Console 404 for favicon.ico · apps/tdr-bot admin app
   GET http://localhost:8091/favicon.ico: 404, the only console error on the generation page.
+
+### 2026-12-24 · Phase 4 · review cycle 1
+Pass 1 (T30): T30 adds the routes, types and view mapping the task asked for. They agree with the settings, catalog, repository and service contracts. The one finding is a narrow race where cancelling a chain step can return a different step's job.
+Pass 2 (T26): The resolver, its module wiring and the service change mostly match the task: groups, link freshness, host limits and InputError handling hold up. One P1: history media the user reached by replying to another person's message is silently dropped, because ownership is checked on the message holding the file instead of the user's own history message.
+Pass 3 (T27): T27 matches its task body on input listing, task-type rules, capability check, alternatives, follow-up inputs and requestMessageId, and I read the whole slice. One plan-mandated P1: an edit or animate request with no usable input silently becomes a paid text-only generation. The two P2s are wrong or run-together text in capability refusals.
+Pass 4 (T31): The /generation page matches its task body: every section, route, nav link and required test is present, and all hunks were read. One P1: the cancel dialog says nothing was sent and nothing counts toward the cap when you cancel a waiting chain step whose earlier step is already running. Three P2 notes cover the same copy flipping mid-cancel, saves waiting on MuAPI, and a page that never notices new jobs while idle.
+Pass 5 (T28): The prepare/continue flow matches the task: one row updated by compare-and-set, cap re-checked under the lock, and cancel, timeout and restart resume all handled. One deterministic bug: a requester whose Discord display name has characters outside Latin-1 can never use a page link, because the name goes out as a raw HTTP header. Three smaller gaps are noted as P2.
+Pass 6 (T43): T43 matches its task body: job counts, roomAt, the toolbar, the status filter and the at-cap line are built as specified, and each listed case has a test. I read every hunk of this slice and found no defects.
+Pass 7 (T29): The core chain path is sound: one decision on the sum, compare-and-set hand-off, failure and cancel across the chain, and intermediate posts without a mention. Two chain requests are handled worse than their single-step equivalents: a video page link in a later step is refused, and a model that cannot take a step's media is reported without the models that can.
+Pass 8 (T32): T32 only extends the live test. All five requested cases are present, their assertions match the current service, prepare, delivery and guard code, and cleanup covers objects, the scratch database and the download job. No defects found; the live run's own result is not visible in the packet.
+Seams pass: Seams pass: types, call sites, operation names, API shapes and the chain hand-off agree across the tasks. Two user-facing disagreements remain around cancelling: chat cancel never reaches the new preparing jobs or running chains, and the admin cancel dialog misstates a chain's charges. There is also a P2 on confirmation expiry.
+Consolidation: Nine passes merge into 19 distinct findings: 7 P1 and 12 P2. The 7 P1s and one P2 are listed as findings; the other 11 P2s are over the 8-finding cap and are kept under declined, marked 'P2 over the cap'.
+
+- F32 · P1 · Page links always fail for users whose display name is not Latin-1 — apps/tdr-bot/src/generation/prepare/generation-prepare.service.ts:447 → R13
+- F33 · P1 · Chat 'cancel that' cannot stop a page-link job being fetched or a running chain — apps/tdr-bot/src/llm/skills/generation/skill.ts:1406 → R14
+- F34 · P1 · plan-mandated · Edit request with no usable input runs as a paid text-only generation — apps/tdr-bot/src/llm/skills/generation/inputs.ts:155 → R15
+- F35 · P1 · History drops media the user reached by replying to someone else's message — apps/tdr-bot/src/generation/inputs/generation-input-resolver.service.ts:251 → R16
+- F36 · P1 · A video page link in step 2 or 3 refuses the whole chain — apps/tdr-bot/src/generation/service/generation.service.ts:441 → R17
+- F37 · P1 · Cancel dialog says nothing was sent to MuAPI while an earlier chain step is running — apps/tdr-bot/src/app/generation/format.ts:197 → R18
+- F38 · P1 · A chain step whose model cannot take the media offers no alternatives — apps/tdr-bot/src/llm/skills/generation/skill.ts:679 → R19
+
+Notes:
+- F39 · P2 · Price question can expire right after it is posted for a job resumed late — apps/tdr-bot/src/generation/jobs/generation-jobs.repository.ts:373
+
+Suspicions:
+- @image numbers can be wrong when a model has both image_url and images_list — apps/tdr-bot/src/llm/skills/generation/inputs.ts:236 · With two source images, placeMedia puts the second at the head of images_list, but describeCarried calls the first reference @image1, so the prompt may point at the wrong picture. · confirm by: Compare describeCarried with placeMedia for two sources and one reference on a catalog model that has both fields.
+- A database error while listing inputs now fails every generation turn — apps/tdr-bot/src/llm/skills/generation/skill.ts:269 · resolver.available() runs unguarded before the plan step and reads the jobs table, so even a question about models would throw. · confirm by: Run the skill with a repository whose recentCompleted rejects and a list_models plan.
+- Removing one person and adding another quickly can restore the removed one — apps/tdr-bot/src/app/generation/AccessSection.tsx:150 · Each change sends the whole allowedUserIds list from cached settings, and the picker is not disabled while an update is pending. · confirm by: A page.spec.tsx case that holds the Remove request pending, picks a member, and checks the second patch.
+- Shutdown drain may miss a prepared job that is still being priced — apps/tdr-bot/src/generation/prepare/generation-prepare.service.ts:127 · onModuleDestroy does not wait for a running continuePrepared, so a submit could reach MuAPI without its request id being stored. · confirm by: A test that calls both onModuleDestroy hooks while guard.price is pending, then checks whether client.submit is called.
+- A crash between failing a step and stopping the rest leaves a waiting row for good — apps/tdr-bot/src/generation/service/generation.service.ts:558 · stopLaterSteps is a separate write after a step is marked failed, and nothing scans for waiting rows whose earlier step has ended. Such a row holds a concurrency slot and counts as spend. · confirm by: Mark step 1 failed without calling notify, run a fresh poller tick, and check whether the waiting rows are released.
+- A voiced stepBlocked reply may drop the suggested model names — apps/tdr-bot/src/llm/skills/generation/skill.ts:780 · For an ambiguous or unknown model, stepModel returns no require, so only the step number must survive voicing. · confirm by: Run a chain with an ambiguous model name on the dev bot several times and check that the candidates are always named.
+
+Spec check:
+- missing: Fetching a video from a link is not a step: it is an input. (apps/tdr-bot/src/generation/service/generation.service.ts) — Works only for step 1. Reported as a P1.
+- extra: GET /generation/models by taskType, 400 for an unknown task type (apps/tdr-bot/src/api/generation.controller.ts) — Leaving out taskType lists all five types, and a catalog failure answers 502.
+- extra: A default model must exist in the catalog and belong to that task type (apps/tdr-bot/src/api/generation.controller.ts) — Only defaults that differ from the stored ones are checked.
+- extra: Say exactly what does not fit (apps/tdr-bot/src/llm/skills/generation/format.ts) — Listing.keep always prints the exact reason under the voiced lead-in.
+- extra: The cheapest model that can (apps/tdr-bot/src/llm/skills/generation/inputs.ts) — Alternatives and stand-ins must also have a prompt field.
+- extra: Save behaves like the Settings page (apps/tdr-bot/src/app/generation/limits.ts) — The form also rejects a per-person limit above the overall one; the server does not.
+- misunderstood: H refs: media on this user's earlier messages in history, newest first, at most 5 (apps/tdr-bot/src/generation/inputs/generation-input-resolver.service.ts) — Built as media whose original message this user wrote. Reported as a P1.
+- misunderstood: Any step that cannot be built stops the whole request with that step's message. (apps/tdr-bot/src/llm/skills/generation/skill.ts) — The chain message leaves out the alternatives. Reported as a P1.
+- misunderstood: cancel on it also cancels the download (apps/tdr-bot/src/generation/prepare/generation-prepare.service.ts) — A queued download is not cancelled. P2 over the cap.
+- misunderstood: The job list refreshes every 5 seconds while any job is in flight. (apps/tdr-bot/src/queries/useGeneration.ts) — Only when the page already knows of one. P2 over the cap.
+- unverifiable: The whole site is behind lilnas-auth; these routes add no auth of their own. (apps/tdr-bot/deploy.yml) — Confirm the new PUT and POST routes are only reachable through the authenticated router.
+- unverifiable: Branch on the paid probe's finding (T7), and on T16's Instagram result (T26 and T28 task notes) — The notes say both kinds of link work, but neither recorded result is in the packets.
+- unverifiable: 'this' and 'it' with nothing attached mean the most recent result or the replied-to message; most requests are one step (apps/tdr-bot/src/llm/skills/generation/prompts.ts) — Tests script the plan output; check the choice of input and step count on the dev bot.
+- unverifiable: The page has the mockup's sections, status counts and at-cap line (apps/tdr-bot/src/app/generation/) — Compare with the mockup in a browser at 1280 and 390 px.
+- unverifiable: Proven by: the live test's Tests line and the screenshots' comparison (T32 task notes) — The only line shown is the normal suite, which excludes live tests. Also confirm the dev API check and the worktree cleanup.
+
+Declined to judge:
+- P2 over the cap: cancelling during a later step's submit is overwritten back to submitted, then polled and delivered (apps/tdr-bot/src/generation/service/generation.service.ts:538). Fix: store the outcome with a compare-and-set transition. — Only 8 findings are kept. The seams pass says the unconditional update was already recorded as F17 in an earlier phase.
+- P2 over the cap: lowering the daily cap mid-chain fails an already agreed step, because guard.decide with cost 0 still checks the cap (apps/tdr-bot/src/generation/service/generation.service.ts:530). Fix: use an access-only check. — Only 8 findings are kept.
+- P2 over the cap: a restart after pricing loses the price question or failure message, since only preparing rows are resumed (apps/tdr-bot/src/generation/prepare/generation-prepare.service.ts:198). Fix: record that it was posted and re-post on startup. — Only 8 findings are kept.
+- P2 over the cap: cancel or timeout does not stop a download that is still queued, because the download service refuses to cancel a Pending job (apps/tdr-bot/src/generation/prepare/generation-prepare.service.ts:463). — Only 8 findings are kept.
+- P2 over the cap: the 'got the video' post for a chain does not require its prices or total, so voicing can drop the cost (apps/tdr-bot/src/generation/prepare/generation-prepare.service.ts:314). — Only 8 findings are kept.
+- P2 over the cap, two in refusal text: 'takes no images' is said of models that do take images but need an unfillable field (apps/tdr-bot/src/llm/skills/generation/inputs.ts:197), and several service reasons run together with no punctuation when there are no alternatives (apps/tdr-bot/src/llm/skills/generation/skill.ts:775). — Only 8 findings are kept.
+- P2 over the cap, two on cancel: the route can answer 200 with a different chain step's job (apps/tdr-bot/src/api/generation.controller.ts:230), and the dialog flips to 'Nothing has been sent' while a submitted job's cancel is finishing (apps/tdr-bot/src/app/generation/JobsSection.tsx:276). — Only 8 findings are kept.
+- P2 over the cap, two in apps/tdr-bot/src/queries/useGeneration.ts: saves and cancels stay pending until the MuAPI balance call returns, up to 15 s (line 60), and an idle page never notices a job that starts or a yes given in Discord (line 79). — Only 8 findings are kept.
+
+Checked:
+- Cancelling one step cancels the whole chain — apps/tdr-bot/src/generation/service/generation.service.ts cancel(): True: it loops over listChain, submitted steps included.
+- Header-safety of the Discord identity — packages/utils/src/download/client.ts withDiscordIdentity: Names are sent raw; Node's fetch throws a TypeError for emoji or CJK names.
+- Reply media in stored history carries another message's id — apps/tdr-bot/src/messages/message-media.ts: Confirmed: it is stored on the user's message with the replied-to message's id.
+- Next step started twice after a delivery retry or restart — apps/tdr-bot/src/generation/delivery/generation-delivery.service.ts: Only a waiting row is claimed, by compare-and-set.
+- Cancel racing with pricing, or two page links passing the concurrency cap — apps/tdr-bot/src/generation/service/generation.service.ts: The compare-and-set from preparing submits nothing after a cancel, and the precheck is repeated under the user lock.
+- Spend, counts or response shapes disagree between guard, API and page — apps/tdr-bot/src/generation/guard/generation-guard.service.ts, apps/tdr-bot/src/api/api.types.ts: They agree, and waiting steps count toward the cap.
+- Fetching a URL taken from user text — apps/tdr-bot/src/generation/inputs/generation-input-resolver.service.ts: Link and page sources never reach httpRangeReader.

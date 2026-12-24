@@ -4007,8 +4007,17 @@ phases:
               Pass unless every delayed post fell back.
 
           **Checks on the admin page**, after the Discord checks, with the `playwright-cli`
-          skill and a local headless Chromium, at `http://127.0.0.1:8091/generation` (the
-          loopback port skips the login). If no browser can be started, use `curl` against
+          skill and a local headless Chromium, at `http://localhost:8091/generation` (the
+          loopback port skips the login). Open the page in the browser by the name
+          `localhost`, never as `http://127.0.0.1:8091`: Next's dev server refuses its own
+          dev scripts to that origin (the container log says "Blocked cross-origin request
+          to Next.js dev resource /_next/hmr"), so the page shows its frame, never loads
+          its data and answers no click. This was seen on 2026-12-23; `curl` works on both
+          addresses, so the `curl` commands in this task stay as written. After opening the
+          page, wait until `playwright-cli requests` lists calls to `/api/generation/`
+          before check 12; if there are none after 30 seconds on `localhost`, check 12
+          fails, and the defect quotes the container's log lines from that minute. Do not
+          edit `apps/tdr-bot/next.config.js`. If no browser can be started, use `curl` against
           `http://127.0.0.1:8091/api/generation/…` (`settings`, `summary`, `jobs?limit=20`),
           say so, and report the missing screenshots as a not blocking defect.
           12. *Loads.* The page shows settings, spend and job history with no console error.
@@ -4531,6 +4540,214 @@ phases:
           Failure scenario: A chat reply contains '[https://example.com/a](https://example.com/a)' or '[docs at https://example.com/a](https://example.com/a)'. sanitizeResponse now returns '\[https://example.com/a](https://example.com/a)', so Discord shows raw broken markdown with a literal bracket and no embed suppression. The previous code returned '[https://example.com/a](<https://example.com/a>)'.
 
           Suggested fix: In protectUrls, stop a bare URL match at ']' (for example, exclude '[' and ']' from the URL character class), so a URL in link text and the link destination are never consumed as one match. Add sanitizer tests with real remark for '[url](url)' and '[text url](url)', expecting a working link with a '<url>' destination, and keep the existing storage-link tests passing.
+
+          How to fix it:
+          1. First write a test that reproduces the failure scenario and fails on the
+             current code, in the package's test style, beside the tests the file
+             already has. Keep it: it is the regression test.
+          2. Then change the code so it passes, and run the plan's checks.
+          3. If you cannot make the scenario fail — the guard, type, or test that
+             already covers it — change nothing: delete the attempted test, leave the
+             tree clean, commit nothing, and report `status: done` with `commits: []`.
+             Open `notes` with `Not reproduced:` and say where the behaviour is covered.
+             The runner drops the finding on your word.
+  - key: R5
+    name: Review remediation
+    tasks:
+      - id: R13
+        title: P1 Page links always fail for users whose display name is not Latin-1
+        after: []
+        files:
+          - apps/tdr-bot/src/generation/prepare/generation-prepare.service.ts
+        status: todo
+        body: |-
+          Finding: F32 (P1)
+
+          From the review of phase 4 (cycle 1): a P1 finding.
+
+          Where: apps/tdr-bot/src/generation/prepare/generation-prepare.service.ts:447
+
+          Why: identityOf passes Discord's globalName as displayName, and the users.fetch fallback passes the stored display name as username; DownloadClient.withDiscordIdentity puts both in HTTP headers unencoded. Node's fetch rejects header characters above 0xFF, so createJob throws before any request is sent.
+
+          Failure scenario: An allowlisted user whose display name has an emoji or Japanese characters sends an Instagram link. createJob throws a ByteString TypeError, the row becomes failed, and the user is told the video could not be fetched, on every attempt.
+
+          Suggested fix: Omit displayName when it has characters outside Latin-1, and in the lookup-failure fallback use the user id as username when job.userName is not header-safe. Fixing withDiscordIdentity in packages/utils/src/download/client.ts also covers the /download command. Add tests with an emoji globalName and an emoji stored name, using the real DownloadClient or Headers, since the fake factory hides the problem.
+
+          How to fix it:
+          1. First write a test that reproduces the failure scenario and fails on the
+             current code, in the package's test style, beside the tests the file
+             already has. Keep it: it is the regression test.
+          2. Then change the code so it passes, and run the plan's checks.
+          3. If you cannot make the scenario fail — the guard, type, or test that
+             already covers it — change nothing: delete the attempted test, leave the
+             tree clean, commit nothing, and report `status: done` with `commits: []`.
+             Open `notes` with `Not reproduced:` and say where the behaviour is covered.
+             The runner drops the finding on your word.
+      - id: R14
+        title: P1 Chat 'cancel that' cannot stop a page-link job being fetched or a running chain
+        after: []
+        files:
+          - apps/tdr-bot/src/llm/skills/generation/skill.ts
+        status: todo
+        body: |-
+          Finding: F33 (P1)
+
+          From the review of phase 4 (cycle 1): a P1 finding.
+
+          Where: apps/tdr-bot/src/llm/skills/generation/skill.ts:1406
+
+          Why: cancelWaiting only looks up service.pendingConfirmation (status awaiting_confirmation). GenerationService.cancel also accepts preparing jobs and chains with unsent waiting steps, but the skill never finds them.
+
+          Failure scenario: A user confirms a 3-step chain, or posts a video page link, then says 'cancel that' while step 1 runs or the video downloads. The bot replies that nothing is waiting for a yes, then submits the remaining paid steps, or runs the fetched job if it is under the auto-run limit.
+
+          Suggested fix: When no job awaits confirmation, fall back to the user's newest job in this channel that is preparing, or whose chain still has a waiting step, and call service.cancel on it. Do not reply with CANCELLED_TEXT ('nothing was charged') when a step was already sent to MuAPI. Add skill tests for a preparing job and for a chain with step 1 submitted.
+
+          How to fix it:
+          1. First write a test that reproduces the failure scenario and fails on the
+             current code, in the package's test style, beside the tests the file
+             already has. Keep it: it is the regression test.
+          2. Then change the code so it passes, and run the plan's checks.
+          3. If you cannot make the scenario fail — the guard, type, or test that
+             already covers it — change nothing: delete the attempted test, leave the
+             tree clean, commit nothing, and report `status: done` with `commits: []`.
+             Open `notes` with `Not reproduced:` and say where the behaviour is covered.
+             The runner drops the finding on your word.
+      - id: R15
+        title: P1 Edit request with no usable input runs as a paid text-only generation
+        after: []
+        files:
+          - apps/tdr-bot/src/llm/skills/generation/inputs.ts
+        status: todo
+        body: |-
+          Finding: F34 (P1)
+
+          From the review of phase 4 (cycle 1): a P1 finding.
+
+          Where: apps/tdr-bot/src/llm/skills/generation/inputs.ts:155
+
+          Why: settleTaskType turns a planned image-to-image, image-to-video or video-to-video into text-to-image or text-to-video when no input was chosen, and generate() submits it without telling the user. Refs that are not in the list are dropped silently, with the same effect.
+
+          Plan-mandated: the plan asked for this behaviour; a person chose to fix it anyway.
+
+          Failure scenario: In a channel with no earlier results, a user writes 'make this photo darker' and forgets the attachment. The skill picks the default text model, submits without asking when it is under $0.25, and posts an unrelated image that counts against the user's cap.
+
+          Suggested fix: In GenerationSkill.generate, when the planned taskType is image-to-image, image-to-video or video-to-video and chooseInputs returned nothing, do not call the fill step or the service. Reply through say() asking the user to attach, link or reply to the media, using a new operation listed in OPERATIONS. Update the two 'nothing' rows in inputs.test.ts, and leave text-to-image and text-to-video plans as they are.
+
+          How to fix it:
+          1. First write a test that reproduces the failure scenario and fails on the
+             current code, in the package's test style, beside the tests the file
+             already has. Keep it: it is the regression test.
+          2. Then change the code so it passes, and run the plan's checks.
+          3. If you cannot make the scenario fail — the guard, type, or test that
+             already covers it — change nothing: delete the attempted test, leave the
+             tree clean, commit nothing, and report `status: done` with `commits: []`.
+             Open `notes` with `Not reproduced:` and say where the behaviour is covered.
+             The runner drops the finding on your word.
+      - id: R16
+        title: P1 History drops media the user reached by replying to someone else's message
+        after: []
+        files:
+          - apps/tdr-bot/src/generation/inputs/generation-input-resolver.service.ts
+        status: todo
+        body: |-
+          Finding: F35 (P1)
+
+          From the review of phase 4 (cycle 1): a P1 finding.
+
+          Where: apps/tdr-bot/src/generation/inputs/generation-input-resolver.service.ts:251
+
+          Why: The task asks for media on this user's earlier messages in history. A user's stored media also holds items with origin 'reply', whose messageId is the replied-to message; fromHistory compares that message's author with userId and skips the item when someone else posted the file.
+
+          Failure scenario: User A replies to user B's photo with a question to the bot, then sends 'animate that photo' without replying. authorOf returns B's id, so available() returns no H1 and the planner is told there is no such image.
+
+          Suggested fix: Decide ownership by who wrote the history HumanMessage. Stamp the sender's Discord id into additional_kwargs where apps/tdr-bot/src/messages/llm/llm-orchestration.service.ts builds it, and have storedMediaOf/fromHistory keep every media item of messages whose stamp equals userId. For unstamped messages keep the author lookup for origin 'attachment'. Test that a reply item on this user's message is offered and one on another user's message is not.
+
+          How to fix it:
+          1. First write a test that reproduces the failure scenario and fails on the
+             current code, in the package's test style, beside the tests the file
+             already has. Keep it: it is the regression test.
+          2. Then change the code so it passes, and run the plan's checks.
+          3. If you cannot make the scenario fail — the guard, type, or test that
+             already covers it — change nothing: delete the attempted test, leave the
+             tree clean, commit nothing, and report `status: done` with `commits: []`.
+             Open `notes` with `Not reproduced:` and say where the behaviour is covered.
+             The runner drops the finding on your word.
+      - id: R17
+        title: P1 A video page link in step 2 or 3 refuses the whole chain
+        after: []
+        files:
+          - apps/tdr-bot/src/generation/service/generation.service.ts
+        status: todo
+        body: |-
+          Finding: F36 (P1)
+
+          From the review of phase 4 (cycle 1): a P1 finding.
+
+          Where: apps/tdr-bot/src/generation/service/generation.service.ts:441
+
+          Why: requestChain returns PAGE_IN_LATER_STEP_MESSAGE for any step after the first that has a page input. The task says 'Fetching a video from a link is not a step: it is an input' and sets no first-step limit.
+
+          Failure scenario: The user asks to generate an image of a wizard, then replace the person in an Instagram video with it. The planner puts the link on step 2, and the bot answers that a link to a video page can only be used in the first step; nothing runs.
+
+          Suggested fix: Accept page inputs in any step. Store the chain as preparing + waiting whenever any step has one, have GenerationPrepareService fetch the page inputs of every row, then call continuePrepared once to price and start the whole chain. Replace the test 'refuses a page link in a later step' with one that fetches a step 2 link, and test that a failed step 2 download runs and charges nothing.
+
+          How to fix it:
+          1. First write a test that reproduces the failure scenario and fails on the
+             current code, in the package's test style, beside the tests the file
+             already has. Keep it: it is the regression test.
+          2. Then change the code so it passes, and run the plan's checks.
+          3. If you cannot make the scenario fail — the guard, type, or test that
+             already covers it — change nothing: delete the attempted test, leave the
+             tree clean, commit nothing, and report `status: done` with `commits: []`.
+             Open `notes` with `Not reproduced:` and say where the behaviour is covered.
+             The runner drops the finding on your word.
+      - id: R18
+        title: P1 Cancel dialog says nothing was sent to MuAPI while an earlier chain step is running
+        after: []
+        files:
+          - apps/tdr-bot/src/app/generation/format.ts
+        status: todo
+        body: |-
+          Finding: F37 (P1)
+
+          From the review of phase 4 (cycle 1): a P1 finding.
+
+          Where: apps/tdr-bot/src/app/generation/format.ts:197
+
+          Why: cancelCopy picks the spend sentence from the clicked job's own status, but GenerationService.cancel cancels every cancellable step of the chain, including a submitted one. A cancelled step that MuAPI had accepted still counts toward the 24-hour cap.
+
+          Failure scenario: Step 1 of a chain is submitted and step 2 is waiting. The admin clicks Cancel on step 2 and reads that nothing has been sent to MuAPI, so it won't count toward the cap. Confirming cancels the running step 1, which may be billed and stays in the user's spend.
+
+          Suggested fix: For a job with a chainId, load the chain (useGenerationJob in CancelJobDialog), pass its steps to cancelCopy, and use the 'MuAPI may still bill' sentence when any step is submitted. While the chain is unknown or failed to load, do not claim that nothing was sent. Add a format.test.ts case and a page.spec.tsx case for a waiting step whose earlier step is submitted.
+
+          How to fix it:
+          1. First write a test that reproduces the failure scenario and fails on the
+             current code, in the package's test style, beside the tests the file
+             already has. Keep it: it is the regression test.
+          2. Then change the code so it passes, and run the plan's checks.
+          3. If you cannot make the scenario fail — the guard, type, or test that
+             already covers it — change nothing: delete the attempted test, leave the
+             tree clean, commit nothing, and report `status: done` with `commits: []`.
+             Open `notes` with `Not reproduced:` and say where the behaviour is covered.
+             The runner drops the finding on your word.
+      - id: R19
+        title: P1 A chain step whose model cannot take the media offers no alternatives
+        after: []
+        files:
+          - apps/tdr-bot/src/llm/skills/generation/skill.ts
+        status: todo
+        body: |-
+          Finding: F38 (P1)
+
+          From the review of phase 4 (cycle 1): a P1 finding.
+
+          Where: apps/tdr-bot/src/llm/skills/generation/skill.ts:679
+
+          Why: generateChain sends a misfit straight to stepBlocked with only the model name and the reason. The Goal says a model that cannot take what was supplied 'says so and offers the nearest ones that can', which the single-step path does through offerAlternatives.
+
+          Failure scenario: With a video attached, the user asks for a robot image and then to replace the person in the video with it, using happy wan prime video edit. The bot only says that model takes no reference images, and never names happy-horse-1.1-video-edit or wan2.7-video-edit.
+
+          Suggested fix: In generateChain's misfit branch, compute alternatives as offerAlternatives does (catalog.list for the task type, filtered by takesPrompt and misfitOf, then findAlternatives). Append them to the reason and put the names in require; if the catalog call fails, keep the plain reason. Extend the 'gives its model media it cannot take' test in chain.test.ts to expect a named alternative.
 
           How to fix it:
           1. First write a test that reproduces the failure scenario and fails on the
