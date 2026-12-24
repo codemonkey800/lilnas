@@ -1971,3 +1971,13 @@ This is not a merge conflict. R13 is done and verified, but the run branch fails
 - `pnpm --filter @lilnas/utils build && pnpm --filter @lilnas/ui build && pnpm --filter @lilnas/media build && NODE_OPTIONS='--experimental-vm-modules --no-warnings=ExperimentalWarning' pnpm --filter @lilnas/tdr-bot exec jest --maxWorkers=2 src/generation src/llm src/messages src/api src/app src/components src/commands/__tests__`
 
 That is usually a gitignored build output or install the run worktree lacks, or a check already red on the run branch. No resolver can fix it, since resolvers work in the task worktree. Fix the run worktree (or the plan’s `setup:`/`checks:`) and press **Retry integration**, which keeps R13’s work. Skipping the task is also possible, but the next task’s checks will fail the same way.
+
+### 2026-12-23 · R19 · done
+Reproduced first: the two new expectations failed before the fix.
+generateChain's misfit reply now adds "these could: A, B. ask again with one of those." and requires those names in the voiced reply.
+If the catalog list fails, or nothing fits, the plain reason is kept. There is no pick follow-up, as for other chain step problems.
+offerAlternatives and the chain branch now share a private alternativesFor helper.
+Checks: lint, type-check, secrets verify and mockups:lint pass. Jest: 1837 passed, 1 failed.
+The failure is src/generation/poller/__tests__/generation-poller.chain.test.ts, "runs the steps one after the other to the end"
+(got delivering/waiting, expected completed/submitted). Run alone three times it failed twice and passed once.
+That test does not import the generation skill, and I did not change it or its harness.
