@@ -4360,7 +4360,8 @@ phases:
         after: []
         files:
           - apps/tdr-bot/src/messages/response/response-sanitizer.ts
-        status: todo
+        status: done
+        commit: e003163e5162fb67f8bcb18f8941f83bfc6e2648
         body: |-
           Finding: F25 (P1)
 

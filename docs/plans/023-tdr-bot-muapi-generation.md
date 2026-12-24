@@ -1500,3 +1500,12 @@ Checked:
 - Sanitizer output changes for links, bullets and emphasis — apps/tdr-bot/src/messages/response/response-sanitizer.ts: Pass 4 ran the old and new pipelines on 15 inputs: links whose text holds a URL regressed and parenthesised URLs are still corrupted (both reported). Plain bare URLs, dash bullets and listJobs links are correct.
 - Worker module wiring, new operation labels, or history, system prompt and style note lost in voiced calls — generation-worker.module.ts, llm-metrics.service.ts, build-graph.ts, trim.ts, skill.ts: Needed modules are imported with no cycle and the module test lists the provider. Every generation.* label is in OPERATIONS. History is trimmed with the system prompt in front and orphaned tool messages dropped; message order matches the task.
 - Access and infra changes: guard lets some bots through, comfy.yml mount exposes a secret, files service without its compose healthcheck, leftover references to moved or renamed things — guard.middleware.ts, infra/comfy.yml, infra/files.yml, infra/files/Dockerfile, docs: The allowlist is empty when unset, no committed compose or .env.prod file sets it, and own and system messages are blocked first. No secrets were found in comfy.yml, lilnas-files-1 reports healthy, only plan documents use the old skill path, and copyparty mentions are historical.
+
+### 2026-12-23 · R12 · done
+Reproduced first: both link-text cases returned '\[...](url)' on the old code.
+Fix: BARE_URL_RE now ends a match before '](' or '][' instead of excluding every '[' and ']'
+(the finding's suggestion), so bracketed URLs such as '?f[x]=1' or IPv6 hosts are still
+protected whole. A test pins this.
+Test change: src/__tests__/setup.ts also mocks unist-util-visit, which made remarkFixLinkPlugin
+a no-op in the sanitizer tests. The file now unmocks it, so the existing
+"keeps the destination of a markdown link" test expects '(<url>)', which is what production emits.
