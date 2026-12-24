@@ -1,3 +1,9 @@
+import {
+  isSpecialJob,
+  ModelJob,
+  SpecialJob,
+} from 'src/generation/catalog/job-labels'
+import { familyOf } from 'src/generation/catalog/model-match'
 import type { JobStatus } from 'src/generation/generation.types'
 import { TASK_TYPES, TaskType } from 'src/generation/generation.types'
 import type { GenerationJob } from 'src/generation/jobs/generation-jobs.repository'
@@ -6,19 +12,16 @@ import { formatUsd, roundUsd } from 'src/generation/money'
 /** Discord's limit is 2000; stay under it with room for a mention. */
 export const MAX_REPLY_CHARS = 1900
 
-/** Up to this many models are listed one by one; more are grouped. */
-export const MAX_MODEL_LINES = 15
-
-/** Closest families named when nothing matches. */
+/** Families named when a query looks like some of them. */
 const MAX_CLOSEST = 5
 
 /** The part of a catalog model the listings read. */
 export interface ListedModel {
   name: string
-  family: string
   costUsd: number
   dynamicPricing: boolean
   taskType: TaskType
+  job?: ModelJob | null
 }
 
 export interface FamilySummary {
@@ -88,6 +91,8 @@ export interface Listing {
   tail: string
   /** A line code always puts above the list, after a voiced lead-in too. */
   keep?: string
+  /** A line code always puts below the list. */
+  note?: string
   /** What the list is, for the model that voices the lead-in and closing line. */
   facts: string
 }
@@ -97,17 +102,38 @@ const MAX_FRAME_CHARS = 300
 
 const moreItems = (hidden: number) => `\n- …and ${hidden} more`
 
-/** The listing as fixed text, cut with "…and N more" when too long. */
-export const renderListing = ({ head, items, tail, keep }: Listing): string =>
-  fit(
-    `${keep ? `${keep}\n` : ''}${head}\n`,
-    items,
-    '\n',
-    moreItems,
-    tail ? `\n\n${tail}` : '',
-  )
+const frame = (
+  { items, keep, note }: Listing,
+  head: string,
+  tail: string,
+): [string, string[], string] => [
+  `${[head, keep].filter(Boolean).join('\n')}\n`,
+  items,
+  `${note ? `\n\n${note}` : ''}${tail ? `\n\n${tail}` : ''}`,
+]
 
-/** The listing under a voiced lead-in and closing line; blank ones keep the fixed text. */
+const whole = ([head, items, tail]: [string, string[], string]) =>
+  `${head}${items.join('\n')}${tail}`
+
+/** Whether every entry fits in one reply. */
+export const fitsWhole = (listing: Listing) =>
+  whole(frame(listing, listing.head, listing.tail)).length <= MAX_REPLY_CHARS
+
+/** The listing as fixed text, cut with "…and N more" when too long. */
+export function renderListing(listing: Listing): string {
+  const lines = [listing.keep, listing.head].filter(Boolean).join('\n')
+  const [head, items, tail] = frame(
+    { ...listing, keep: undefined },
+    lines,
+    listing.tail,
+  )
+  return fit(head, items, '\n', moreItems, tail)
+}
+
+/**
+ * The listing under a voiced lead-in and closing line; blank ones keep the
+ * fixed text. Where they would push entries out, they go and the list stays.
+ */
 export function renderVoicedListing(
   listing: Listing,
   intro: string,
@@ -115,14 +141,19 @@ export function renderVoicedListing(
 ): string {
   const head = intro.trim().slice(0, MAX_FRAME_CHARS) || listing.head
   const tail = outro.trim().slice(0, MAX_FRAME_CHARS) || listing.tail
+  const voiced = (lead: string, close: string) => {
+    const [top, items, bottom] = frame(listing, lead, close)
+    return [`${top}\n`, items, bottom] as [string, string[], string]
+  }
 
-  return fit(
-    `${head}${listing.keep ? `\n${listing.keep}` : ''}\n\n`,
-    listing.items,
-    '\n',
-    moreItems,
-    tail ? `\n\n${tail}` : '',
+  const wide = [voiced(head, tail), voiced(head, '')].find(
+    parts => whole(parts).length <= MAX_REPLY_CHARS,
   )
+  if (wide) return whole(wide)
+  if (fitsWhole(listing)) return renderListing(listing)
+
+  const [top, items, bottom] = voiced(head, tail)
+  return fit(top, items, '\n', moreItems, bottom)
 }
 
 /** User text, marked as data for the model that voices a reply. */
@@ -138,14 +169,15 @@ export function summariseFamilies(models: ListedModel[]): FamilySummary[] {
   const byFamily = new Map<string, FamilySummary>()
 
   for (const model of models) {
-    const entry = byFamily.get(model.family)
+    const family = familyOf(model.name)
+    const entry = byFamily.get(family)
 
     if (entry) {
       entry.count += 1
       entry.fromUsd = Math.min(entry.fromUsd, model.costUsd)
     } else {
-      byFamily.set(model.family, {
-        family: model.family,
+      byFamily.set(family, {
+        family,
         count: 1,
         fromUsd: model.costUsd,
       })
@@ -172,74 +204,96 @@ export function listOverview(models: ListedModel[], query?: string): Listing {
   const head = query
     ? `${plural(models.length, 'model')} match "${cleanForReply(query)}", across these kinds:`
     : 'i can make images and videos with these kinds of models:'
-  const tail =
-    'ask for a kind ("video edit models") or a name ("flux") and i\'ll list them.'
+  const tail = `ask for a kind ("video edit models") or a name ("flux") and i'll list them.${query ? '' : ' i also have models for special jobs like upscaling, extending a video or swapping a face, just ask.'}`
 
   return {
     head,
     items,
     tail,
-    facts: `The user asked what image and video models exist${query ? `, narrowed to ${userText(query)}` : ''}. There are ${plural(models.length, 'model')}. The list shows each kind of model with its count and lowest price. After it, tell them to ask for a kind ("video edit models") or a name ("flux") to see more.`,
+    facts: `The user asked what image and video models exist${query ? `, narrowed to ${userText(query)}` : ''}. There are ${plural(models.length, 'model')}. The list shows each kind of model with its count and lowest price. After it, tell them to ask for a kind ("video edit models") or a name ("flux") to see more.${query ? '' : ' There are also models for special jobs such as upscaling, extending a video or swapping a face, which they can ask for.'}`,
   }
 }
 
 export const formatOverview = (models: ListedModel[], query?: string) =>
   renderListing(listOverview(models, query))
 
-/** A task type with too many models to list: its families. */
+/** What a listing is of, and which of it to say was left out. */
+export interface ListingScope {
+  taskType: TaskType | null
+  specialJob?: SpecialJob | null
+  query?: string
+  /** Spicy, intl, vip and fixed-resolution versions left out. */
+  hidden?: number
+}
+
+const scopeNoun = ({ taskType, specialJob }: ListingScope) =>
+  specialJob
+    ? `${specialJob.replace(/-/g, ' ')} model`
+    : taskType
+      ? `${taskTypeLabel(taskType)} model`
+      : 'model'
+
+const hiddenNote = (hidden = 0) =>
+  hidden > 0
+    ? `${hidden} more ${hidden === 1 ? 'is a' : 'are'} spicy, intl, vip or fixed-resolution version${hidden === 1 ? '' : 's'}. name one of those to see them.`
+    : undefined
+
+/** Too many models to list in one reply: their families. */
 export function listFamilies(
   models: ListedModel[],
-  taskType: TaskType | null,
-  query?: string,
+  scope: ListingScope,
 ): Listing {
   const families = summariseFamilies(models)
   const items = families.map(
     entry =>
       `- **${entry.family}**: ${plural(entry.count, 'model')}, from ${formatUsd(entry.fromUsd)}`,
   )
-  const noun = taskType ? `${taskTypeLabel(taskType)} model` : 'model'
+  const noun = scopeNoun(scope)
+  const { query } = scope
   const narrowed = query ? ` matching "${cleanForReply(query)}"` : ''
 
   return {
     head: `${plural(models.length, noun)}${narrowed}, by family, cheapest first:`,
     items,
     tail: 'ask for a family to see its models.',
+    note: hiddenNote(scope.hidden),
     facts: `The user asked for ${noun}s${query ? ` matching ${userText(query)}` : ''}. There are ${plural(models.length, noun)} in ${plural(families.length, 'family')}, too many to list one by one. The list shows each family with its model count and lowest price, cheapest first. After it, tell them to ask for a family to see its models.`,
   }
 }
 
-export const formatFamilies = (
-  models: ListedModel[],
-  taskType: TaskType | null,
-  query?: string,
-) => renderListing(listFamilies(models, taskType, query))
+export const formatFamilies = (models: ListedModel[], scope: ListingScope) =>
+  renderListing(listFamilies(models, scope))
 
 /** Few enough models to list one by one, cheapest first. */
 export function listModels(
   models: ListedModel[],
-  taskType: TaskType | null,
-  query?: string,
+  scope: ListingScope,
 ): Listing {
+  const { query } = scope
+  const kindOf = (model: ListedModel) =>
+    model.job && isSpecialJob(model.job)
+      ? model.job.replace(/-/g, ' ')
+      : taskTypeLabel(model.taskType)
+  const asked = scope.specialJob ?? scope.taskType
   const items = [...models].sort(byPriceThenName).map(model => {
-    const kind = taskType ? '' : ` (${taskTypeLabel(model.taskType)})`
+    const kind =
+      asked && (model.job ?? asked) === asked ? '' : ` (${kindOf(model)})`
     return `- **${model.name}**${kind}: ${formatPrice(model)}`
   })
-  const what = taskType ? `${taskTypeLabel(taskType)} models` : 'models'
+  const what = `${scopeNoun(scope)}s`
   const narrowed = query ? ` matching "${cleanForReply(query)}"` : ''
 
   return {
     head: `${what}${narrowed}:`,
     items,
     tail: '',
+    note: hiddenNote(scope.hidden),
     facts: `The user asked for ${what}${query ? ` matching ${userText(query)}` : ''}. There are ${plural(models.length, 'model')}. The list shows each one with its price, cheapest first ("from" means the price depends on the settings).`,
   }
 }
 
-export const formatModels = (
-  models: ListedModel[],
-  taskType: TaskType | null,
-  query?: string,
-) => renderListing(listModels(models, taskType, query))
+export const formatModels = (models: ListedModel[], scope: ListingScope) =>
+  renderListing(listModels(models, scope))
 
 /** Bigram overlap between two strings, 0 to 1. */
 function similarity(a: string, b: string): number {
@@ -263,7 +317,7 @@ function similarity(a: string, b: string): number {
   return (2 * shared) / (a.length - 1 + (b.length - 1))
 }
 
-/** The families whose names look most like `query`; the biggest when none do. */
+/** The families whose names look like `query`, or all of them when none do. */
 export function closestFamilies(
   families: FamilySummary[],
   query: string,
@@ -277,14 +331,9 @@ export function closestFamilies(
     .filter(item => item.score > 0.3)
     .sort((a, b) => b.score - a.score || b.entry.count - a.entry.count)
 
-  const pool =
-    scored.length > 0
-      ? scored.map(item => item.entry)
-      : [...families].sort(
-          (a, b) => b.count - a.count || a.family.localeCompare(b.family),
-        )
-
-  return pool.slice(0, MAX_CLOSEST)
+  return scored.length > 0
+    ? scored.slice(0, MAX_CLOSEST).map(item => item.entry)
+    : [...families]
 }
 
 /** Nothing matched: say so and name the closest families. */
@@ -298,7 +347,7 @@ export function formatNoMatch(
   const names = closest.map(entry => entry.family).join(', ')
 
   return closest.length > 0
-    ? `i couldn't find any ${what}${narrowed}. the closest families are ${names}. ask for one by name and i'll list its models.`
+    ? `i couldn't find any ${what}${narrowed}. try one of these families: ${names}. ask for one by name and i'll list its models.`
     : `i couldn't find any ${what}${narrowed}.`
 }
 
@@ -313,7 +362,7 @@ export function noMatchFacts(
   const names = closest.map(entry => entry.family).join(', ')
 
   return closest.length > 0
-    ? `No ${what}${narrowed} were found. The closest families are: ${names}. Tell them to ask for one by name to see its models.`
+    ? `No ${what}${narrowed} were found. Families to try instead: ${names}. Tell them to ask for one by name to see its models.`
     : `No ${what}${narrowed} were found.`
 }
 
@@ -325,6 +374,10 @@ export const NOTHING_WAITING_TEXT =
 /** For a request about a picture or video when none was given. */
 export const MISSING_MEDIA_TEXT = (kind: 'image' | 'video') =>
   `i don't have the ${kind} to work from, so i didn't make anything. attach it, link it or reply to the message that has it, and ask again.`
+
+/** For a video between two pictures when there are not two. */
+export const MISSING_FRAME_TEXT =
+  "i need two pictures for that, the first frame and the last frame, so i didn't make anything. attach both and ask again."
 
 export const NO_JOBS_TEXT = "you haven't made anything in this channel yet."
 
@@ -357,27 +410,39 @@ export function listAmbiguous(candidates: ListedModel[]): Listing {
     head: 'which one?',
     items: numberedItems(candidates),
     tail: '',
-    facts: `The user named a model that could mean several. The list numbers the candidates with their prices. Ask which one they mean; they can reply with its number or its name.`,
+    facts: `The user named a model that could mean several, and each of these can do what they asked. The list numbers all of them with their prices. Ask which one they mean; they can reply with its number or its name.`,
   }
 }
 
-/** The model was not found; offers what is closest. */
-export function listModelNotFound(
+/** What a request would do, as "no veo model can …". */
+export const requestVerb = (
+  taskType: TaskType,
+  specialJob?: SpecialJob | null,
+) =>
+  specialJob
+    ? `do that (${specialJob.replace(/-/g, ' ')})`
+    : {
+        'text-to-image': 'make an image from text',
+        'image-to-image': 'edit an image',
+        'text-to-video': 'make a video from text',
+        'image-to-video': 'animate an image like that',
+        'video-to-video': 'edit a video like that',
+      }[taskType]
+
+/** No model by that name does the job: why, and the families that have one. */
+export function formatNoFit(
+  why: string,
+  others: ListedModel[],
   query: string,
-  suggestions: ListedModel[],
-): Listing {
-  return {
-    head: `i couldn't find a model called "${cleanForReply(query)}".${suggestions.length > 0 ? ' did you want one of these?' : ''}`,
-    items: numberedItems(suggestions),
-    tail: '',
-    facts: `No model called ${userText(query)} exists.${suggestions.length > 0 ? ' The list numbers the closest ones with their prices. Ask if they meant one of these.' : ''}`,
-  }
+): string {
+  const families = closestFamilies(summariseFamilies(others), query)
+  return families.length > 0
+    ? `${why} these families can: ${families.map(entry => entry.family).join(', ')}. ask again with one of those.`
+    : why
 }
 
-export const formatModelNotFound = (
-  query: string,
-  suggestions: ListedModel[],
-) => renderListing(listModelNotFound(query, suggestions))
+export const MODEL_GONE_TEXT = (name: string) =>
+  `i couldn't find a model called "${cleanForReply(name)}".`
 
 export const formatSubmitted = (model: string, costUsd: number | null) =>
   `on it: ${model}${costUsd === null ? '' : `, about ${formatUsd(costUsd)}`}. i'll post it here when it's done.`
@@ -464,6 +529,7 @@ const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`)
 export function listIncapable(
   reasons: string[],
   alternatives: ListedModel[],
+  more = 0,
 ): Listing {
   const why = reasons.map(sentence).join(' ')
 
@@ -472,6 +538,10 @@ export function listIncapable(
     keep: why,
     items: numberedItems(alternatives),
     tail: '',
+    note:
+      more > 0
+        ? `${more} more can too. ask which models there are to see them.`
+        : undefined,
     facts: `The model cannot do what they asked. Why: ${why} The reason is added by code after your lead-in, so do not repeat it. The list numbers models that could do it, with prices. Ask them to reply with a number to pick one.`,
   }
 }
@@ -487,6 +557,10 @@ export const formatIncapable = (
 /** The default model is gone; says which one stands in. */
 export const formatDefaultFallback = (missing: string, used: string) =>
   `the default model ${missing} isn't available any more, so i'm using the cheapest one, ${used}.`
+
+/** A special job has no default; says which model does it. */
+export const formatCheapestForJob = (job: SpecialJob, used: string) =>
+  `you didn't name a model, so i'm using the cheapest ${job.replace(/-/g, ' ')} one, ${used}.`
 
 /** The default model cannot take the media; says which one does the job. */
 export const formatDefaultReplaced = (

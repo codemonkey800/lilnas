@@ -1,6 +1,13 @@
 import { Logger } from '@nestjs/common'
 
-import { CatalogModel } from 'src/generation/catalog/muapi-catalog.service'
+import {
+  alternativesTo,
+  ModelRequest,
+} from 'src/generation/catalog/model-match'
+import {
+  CatalogModel,
+  toCatalogModel,
+} from 'src/generation/catalog/muapi-catalog.service'
 import {
   CHARGED_STATUSES,
   GenerationInput,
@@ -347,12 +354,7 @@ function setup() {
     [string, Record<string, unknown>]
   >(async () => ({ requestId: 'req-1', status: 'pending' }))
   const client = { configured: true, submit }
-  const catalogList: CatalogModel[] = [
-    {
-      ...listEntry('i2v-test', { category: 'Image to Video' }),
-      taskType: 'image-to-video',
-    },
-  ]
+  const catalogList: CatalogModel[] = [toCatalogModel(IMAGE_ONLY_VIDEO)!]
   const catalog = {
     detail: jest.fn(async (name: string) => {
       const found = DETAILS[name]
@@ -361,11 +363,11 @@ function setup() {
     }),
     get: jest.fn(async (name: string) => {
       const found = DETAILS[name]
-      return found
-        ? { ...listEntry(name, found), taskType: 'text-to-image' as TaskType }
-        : null
+      return found ? toCatalogModel(listEntry(name, found)) : null
     }),
-    list: jest.fn(async () => catalogList),
+    alternatives: jest.fn(async (name: string, request: ModelRequest) =>
+      alternativesTo(catalogList, name, request),
+    ),
   }
   const resolver = {
     ready: jest.fn(async (inputs: GenerationInput[]) => inputs),
@@ -646,7 +648,7 @@ describe('GenerationService', () => {
     })
 
     it('returns incapable with reasons and alternatives when media does not fit', async () => {
-      const { service, jobs, submit, catalog, catalogList } = setup()
+      const { service, jobs, submit, catalog } = setup()
 
       const result = await service.request(
         draft({
@@ -659,41 +661,46 @@ describe('GenerationService', () => {
 
       expect(result.kind).toBe('incapable')
       if (result.kind === 'incapable') {
-        expect(result.reasons).toContain('i2v-test takes no source video')
-        expect(result.reasons).toContain('this model needs a source image')
+        expect(result.reasons).toEqual([
+          'i2v-test takes no source video and needs a source image',
+        ])
         expect(Array.isArray(result.alternatives)).toBe(true)
       }
-      expect(catalog.list).toHaveBeenCalledWith({
-        taskType: 'image-to-video',
-      })
-      expect(catalogList).toHaveLength(1)
+      expect(catalog.alternatives).toHaveBeenCalledWith(
+        IMAGE_ONLY_VIDEO.name,
+        expect.objectContaining({ taskType: 'image-to-video' }),
+      )
       expect(jobs.insertCalls).toBe(0)
       expect(submit).not.toHaveBeenCalled()
     })
 
     it('offers models that can take the media as alternatives', async () => {
       const { service, catalogList } = setup()
-      catalogList.push({
-        ...listEntry('v2v-ok', {
-          category: 'Image to Video',
-          inputFields: ['prompt', 'video_url'],
-          requiredFields: ['prompt'],
-        }),
-        taskType: 'image-to-video',
-      })
+      catalogList.push(
+        toCatalogModel(
+          listEntry('frames-i2v', {
+            category: 'Image to Video',
+            inputFields: ['prompt', 'image_url', 'last_image'],
+            requiredFields: ['prompt'],
+          }),
+        )!,
+      )
 
       const result = await service.request(
         draft({
           taskType: 'image-to-video',
           model: IMAGE_ONLY_VIDEO.name,
           values: { prompt: 'x' },
-          inputs: [video()],
+          inputs: [
+            video({ kind: 'image', ref: 'A1' }),
+            video({ kind: 'image', ref: 'A2' }),
+          ],
         }),
       )
 
       expect(result.kind).toBe('incapable')
       if (result.kind === 'incapable') {
-        expect(result.alternatives.map(m => m.name)).toEqual(['v2v-ok'])
+        expect(result.alternatives.map(m => m.name)).toEqual(['frames-i2v'])
       }
     })
 

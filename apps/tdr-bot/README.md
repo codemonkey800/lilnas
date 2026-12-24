@@ -152,6 +152,46 @@ To rotate the key, run
 check with `pnpm lilnas secrets verify`, then commit and push. The deploy
 re-decrypts it on the host. Never print or commit a key value.
 
+### Which models are offered for what
+
+MuAPI has about 690 image and video models, and its categories mix ordinary
+editors with upscalers, face changers and effects. Two tables in the code say
+what is what:
+
+- `src/generation/catalog/job-labels.ts` gives each model its job: one of the
+  five general jobs, a special job (upscale, extend, face swap, ...) offered
+  only when the user asks for it, or `never` for models the bot cannot run.
+- `src/generation/request/field-roles.ts` gives each media field its role, so
+  that a photo goes in `images_list` and never in `mask_url`.
+
+How a request picks a model (`src/generation/catalog/model-match.ts`):
+
+- Only models labelled with the job and able to take the attached media are
+  offered. A named model, the defaults, alternatives, chains and listings all
+  use the same rules.
+- A full catalog name ("nano-banana") means that model. Looser words ("nano
+  banana") mean every fitting model with those words: one is used directly,
+  more are listed to pick from.
+- If nothing by that name fits, the bot says why and lists the family's models
+  that do, or the families that can.
+- Two pictures to animate means a first and a last frame, and a reference
+  picture means a reference-to-video model.
+- Spicy, intl, vip and fixed-resolution (`-1080p`) versions are left out unless
+  named. A listing says how many were left out.
+
+MuAPI adds models and fields without notice. To check both tables against the
+live catalog, run this from `apps/tdr-bot` (no API key, nothing is charged,
+about 10 seconds):
+
+```bash
+pnpm audit:models
+```
+
+It fails with a line for each model that has no label, each media field the bot
+does not know, and each label the model's schema contradicts. Fix those in the
+two files above. Until then nothing breaks: an unlabelled model stays out of
+the lists, and an unknown field is left empty.
+
 ### Storage setup
 
 Production storage (`storage` in `infra/shared.yml`, container

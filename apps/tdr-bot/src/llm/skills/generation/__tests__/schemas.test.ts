@@ -6,6 +6,7 @@ import {
 const FULL_NULL = {
   intent: 'list_models',
   taskType: null,
+  specialJob: null,
   modelQuery: null,
   prompt: null,
   listQuery: null,
@@ -28,6 +29,7 @@ describe('PlanSchema', () => {
     const plan = {
       intent: 'generate',
       taskType: 'image-to-video',
+      specialJob: null,
       modelQuery: 'wan 2.7',
       prompt: 'make it move',
       listQuery: null,

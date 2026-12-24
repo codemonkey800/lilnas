@@ -1,4 +1,9 @@
-import { Injectable, Logger, Optional } from '@nestjs/common'
+import {
+  Injectable,
+  Logger,
+  OnApplicationBootstrap,
+  Optional,
+} from '@nestjs/common'
 
 import {
   MUAPI_CATEGORY,
@@ -10,20 +15,39 @@ import {
   MuapiModel,
   MuapiModelDetail,
 } from 'src/generation/muapi/muapi.schemas'
+import { fieldSurprises } from 'src/generation/request/field-roles'
+import {
+  listInputSpec,
+  ModelInputSpec,
+  parseInputSpec,
+} from 'src/generation/request/request-builder'
+
+import { jobOf, ModelJob } from './job-labels'
+import {
+  alternativesTo,
+  fittingModels,
+  ListingRequest,
+  ModelRequest,
+  modelsToList,
+  offerable,
+  Resolution,
+  resolveModel,
+} from './model-match'
 
 export interface CatalogModel extends MuapiModel {
+  /** What kind of request it is; goes by {@link job} where MuAPI misfiles one. */
   taskType: TaskType
+  /** What it is for; null for a model nobody has labelled yet. */
+  job: ModelJob | null
+  /**
+   * What the model takes. From its schema once that has loaded; until then
+   * from the list entry, which has no types or limits.
+   */
+  spec: ModelInputSpec
 }
-
-export type Resolution =
-  | { kind: 'exact'; model: CatalogModel }
-  | { kind: 'ambiguous'; candidates: CatalogModel[] } // 2 to 5, best first
-  | { kind: 'none'; suggestions: CatalogModel[] } // up to 3, may be empty
 
 export interface CatalogFilter {
   taskType?: TaskType
-  family?: string
-  query?: string
 }
 
 export interface MuapiCatalogOptions {
@@ -36,36 +60,40 @@ export const DETAIL_TTL_MS = 60 * 60 * 1000
 /** After a failed refresh, the stale value is served for at least this long. */
 export const REFRESH_RETRY_MS = 60 * 1000
 
-const MAX_CANDIDATES = 5
-const MAX_SUGGESTIONS = 3
-
-// Resolve scoring, in tenths of a point so the arithmetic stays integral.
-const FULL_MATCH = 10
-const PARTIAL_MATCH = 5
-const EXTRA_TOKEN = 1
-const TASK_TYPE_BONUS = 3
-/** Models this close to the best score are not clearly worse. */
-const AMBIGUITY_MARGIN = 5
-/** Shortest query token that may match inside a longer name token. */
-const MIN_PARTIAL_LENGTH = 3
+/** Schemas fetched at once when loading them all: about 690 take 6 s. */
+const DETAIL_CONCURRENCY = 10
 
 const TASK_TYPE_BY_CATEGORY = new Map<string, TaskType>(
   TASK_TYPES.map(taskType => [MUAPI_CATEGORY[taskType], taskType]),
 )
 
-const normalise = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '')
+/** The general job a label stands for, where that is not up to the category. */
+const taskTypeOf = (job: ModelJob | null): TaskType | undefined =>
+  job === 'reference-to-video' || job === 'start-end-frame'
+    ? 'image-to-video'
+    : TASK_TYPES.find(taskType => taskType === job)
 
-/** Words and version numbers: "wan2.7-video-edit" is wan, 2.7, video, edit. */
-const tokenise = (text: string): string[] =>
-  text.toLowerCase().match(/\d+(?:\.\d+)*|[a-z]+/g) ?? []
+/** Null for a category the bot does not generate with. */
+export function toCatalogModel(
+  model: MuapiModel,
+  detail?: MuapiModelDetail,
+): CatalogModel | null {
+  const filedAs = TASK_TYPE_BY_CATEGORY.get(model.category)
+  if (!filedAs) return null
+  const job = jobOf(model)
+
+  return {
+    ...model,
+    taskType: taskTypeOf(job) ?? filedAs,
+    job,
+    spec: detail ? parseInputSpec(detail) : listInputSpec(model),
+  }
+}
 
 const byFamilyThenPrice = (a: CatalogModel, b: CatalogModel) =>
   a.family.localeCompare(b.family) ||
   a.costUsd - b.costUsd ||
   a.name.localeCompare(b.name)
-
-const byPriceThenName = (a: CatalogModel, b: CatalogModel) =>
-  a.costUsd - b.costUsd || a.name.localeCompare(b.name)
 
 /**
  * One value kept for `ttlMs`. Past that, readers still get the old value while
@@ -84,6 +112,8 @@ class TtlCache<T> {
     private readonly ttlMs: number,
     private readonly now: () => number,
     private readonly onRefreshError: (error: unknown) => void,
+    /** Called each time a value has been stored. */
+    private readonly onLoaded: () => void,
   ) {}
 
   get hasValue() {
@@ -105,12 +135,19 @@ class TtlCache<T> {
     return this.value as T
   }
 
+  /** Fetches now if the value is missing or past its time, and waits for it. */
+  async renew(): Promise<void> {
+    if (this.loaded && this.now() - this.loadedAt < this.ttlMs) return
+    await this.load()
+  }
+
   private load(): Promise<T> {
     this.inflight ??= this.fetch()
       .then(value => {
         this.value = value
         this.loaded = true
         this.loadedAt = this.now()
+        this.onLoaded()
         return value
       })
       .finally(() => {
@@ -131,15 +168,26 @@ class TtlCache<T> {
 }
 
 /**
- * MuAPI's catalog (about 920 models, 710 KB), held in memory and read through
- * here. It never goes into a prompt: callers ask for a few models at a time.
+ * MuAPI's catalog (about 980 models, 710 KB) and the input schema of every
+ * model the bot can use (2.3 MB more), held in memory and read through here.
+ * The schemas are loaded in the background at startup and again whenever the
+ * list is refreshed, so that choosing a model and building its request go by
+ * the same facts. None of it goes into a prompt: callers ask for a few models
+ * at a time.
  */
 @Injectable()
-export class MuapiCatalogService {
+export class MuapiCatalogService implements OnApplicationBootstrap {
   private readonly logger = new Logger(MuapiCatalogService.name)
   private readonly now: () => number
-  private readonly catalog: TtlCache<CatalogModel[]>
+  private readonly catalog: TtlCache<MuapiModel[]>
   private readonly details = new Map<string, TtlCache<MuapiModelDetail>>()
+  /** The catalog with its specs; rebuilt after a list or schema arrives. */
+  private view: CatalogModel[] | null = null
+  /** Set once the app is up; tests and scripts load schemas one at a time. */
+  private loadsAll = false
+  private loadingAll = false
+  /** When to try again for schemas that failed to load. */
+  private retryDetailsAt: number | null = null
 
   constructor(
     private readonly client: MuapiClient,
@@ -151,32 +199,36 @@ export class MuapiCatalogService {
       CATALOG_TTL_MS,
       this.now,
       error => this.logRefreshFailure('catalog', error),
+      () => {
+        this.view = null
+        void this.loadDetails()
+      },
     )
   }
 
-  /** Models of the five task types that are enabled and not coming soon. */
+  /** Starts loading everything; returns at once so startup never waits on MuAPI. */
+  onApplicationBootstrap() {
+    this.loadsAll = true
+    this.models()
+      // a list that was read before now has not loaded its schemas
+      .then(() => this.loadDetails())
+      .catch((error: unknown) => this.logRefreshFailure('catalog', error))
+  }
+
+  /**
+   * Models of the five task types that are enabled, not coming soon, and need
+   * nothing the bot cannot supply.
+   */
   async list(filter?: CatalogFilter): Promise<CatalogModel[]> {
-    const family = filter?.family ? normalise(filter.family) : null
-    const words = filter?.query ? tokenise(filter.query) : []
-
-    return (await this.catalog.get())
+    return (await this.models())
+      .filter(offerable)
       .filter(model => !filter?.taskType || model.taskType === filter.taskType)
-      .filter(model => family === null || normalise(model.family) === family)
-      .filter(model => {
-        if (words.length === 0) return true
-
-        const haystack = `${model.name} ${model.family} ${model.description}`
-        const haystackWords = tokenise(haystack)
-
-        return words.every(word =>
-          haystackWords.some(candidate => candidate.includes(word)),
-        )
-      })
       .sort(byFamilyThenPrice)
   }
 
+  /** Any enabled model by its name, also one the bot cannot run. */
   async get(name: string): Promise<CatalogModel | null> {
-    const models = await this.catalog.get()
+    const models = await this.models()
     const lower = name.toLowerCase()
 
     return (
@@ -188,17 +240,7 @@ export class MuapiCatalogService {
 
   /** The model's schema; cached per model. */
   async detail(name: string): Promise<MuapiModelDetail> {
-    let cache = this.details.get(name)
-
-    if (!cache) {
-      cache = new TtlCache(
-        () => this.client.getModel(name),
-        DETAIL_TTL_MS,
-        this.now,
-        error => this.logRefreshFailure(`detail ${name}`, error),
-      )
-      this.details.set(name, cache)
-    }
+    const cache = this.detailCache(name)
 
     try {
       return await cache.get()
@@ -209,72 +251,91 @@ export class MuapiCatalogService {
     }
   }
 
-  async resolve(query: string, taskType?: TaskType): Promise<Resolution> {
-    const models = await this.catalog.get()
-    const normalised = normalise(query)
+  private detailCache(name: string): TtlCache<MuapiModelDetail> {
+    let cache = this.details.get(name)
 
-    if (normalised) {
-      const equal = models.filter(model => normalise(model.name) === normalised)
-
-      if (equal.length > 0) {
-        const best =
-          equal.find(model => model.name === query.trim()) ??
-          equal.find(model => model.taskType === taskType) ??
-          [...equal].sort(byPriceThenName)[0]
-
-        return { kind: 'exact', model: best }
-      }
-    }
-
-    const queryTokens = [...new Set(tokenise(query))]
-    const scored = models
-      .map(model => ({ model, ...this.score(model, queryTokens, taskType) }))
-      .filter(entry => entry.matched > 0)
-      .sort(
-        (a, b) =>
-          b.score - a.score ||
-          a.model.costUsd - b.model.costUsd ||
-          a.model.name.localeCompare(b.model.name),
+    if (!cache) {
+      cache = new TtlCache(
+        () => this.fetchDetail(name),
+        DETAIL_TTL_MS,
+        this.now,
+        error => this.logRefreshFailure(`detail ${name}`, error),
+        () => {
+          this.view = null
+        },
       )
-
-    if (scored.length === 0) {
-      return {
-        kind: 'none',
-        suggestions: models
-          .filter(model => !taskType || model.taskType === taskType)
-          .sort(byPriceThenName)
-          .slice(0, MAX_SUGGESTIONS),
-      }
+      this.details.set(name, cache)
     }
 
-    const close = scored
-      .filter(entry => entry.score >= scored[0].score - AMBIGUITY_MARGIN)
-      .slice(0, MAX_CANDIDATES)
-
-    if (close.length === 1) return { kind: 'exact', model: close[0].model }
-
-    return { kind: 'ambiguous', candidates: close.map(entry => entry.model) }
+    return cache
   }
 
-  async families(
-    taskType?: TaskType,
-  ): Promise<{ family: string; count: number; fromUsd: number }[]> {
-    const byFamily = new Map<string, { count: number; fromUsd: number }>()
+  /** The catalog as it stands, with each model's best known spec. */
+  private async models(): Promise<CatalogModel[]> {
+    const listed = await this.catalog.get()
 
-    for (const model of await this.list({ taskType })) {
-      const entry = byFamily.get(model.family)
-
-      if (entry) {
-        entry.count += 1
-        entry.fromUsd = Math.min(entry.fromUsd, model.costUsd)
-      } else {
-        byFamily.set(model.family, { count: 1, fromUsd: model.costUsd })
-      }
+    if (this.retryDetailsAt !== null && this.now() >= this.retryDetailsAt) {
+      this.retryDetailsAt = null
+      void this.loadDetails()
     }
 
-    return [...byFamily]
-      .map(([family, entry]) => ({ family, ...entry }))
-      .sort((a, b) => a.family.localeCompare(b.family))
+    this.view ??= listed.flatMap(
+      model =>
+        toCatalogModel(model, this.details.get(model.name)?.peek()) ?? [],
+    )
+    return this.view
+  }
+
+  /** Loads every listed model's schema that is missing or old; never throws. */
+  private async loadDetails(): Promise<void> {
+    if (!this.loadsAll || this.loadingAll) return
+    this.loadingAll = true
+
+    const queue = (this.catalog.peek() ?? []).map(model => model.name)
+    const total = queue.length
+    const started = this.now()
+    let failed = 0
+
+    const worker = async () => {
+      for (let name = queue.shift(); name; name = queue.shift()) {
+        const cache = this.detailCache(name)
+        try {
+          await cache.renew()
+        } catch (error) {
+          failed += 1
+          if (!cache.hasValue) this.details.delete(name)
+          this.logger.debug({ name, error }, 'Could not load a MuAPI schema')
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: DETAIL_CONCURRENCY }, worker))
+
+    this.loadingAll = false
+    if (failed > 0) this.retryDetailsAt = this.now() + REFRESH_RETRY_MS
+    this.logger.log(
+      { total, failed, ms: this.now() - started },
+      'Loaded the MuAPI model schemas',
+    )
+  }
+
+  /** The model the user's words mean for this request. */
+  async resolve(query: string, request: ModelRequest): Promise<Resolution> {
+    return resolveModel(await this.models(), query, request)
+  }
+
+  /** The models a request may use without naming one, cheapest first. */
+  async fitting(request: ModelRequest): Promise<CatalogModel[]> {
+    return fittingModels(await this.models(), request)
+  }
+
+  /** What to offer in place of a model that cannot take the request. */
+  async alternatives(name: string, request: ModelRequest) {
+    return alternativesTo(await this.models(), name, request)
+  }
+
+  /** The models to show someone who asks what there is. */
+  async toList(request: ListingRequest) {
+    return modelsToList(await this.models(), request)
   }
 
   /** Number of models held; 0 before the first load. */
@@ -282,58 +343,26 @@ export class MuapiCatalogService {
     return this.catalog.peek()?.length ?? 0
   }
 
-  /**
-   * How well `model` fits the query tokens. `matched` counts only query
-   * tokens found in the name or family; the task-type bonus and the penalty
-   * for name tokens the query never mentioned only reorder.
-   */
-  private score(
-    model: CatalogModel,
-    queryTokens: string[],
-    taskType: TaskType | undefined,
-  ) {
-    const nameTokens = tokenise(model.name)
-    const pool = [...nameTokens, ...tokenise(model.family)]
-
-    const credit = (queryToken: string, candidate: string) => {
-      if (candidate === queryToken) return FULL_MATCH
-
-      return queryToken.length >= MIN_PARTIAL_LENGTH &&
-        candidate.includes(queryToken)
-        ? PARTIAL_MATCH
-        : 0
-    }
-
-    const matched = queryTokens.reduce(
-      (sum, queryToken) =>
-        sum + Math.max(0, ...pool.map(token => credit(queryToken, token))),
-      0,
+  private async fetchCatalog(): Promise<MuapiModel[]> {
+    return (await this.client.listModels()).filter(
+      model =>
+        TASK_TYPE_BY_CATEGORY.has(model.category) &&
+        model.enabled &&
+        !model.comingSoon,
     )
-    const extra = nameTokens.filter(
-      token => !queryTokens.some(queryToken => credit(queryToken, token) > 0),
-    ).length
-
-    return {
-      matched,
-      score:
-        matched -
-        extra * EXTRA_TOKEN +
-        (taskType && model.taskType === taskType ? TASK_TYPE_BONUS : 0),
-    }
   }
 
-  private async fetchCatalog(): Promise<CatalogModel[]> {
-    const models: CatalogModel[] = []
+  private async fetchDetail(name: string): Promise<MuapiModelDetail> {
+    const detail = await this.client.getModel(name)
+    const surprises = fieldSurprises(detail.properties, detail.category)
 
-    for (const model of await this.client.listModels()) {
-      const taskType = TASK_TYPE_BY_CATEGORY.get(model.category)
-
-      if (taskType && model.enabled && !model.comingSoon) {
-        models.push({ ...model, taskType })
-      }
+    if (surprises.length > 0) {
+      this.logger.warn(
+        { model: name, surprises },
+        'MuAPI media fields the role table does not cover are left unfilled',
+      )
     }
-
-    return models
+    return detail
   }
 
   private logRefreshFailure(what: string, error: unknown) {

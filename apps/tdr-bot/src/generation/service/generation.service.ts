@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common'
 import { Mutex } from 'async-mutex'
 import { z } from 'zod'
 
+import { isSpecialJob } from 'src/generation/catalog/job-labels'
 import {
   CatalogModel,
   MuapiCatalogService,
@@ -31,10 +32,10 @@ import { MuapiClient } from 'src/generation/muapi/muapi.client'
 import { MuapiError } from 'src/generation/muapi/muapi.errors'
 import {
   buildBody,
-  findAlternatives,
   ModelInputSpec,
   parseInputSpec,
   placeMedia,
+  placementProblem,
   SuppliedMedia,
 } from 'src/generation/request/request-builder'
 import { DiscordIdentity } from 'src/media-operations/request-handling/types/request-context.type'
@@ -79,6 +80,8 @@ export type RequestResult =
       kind: 'incapable'
       reasons: string[]
       alternatives: CatalogModel[]
+      /** How many more could do it. */
+      more?: number
       step?: number
     }
   /**
@@ -854,8 +857,8 @@ export class GenerationService implements OnModuleDestroy {
         ok: false,
         result: {
           kind: 'incapable',
-          reasons: placement.reasons,
-          alternatives: await this.alternatives(draft, supplied),
+          reasons: [placementProblem(draft.model, placement.reasons)],
+          ...(await this.alternatives(draft, supplied)),
         },
       }
     }
@@ -1140,20 +1143,18 @@ export class GenerationService implements OnModuleDestroy {
   private async alternatives(
     draft: GenerationDraft,
     supplied: SuppliedMedia[],
-  ): Promise<CatalogModel[]> {
+  ): Promise<{ alternatives: CatalogModel[]; more: number }> {
     try {
-      const near = await this.catalog.get(draft.model)
-      if (!near) return []
-      const need: Record<MediaKind, number> = { image: 0, video: 0 }
-      for (const media of supplied) need[media.kind] += 1
-      return findAlternatives(
-        await this.catalog.list({ taskType: draft.taskType }),
-        near,
-        need,
-      )
+      const job = (await this.catalog.get(draft.model))?.job ?? null
+      const { models, more } = await this.catalog.alternatives(draft.model, {
+        taskType: draft.taskType,
+        specialJob: isSpecialJob(job) ? job : null,
+        supplied,
+      })
+      return { alternatives: models, more }
     } catch (err) {
       this.logger.warn({ err, model: draft.model }, 'alternatives unavailable')
-      return []
+      return { alternatives: [], more: 0 }
     }
   }
 

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { SPECIAL_JOBS, SpecialJob } from 'src/generation/catalog/job-labels'
 import {
   GenerationInput,
   TASK_TYPES,
@@ -33,6 +34,7 @@ const InputsSchema = z.array(
 /** One step of a chain; its inputs may also name `S1`, `S2`: earlier results. */
 const StepSchema = z.object({
   taskType: z.enum(TASK_TYPES).nullable(),
+  specialJob: z.enum(SPECIAL_JOBS).nullable(),
   modelQuery: z.string().nullable(),
   prompt: z.string().nullable(),
   options: OptionsSchema,
@@ -49,6 +51,8 @@ export const PlanSchema = z.object({
   intent: z.enum(PLAN_INTENTS),
   /** What to make; null unless intent is generate or list_models. */
   taskType: z.enum(TASK_TYPES).nullable(),
+  /** A job beyond making, editing or animating; null unless asked for. */
+  specialJob: z.enum(SPECIAL_JOBS).nullable(),
   /** The model as the user named it, word for word; null when none was named. */
   modelQuery: z.string().nullable(),
   /** What to generate or the edit to make, in the user's words; null for other intents. */
@@ -95,6 +99,8 @@ export type ListReply = z.infer<typeof ListReplySchema>
 /** A request waiting on the user's choice of model. */
 export interface PendingGeneration {
   taskType: TaskType
+  /** Absent in follow-ups saved before it existed. */
+  specialJob?: SpecialJob | null
   prompt: string
   options: PlanOptions
   /**

@@ -702,6 +702,7 @@ describe('GenerationPrepareService', () => {
     const catalog = {
       detail: jest.fn(async () => ({
         name: 'edit-test',
+        category: 'Video to Video',
         endpoint: '/api/v1/edit-test',
         properties: {
           prompt: { type: 'string' },

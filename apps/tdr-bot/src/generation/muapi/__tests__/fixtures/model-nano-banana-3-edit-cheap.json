@@ -1,0 +1,179 @@
+{
+  "name": "nano-banana-3-edit-cheap",
+  "description": "Edit or combine up to 14 reference images with Google Nano Banana 3, with optional black-and-white mask regional edits, video reference, 1K-8K output and PNG, JPEG or WebP export.",
+  "category": "Image to Image",
+  "family": "nano-banana-3",
+  "group_of": "image",
+  "domain": "ai",
+  "cost": 0.03,
+  "cost_currency": "USD",
+  "sale": null,
+  "cost_strategy": "nano-banana-3-cheap-cost",
+  "dynamic_pricing": true,
+  "endpoint": "/api/v1/nano-banana-3-edit-cheap",
+  "endpoint_url": "nano-banana-3-edit-cheap",
+  "is_enabled": 1,
+  "is_coming_soon": false,
+  "input_fields": [
+    "prompt",
+    "size",
+    "resolution",
+    "background",
+    "enable_web_search",
+    "output_format",
+    "images_list",
+    "mask_url",
+    "video_url"
+  ],
+  "required_fields": ["prompt", "images_list"],
+  "estimate_endpoint": "/api/v1/models/nano-banana-3-edit-cheap/estimate-cost",
+  "input_schema": {
+    "schemas": {
+      "input_data": {
+        "x-order-properties": [
+          "prompt",
+          "images_list",
+          "mask_url",
+          "size",
+          "resolution",
+          "background",
+          "enable_web_search",
+          "video_url",
+          "output_format"
+        ],
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "title": "Prompt",
+            "name": "prompt",
+            "description": "Text prompt describing the image or the edit (3-20,000 characters).",
+            "examples": [
+              "Keep the wooden workshop table and ceramic bowls, change the glaze of the largest bowl to deep cobalt blue and place a folded linen tea cloth beside it"
+            ]
+          },
+          "size": {
+            "type": "string",
+            "title": "Aspect Ratio",
+            "name": "size",
+            "enum": [
+              "auto",
+              "1:1",
+              "2:3",
+              "3:2",
+              "3:4",
+              "4:3",
+              "4:5",
+              "5:4",
+              "9:16",
+              "16:9",
+              "21:9",
+              "4:1",
+              "1:4",
+              "8:1",
+              "1:8"
+            ],
+            "description": "Output aspect ratio. auto follows the first reference image when editing.",
+            "default": "auto"
+          },
+          "resolution": {
+            "type": "string",
+            "title": "Resolution",
+            "name": "resolution",
+            "enum": ["1K", "2K", "4K", "8K"],
+            "description": "Output resolution tier (1K-8K).",
+            "default": "1K"
+          },
+          "background": {
+            "type": "string",
+            "title": "Background",
+            "name": "background",
+            "enum": ["auto", "transparent", "opaque"],
+            "description": "transparent returns an RGBA image (PNG or WebP). Cannot be combined with mask_url.",
+            "default": "auto"
+          },
+          "enable_web_search": {
+            "type": "boolean",
+            "title": "Web Search",
+            "name": "enable_web_search",
+            "description": "Ground the image in real-time web search results.",
+            "default": false
+          },
+          "output_format": {
+            "type": "string",
+            "title": "Output Format",
+            "name": "output_format",
+            "enum": ["png", "jpeg", "webp"],
+            "description": "png by default. Use png or webp with a transparent background. Leave empty for the default."
+          },
+          "images_list": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "Image URLs",
+            "name": "images_list",
+            "field": "images_list",
+            "maxItems": 14,
+            "limitWhenFieldPresent": "mask_url",
+            "conditionalMaxItems": 13,
+            "description": "1-14 public image URLs to edit or combine (up to 13 with a mask). With a mask, the first image is the base image.",
+            "examples": [
+              "https://storage.poyo.ai/models/nano-banana-3/examples/nb3-workshop-base-a0896d958437.png"
+            ]
+          },
+          "mask_url": {
+            "type": "string",
+            "field": "image",
+            "title": "Mask URL",
+            "name": "mask_url",
+            "description": "Optional URL of a black-and-white PNG mask (max 50 MB) with the same width and height as the first image: white = editable, black = preserved. Requires size auto and background auto; cannot be combined with video_url."
+          },
+          "video_url": {
+            "type": "string",
+            "field": "video",
+            "title": "Video Reference URL",
+            "name": "video_url",
+            "description": "Optional public YouTube link or MP4, MOV or WebM URL (max 100 MB, up to 10 minutes) to guide the image. Cannot be combined with mask_url."
+          }
+        },
+        "title": "NanoBanana3Input",
+        "required": ["prompt", "images_list"],
+        "endpoint_url": "nano-banana-3-edit-cheap"
+      },
+      "output_data": {
+        "x-fal-order-properties": ["image"],
+        "type": "object",
+        "properties": {
+          "image": {
+            "type": "string",
+            "examples": [
+              "https://d3adwkbyhxyrtq.cloudfront.net/webassets/videomodels/nano-banana-2.0-edit.jpg"
+            ],
+            "description": "The generated image.",
+            "title": "Image",
+            "comparison": false
+          }
+        },
+        "title": "NanoBanana3EditOutput",
+        "required": ["image"]
+      }
+    }
+  },
+  "output_schema": {
+    "schemas": {
+      "type": "object",
+      "properties": {
+        "output": {
+          "type": "object",
+          "properties": {
+            "image_url": {
+              "type": "string",
+              "title": "Image URL"
+            }
+          }
+        }
+      }
+    }
+  }
+}

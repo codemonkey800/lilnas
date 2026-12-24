@@ -71,12 +71,17 @@ export const DETAIL_FIXTURE_NAMES = [
   'flux-schnell',
   'happy-horse-1.1-video-edit',
   'happywan-prime-video-edit',
+  'kling-4.0-long-image',
+  'kling-v2.1-pro-i2v',
+  'nano-banana-3-edit-cheap',
+  'qwen2-1-image-to-image',
+  'seedance-2-video-edit',
   'wan2.7-video-edit',
 ] as const
 
 export type DetailFixtureName = (typeof DETAIL_FIXTURE_NAMES)[number]
 
-/** GET /api/v1/models/{name} for the models later tasks edit with. */
+/** GET /api/v1/models/{name}. The kling, nano-banana, qwen2-1 and seedance ones are from 2026-12-24. */
 export const modelDetailResponses = Object.fromEntries(
   DETAIL_FIXTURE_NAMES.map(name => [
     name,

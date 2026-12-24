@@ -1,0 +1,152 @@
+{
+  "name": "seedance-2-video-edit",
+  "description": "SD 2.0 Video Edit modifies existing videos based on text prompts and optional reference images.",
+  "category": "Video to Video",
+  "family": "sd-v2.0",
+  "group_of": "video",
+  "domain": "ai",
+  "cost": 1.5,
+  "cost_currency": "USD",
+  "sale": null,
+  "cost_strategy": "seedance-v2.0-video-edit-cost",
+  "dynamic_pricing": true,
+  "endpoint": "/api/v1/seedance-2-video-edit",
+  "endpoint_url": "seedance-v2.0-video-edit",
+  "is_enabled": 1,
+  "is_coming_soon": false,
+  "input_fields": [
+    "prompt",
+    "videos_list",
+    "images_list",
+    "audio_files",
+    "aspect_ratio",
+    "quality",
+    "duration"
+  ],
+  "required_fields": ["prompt", "videos_list"],
+  "estimate_endpoint": "/api/v1/models/seedance-2-video-edit/estimate-cost",
+  "input_schema": {
+    "schemas": {
+      "input_data": {
+        "x-order-properties": [
+          "prompt",
+          "videos_list",
+          "images_list",
+          "audio_files",
+          "aspect_ratio",
+          "quality",
+          "duration"
+        ],
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "examples": [
+              "Replace the running man with @image1. Preserve the exact running motion, speed, and camera shake. Ensure the armor glows dynamically with the environment lighting and reflects passing car lights. Maintain realistic foot contact with the ground and motion blur consistency."
+            ],
+            "type": "string",
+            "title": "Prompt",
+            "name": "prompt",
+            "description": "Text prompt describing the video edit."
+          },
+          "videos_list": {
+            "examples": [
+              "https://d3adwkbyhxyrtq.cloudfront.net/webassets/videomodels/seedance-v2.0-video-edit-in.avif"
+            ],
+            "description": "Upload up to 1 video URL. (Max size: 10MB, Max duration: 15s)",
+            "field": "videos_list",
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "Video URLs",
+            "name": "videos_list",
+            "maxItems": 1
+          },
+          "images_list": {
+            "examples": [
+              "https://d3adwkbyhxyrtq.cloudfront.net/webassets/videomodels/seedance-v2.0-video-edit.jpg"
+            ],
+            "description": "Upload up to 9 image URLs.",
+            "field": "images_list",
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "Image URLs",
+            "name": "images_list",
+            "maxItems": 9
+          },
+          "audio_files": {
+            "examples": [],
+            "description": "Up to 3 reference audio clip URLs (MP3/WAV, total max 15s). Each Nth audio corresponds to @audioN in the prompt.",
+            "field": "audios_list",
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "Audio Reference URLs",
+            "name": "audio_files",
+            "maxItems": 3
+          },
+          "aspect_ratio": {
+            "enum": ["16:9", "9:16", "4:3", "3:4"],
+            "title": "Aspect Ratio",
+            "name": "aspect_ratio",
+            "type": "string",
+            "default": "16:9"
+          },
+          "quality": {
+            "enum": ["high", "basic"],
+            "title": "Quality",
+            "name": "quality",
+            "type": "string",
+            "default": "basic"
+          },
+          "duration": {
+            "type": "int",
+            "title": "Duration (seconds)",
+            "name": "duration",
+            "description": "Output video duration in seconds (4–15).",
+            "default": 5,
+            "minValue": 4,
+            "maxValue": 15,
+            "step": 1
+          }
+        },
+        "required": ["prompt", "videos_list"],
+        "endpoint_url": "seedance-v2.0-video-edit",
+        "title": "BaseInput"
+      },
+      "output_data": {
+        "type": "object",
+        "properties": {
+          "video": {
+            "examples": [
+              "https://d3adwkbyhxyrtq.cloudfront.net/webassets/videomodels/seedance-v2.0-video-edit.mp4"
+            ],
+            "type": "string",
+            "title": "Video"
+          }
+        },
+        "title": "Seedance2Output",
+        "required": ["video"]
+      }
+    }
+  },
+  "output_schema": {
+    "schemas": {
+      "type": "object",
+      "properties": {
+        "output": {
+          "type": "object",
+          "properties": {
+            "video_url": {
+              "type": "string",
+              "title": "Video URL"
+            }
+          }
+        }
+      }
+    }
+  }
+}

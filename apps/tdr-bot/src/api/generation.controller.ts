@@ -131,7 +131,7 @@ export class GenerationController {
     return this.settingsResponse()
   }
 
-  /** Cheapest first. */
+  /** Cheapest first; only general models, which are what a default can be. */
   @Get('models')
   async models(
     @Query(new ZodValidationPipe(generationModelsQuerySchema))
@@ -140,6 +140,7 @@ export class GenerationController {
     const models = await this.fromCatalog(() => this.catalog.list({ taskType }))
 
     return models
+      .filter(model => model.job === model.taskType)
       .map(({ name, family, costUsd, dynamicPricing }) => ({
         name,
         family,
@@ -303,6 +304,11 @@ export class GenerationController {
         issues.push({
           path,
           message: `"${model.name}" is a ${model.taskType} model`,
+        })
+      } else if (model.job !== taskType) {
+        issues.push({
+          path,
+          message: `"${model.name}" is not for general ${taskType} requests`,
         })
       } else {
         defaultModels[taskType] = model.name

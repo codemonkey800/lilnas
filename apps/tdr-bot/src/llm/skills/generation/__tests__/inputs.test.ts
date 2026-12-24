@@ -1,7 +1,10 @@
 import { BaseMessage, HumanMessage } from '@langchain/core/messages'
 import { Logger } from '@nestjs/common'
 
-import { MuapiCatalogService } from 'src/generation/catalog/muapi-catalog.service'
+import {
+  MuapiCatalogService,
+  toCatalogModel,
+} from 'src/generation/catalog/muapi-catalog.service'
 import { GenerationInputResolver } from 'src/generation/inputs/generation-input-resolver.service'
 import {
   GenerationJob,
@@ -14,6 +17,7 @@ import {
 } from 'src/generation/muapi/__tests__/fixtures'
 import { MuapiClient } from 'src/generation/muapi/muapi.client'
 import {
+  MuapiModel,
   muapiModelDetailSchema,
   muapiModelListSchema,
 } from 'src/generation/muapi/muapi.schemas'
@@ -35,6 +39,7 @@ const recorded = muapiModelListSchema.parse(modelsResponse)
 const PLAN: Plan = {
   intent: 'generate',
   taskType: 'image-to-image',
+  specialJob: null,
   modelQuery: null,
   prompt: 'make it darker',
   listQuery: null,
@@ -109,19 +114,18 @@ const submitted = (model: string): RequestResult => ({
 
 const setup = (
   options: {
+    models?: MuapiModel[]
     recent?: GenerationJob[]
     delivered?: GenerationJob
     defaultModels?: Record<string, string>
   } = {},
 ) => {
   const client = {
-    listModels: jest.fn(async () => recorded),
+    listModels: jest.fn(async () => options.models ?? recorded),
     getModel: jest.fn(async (name: string) =>
       muapiModelDetailSchema.parse(
-        modelDetailResponses[name as DetailFixtureName] ?? {
-          ...modelDetailResponses['flux-schnell'],
-          name,
-        },
+        modelDetailResponses[name as DetailFixtureName] ??
+          modelsResponse.models.find(model => model.name === name),
       ),
     ),
   }
@@ -391,7 +395,12 @@ describe('a plan that needs media and has none', () => {
 
   it('asks before a chain whose first step has nothing to work on', async () => {
     const t = setup()
-    const step = { modelQuery: null, options: PLAN.options, inputs: [] }
+    const step = {
+      specialJob: null,
+      modelQuery: null,
+      options: PLAN.options,
+      inputs: [],
+    }
     t.plan({
       taskType: null,
       steps: [
@@ -425,6 +434,7 @@ describe('the capability check', () => {
     const t = setup()
     t.plan({
       taskType: 'video-to-video',
+      specialJob: null,
       modelQuery: 'happywan-prime-video-edit',
       prompt: 'swap in this cat',
       inputs: [reference('A2'), source('A1')],
@@ -499,7 +509,7 @@ describe('the capability check', () => {
 
     const result = await t.run('make waves with wan2.7-video-edit')
 
-    expect(textOf(result)).toContain('wan2.7-video-edit needs a video.')
+    expect(textOf(result)).toContain('wan2.7-video-edit needs a source video.')
     expect(t.filled()).toBe(false)
     expect(t.service.request).not.toHaveBeenCalled()
   })
@@ -547,7 +557,7 @@ describe('the capability check', () => {
           'bytedance-seedream-v4-edit',
         ].includes(model.name),
       )
-      .map(model => ({ ...model, taskType: 'image-to-image' as const }))
+      .map(model => toCatalogModel(model)!)
     t.service.request.mockResolvedValue({
       kind: 'incapable',
       reasons: ['flux-2-klein-4b-turbo-edit takes no source image'],
@@ -560,11 +570,11 @@ describe('the capability check', () => {
     expect(text).toContain(
       'flux-2-klein-4b-turbo-edit takes no source image.\n',
     )
-    expect(text).toContain('\n3. **')
-    expect(text).not.toContain('\n4. **')
+    // every one the service offers, not the first few
+    expect(text).toContain('\n4. **')
     expect(result.followUp).toMatchObject({
       data: {
-        candidates: alternatives.slice(0, 3).map(model => model.name),
+        candidates: alternatives.map(model => model.name),
         pending: { inputs: [{ ref: 'A1', use: 'source' }] },
       },
     })
@@ -591,7 +601,7 @@ describe('the fill step with inputs', () => {
     })
 
     expect(t.fillSystem()).toContain(
-      'source video: 1 (A1 clip.mp4); reference images: 2, in this order: @image1 is L1, @image2 is A2 cat.png',
+      'source video: 1 (A1 clip.mp4); reference images: 2 (@image1 is L1, @image2 is A2 cat.png)',
     )
     for (const content of t.fillMessages()) {
       expect(content).not.toMatch(/https?:\/\//)
@@ -607,8 +617,34 @@ describe('the fill step with inputs', () => {
     await t.run('put the dog in', { media: [CAT, DOG] })
 
     expect(t.fillSystem()).toContain(
-      'source image: 1 (@image1 is A1 cat.png); reference images: 1, in this order: @image2 is A2 dog.png',
+      'source image: 1 (@image1 is A1 cat.png); reference images: 1 (@image2 is A2 dog.png)',
     )
+  })
+
+  it('edits with nano banana 3 cheap: the photo is image 1, not a mask', async () => {
+    const cheap = muapiModelDetailSchema.parse(
+      modelDetailResponses['nano-banana-3-edit-cheap'],
+    )
+    const t = setup({
+      models: [...recorded, cheap],
+      defaultModels: { ...DEFAULT_MODELS, 'image-to-image': cheap.name },
+    })
+    t.plan({ inputs: [source('A1')] })
+
+    await t.run('make it darker', { media: [CAT] })
+
+    expect(t.draft().model).toBe('nano-banana-3-edit-cheap')
+    expect(t.fillSystem()).toContain('source image: 1 (@image1 is A1 cat.png)')
+    expect(t.fillSystem()).not.toContain('- mask_url')
+  })
+
+  it('gives a picture with a field of its own no number', async () => {
+    const t = setup()
+    t.plan({ modelQuery: 'qwen-image-edit', inputs: [source('A1')] })
+
+    await t.run('make it darker', { media: [CAT] })
+
+    expect(t.fillSystem()).toContain('source image: 1 (A1 cat.png)')
   })
 
   it('says nothing about media for text alone', async () => {

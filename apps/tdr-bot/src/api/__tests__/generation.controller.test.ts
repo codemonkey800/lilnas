@@ -146,6 +146,7 @@ const MODELS = [
   { name: 'wan2.2-5b-fast-t2v', taskType: 'text-to-video', costUsd: 0.1 },
 ].map(model => ({
   ...model,
+  job: model.taskType,
   family: 'fam',
   dynamicPricing: false,
   description: 'not for the page',

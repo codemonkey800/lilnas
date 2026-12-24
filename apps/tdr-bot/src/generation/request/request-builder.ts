@@ -3,6 +3,7 @@ import type {
   MuapiModel,
   MuapiModelDetail,
 } from 'src/generation/muapi/muapi.schemas'
+import { FieldRole, readField } from 'src/generation/request/field-roles'
 
 /**
  * Pure helpers that turn a MuAPI model schema and what the user supplied into
@@ -22,9 +23,9 @@ export interface FieldSpec {
   maxItems?: number
   /** Set when the field takes a media URL. */
   media?: { kind: MediaKind; list: boolean }
-  /** An optional last-frame slot (`last_image`, `end_image_url`). */
+  /** A last-frame slot (`last_image`, `end_image_url`). */
   endFrame?: boolean
-  /** Looks like media (audio, mask, a second video, …) but we cannot fill it. */
+  /** Takes a file or an earlier job's id (audio, a mask, …) that we never fill. */
   unsupportedMedia?: boolean
 }
 
@@ -34,44 +35,8 @@ export interface ModelInputSpec {
   fields: FieldSpec[]
 }
 
-type Capacity = Record<MediaKind, { max: number; required: boolean }>
-
-/** `images_list` holds this many images when the schema gives no `maxItems`. */
-const DEFAULT_IMAGES_LIST_MAX = 4
-
-const END_FRAME_FIELDS = new Set(['last_image', 'end_image_url'])
-// Bare words such as `audio` are left out: happywan's `audio` is a boolean.
-const UNSUPPORTED_MEDIA_NAME =
-  /(_url|_urls|_list)$|^(images|videos|audios|masks|files)$/
-const UNSUPPORTED_MEDIA_HINT = /image|video|audio|mask|media|file/
-
-interface MediaClass {
-  media?: { kind: MediaKind; list: boolean }
-  endFrame?: boolean
-  unsupportedMedia?: boolean
-}
-
-/** Decides whether a field is media, by name first and the schema's hint second. */
-function classifyMedia(name: string, hint: unknown): MediaClass {
-  if (name === 'video_url') return { media: { kind: 'video', list: false } }
-  if (name === 'image_url') return { media: { kind: 'image', list: false } }
-  if (END_FRAME_FIELDS.has(name)) {
-    return { media: { kind: 'image', list: false }, endFrame: true }
-  }
-  if (name === 'images_list') return { media: { kind: 'image', list: true } }
-
-  if (hint === 'video') return { media: { kind: 'video', list: false } }
-  if (hint === 'image') return { media: { kind: 'image', list: false } }
-  if (hint === 'images_list') return { media: { kind: 'image', list: true } }
-
-  if (
-    UNSUPPORTED_MEDIA_NAME.test(name) ||
-    (typeof hint === 'string' && UNSUPPORTED_MEDIA_HINT.test(hint))
-  ) {
-    return { unsupportedMedia: true }
-  }
-  return {}
-}
+/** An image list holds this many when the schema gives no `maxItems`. */
+const DEFAULT_LIST_MAX = 4
 
 function fieldType(raw: unknown): FieldSpec['type'] {
   switch (typeof raw === 'string' ? raw.toLowerCase() : '') {
@@ -98,16 +63,28 @@ function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
+function mediaOf(
+  role: FieldRole | null,
+): Pick<FieldSpec, 'media' | 'endFrame' | 'unsupportedMedia'> {
+  if (!role) return {}
+  if (role.role === 'never') return { unsupportedMedia: true }
+  return {
+    media: { kind: role.kind, list: role.role === 'list' },
+    ...(role.role === 'endFrame' ? { endFrame: true } : {}),
+  }
+}
+
 function toFieldSpec(
   name: string,
   property: Record<string, unknown>,
   required: boolean,
+  category: string,
 ): FieldSpec {
   const field: FieldSpec = {
     name,
     type: fieldType(property.type),
     required,
-    ...classifyMedia(name, property.field),
+    ...mediaOf(readField(name, property, category).role),
   }
   if (typeof property.description === 'string' && property.description) {
     field.description = property.description
@@ -131,68 +108,32 @@ function toFieldSpec(
 }
 
 export function parseInputSpec(detail: MuapiModelDetail): ModelInputSpec {
+  const entries = Object.entries(detail.properties)
+  // No schema came back: fall back to the list entry's field names.
+  if (entries.length === 0) return listInputSpec(detail)
+
   const required = new Set(
     detail.required.length > 0 ? detail.required : detail.requiredFields,
   )
-  const entries = Object.entries(detail.properties)
-
-  const fields =
-    entries.length > 0
-      ? entries.map(([name, property]) =>
-          toFieldSpec(name, property, required.has(name)),
-        )
-      : // No schema came back: fall back to the list entry's field names.
-        detail.inputFields.map(name =>
-          toFieldSpec(name, {}, required.has(name)),
-        )
-
-  return { model: detail.name, endpoint: detail.endpoint, fields }
-}
-
-/* -------------------------------------------------------------------------- */
-/* Capacity                                                                   */
-/* -------------------------------------------------------------------------- */
-
-function listMax(field: FieldSpec): number {
-  return field.maxItems ?? DEFAULT_IMAGES_LIST_MAX
-}
-
-function capacityOf(fields: FieldSpec[]): Capacity {
-  const taking: Capacity = {
-    image: { max: 0, required: false },
-    video: { max: 0, required: false },
+  return {
+    model: detail.name,
+    endpoint: detail.endpoint,
+    fields: entries.map(([name, property]) =>
+      toFieldSpec(name, property, required.has(name), detail.category),
+    ),
   }
-
-  // A required field we cannot fill makes the model unusable.
-  if (fields.some(field => field.unsupportedMedia && field.required)) {
-    return taking
-  }
-
-  for (const field of fields) {
-    if (!field.media) continue
-    const entry = taking[field.media.kind]
-    entry.max += field.media.list ? listMax(field) : 1
-    if (field.required) entry.required = true
-  }
-  return taking
 }
 
-/** How many of each kind the model accepts, and whether one is required. */
-export function mediaCapacity(spec: ModelInputSpec): Capacity {
-  return capacityOf(spec.fields)
-}
-
-/** The same question answered from the list entry alone (input_fields, required_fields). */
-export function mediaCapacityFromList(model: MuapiModel): Capacity {
+/** What the list entry alone says (input_fields, required_fields): no types, limits or defaults. */
+export function listInputSpec(model: MuapiModel): ModelInputSpec {
   const required = new Set(model.requiredFields)
-  return capacityOf(
-    model.inputFields.map(name => ({
-      name,
-      type: 'unknown',
-      required: required.has(name),
-      ...classifyMedia(name, undefined),
-    })),
-  )
+  return {
+    model: model.name,
+    endpoint: model.endpoint,
+    fields: model.inputFields.map(name =>
+      toFieldSpec(name, {}, required.has(name), model.category),
+    ),
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -205,6 +146,7 @@ export interface SuppliedMedia {
   url: string
 }
 
+/** `reasons` read on from the model's name: "takes no source video". */
 export type Placement =
   | { ok: true; media: Record<string, string | string[]> }
   | { ok: false; reasons: string[] }
@@ -213,124 +155,146 @@ function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`
 }
 
+/**
+ * Required fields this bot has no value for: a mask, an earlier job's id, or a
+ * list of anything but media, which the fill step cannot write. A model with
+ * any can never run.
+ */
+export const unfillableFields = (spec: ModelInputSpec): string[] =>
+  spec.fields
+    .filter(
+      field =>
+        field.required &&
+        !field.media &&
+        (field.unsupportedMedia || field.type === 'array'),
+    )
+    .map(field => field.name)
+
+/** The spec's fields of one kind of media, by role. */
+function slotsOf(spec: ModelInputSpec, kind: MediaKind) {
+  const fields = spec.fields.filter(field => field.media?.kind === kind)
+  const list = fields.find(field => field.media?.list)
+  return {
+    source: fields.find(field => !field.media?.list && !field.endFrame),
+    list,
+    listMax: list ? (list.maxItems ?? DEFAULT_LIST_MAX) : 0,
+    endFrame: fields.find(field => field.endFrame),
+  }
+}
+
+/**
+ * Puts each supplied file in the field meant for it, or says what does not
+ * fit. The thing being worked on goes to a source field, else first in a list,
+ * and nowhere else. A second source picture may be the last frame; a reference
+ * picture never is. When this succeeds every required media field is filled.
+ */
 export function placeMedia(
   spec: ModelInputSpec,
   supplied: SuppliedMedia[],
 ): Placement {
-  const model = spec.model
   const reasons: string[] = []
   const media: Record<string, string | string[]> = {}
 
-  for (const field of spec.fields) {
-    if (field.unsupportedMedia && field.required) {
-      reasons.push(
-        `${model} requires ${field.name}, which this bot cannot fill in`,
-      )
-    }
+  const unfillable = unfillableFields(spec)
+  if (unfillable.length > 0) {
+    reasons.push(
+      `requires ${unfillable.join(' and ')}, which this bot cannot fill in`,
+    )
+    return { ok: false, reasons }
   }
-
-  const videoField = spec.fields.find(
-    f => f.media?.kind === 'video' && !f.media.list,
-  )
-  const imageField = spec.fields.find(
-    f => f.media?.kind === 'image' && !f.media.list && !f.endFrame,
-  )
-  const listField = spec.fields.find(
-    f => f.media?.kind === 'image' && f.media.list,
-  )
-  const endFields = spec.fields.filter(f => f.endFrame)
 
   /* Videos ----------------------------------------------------------------- */
-  const sourceVideos = supplied.filter(
-    m => m.kind === 'video' && m.use === 'source',
-  )
-  const referenceVideos = supplied.filter(
-    m => m.kind === 'video' && m.use === 'reference',
-  )
+  const videos = supplied.filter(item => item.kind === 'video')
+  const sourceVideos = videos.filter(item => item.use === 'source')
+  const video = slotsOf(spec, 'video')
 
-  if (referenceVideos.length > 0) {
-    reasons.push(`${model} takes no reference videos`)
+  if (videos.length > sourceVideos.length) {
+    reasons.push('takes no reference videos')
   }
-  if (sourceVideos.length > 0) {
-    if (!videoField) {
-      reasons.push(`${model} takes no source video`)
-    } else if (sourceVideos.length > 1) {
-      reasons.push(`${model} takes only one source video`)
-    } else {
-      media[videoField.name] = sourceVideos[0].url
-    }
-  } else if (videoField?.required) {
-    reasons.push('this model needs a source video')
+  const [sourceVideo] = sourceVideos
+  if (sourceVideos.length > 1) {
+    reasons.push('takes only one source video')
+  } else if (sourceVideo) {
+    if (video.source) media[video.source.name] = sourceVideo.url
+    else if (video.list) media[video.list.name] = [sourceVideo.url]
+    else reasons.push('takes no source video')
+  } else if (video.source?.required || video.list?.required) {
+    reasons.push('needs a source video')
   }
 
   /* Images ----------------------------------------------------------------- */
-  const sourceImages = supplied.filter(
-    m => m.kind === 'image' && m.use === 'source',
-  )
-  const referenceImages = supplied.filter(
-    m => m.kind === 'image' && m.use === 'reference',
-  )
-  const [source, ...extraSources] = sourceImages
-  const references = [...extraSources, ...referenceImages]
-
-  const listCapacity = listField ? listMax(listField) : 0
-  const totalSlots = (imageField ? 1 : 0) + listCapacity + endFields.length
-  const listUrls: string[] = []
-  const freeEndFields = [...endFields]
-  let sourcePlaced = false
-
-  if (source) {
-    if (imageField) {
-      media[imageField.name] = source.url
-      sourcePlaced = true
-    } else if (listField && listCapacity > 0) {
-      listUrls.push(source.url)
-      sourcePlaced = true
-    } else if (freeEndFields.length > 0) {
-      media[freeEndFields.shift()!.name] = source.url
-      sourcePlaced = true
-    } else {
-      reasons.push(`${model} takes no source image`)
-    }
+  const images = supplied.filter(item => item.kind === 'image')
+  const sources = images.filter(item => item.use === 'source')
+  const references = images.filter(item => item.use === 'reference')
+  const image = slotsOf(spec, 'image')
+  const listed: string[] = []
+  const place = (item: SuppliedMedia, field: FieldSpec | undefined) => {
+    if (!field || field.name in media) return false
+    media[field.name] = item.url
+    return true
+  }
+  const enlist = (item: SuppliedMedia) => {
+    if (listed.length >= image.listMax) return false
+    listed.push(item.url)
+    return true
   }
 
-  // With no source image, a required `image_url` takes the first reference.
-  const queue = [...references]
-  if (!source && imageField?.required && queue.length > 0) {
-    media[imageField.name] = queue.shift()!.url
+  let unplacedSources = 0
+  for (const [index, item] of sources.entries()) {
+    // The first source is what is worked on, unless that is a video.
+    const main = index === 0 && !sourceVideo
+    const placed =
+      place(item, image.source) ||
+      enlist(item) ||
+      (!main && place(item, image.endFrame))
+    if (!placed) unplacedSources += 1
   }
 
-  let leftover = 0
-  for (const reference of queue) {
-    if (listField && listUrls.length < listCapacity) {
-      listUrls.push(reference.url)
-    } else if (imageField && !listField && !(imageField.name in media)) {
-      media[imageField.name] = reference.url
-    } else if (freeEndFields.length > 0) {
-      media[freeEndFields.shift()!.name] = reference.url
-    } else {
-      leftover += 1
-    }
+  let unplacedReferences = 0
+  for (const item of references) {
+    // With no source picture, a source field that must be filled comes first.
+    const placed =
+      (image.source?.required && place(item, image.source)) ||
+      enlist(item) ||
+      (!image.list && place(item, image.source))
+    if (!placed) unplacedReferences += 1
   }
 
-  if (leftover > 0) {
-    const allowed = totalSlots - (sourcePlaced ? 1 : 0)
+  if (image.list && listed.length > 0) media[image.list.name] = listed
+
+  const roomForSources = sources.length - unplacedSources
+  if (unplacedSources > 0) {
     reasons.push(
-      allowed <= 0
-        ? `${model} takes no reference images`
-        : `${model} takes at most ${plural(allowed, 'reference image')}`,
+      roomForSources === 0
+        ? 'takes no source image'
+        : `takes only ${plural(roomForSources, 'source image')}`,
+    )
+  }
+  const roomForReferences = references.length - unplacedReferences
+  if (unplacedReferences > 0) {
+    reasons.push(
+      roomForReferences === 0
+        ? sourceVideo && (video.source || video.list)
+          ? 'takes a video but no reference images'
+          : 'takes no reference images'
+        : `takes at most ${plural(roomForReferences, 'reference image')}`,
     )
   }
 
-  if (listField && listUrls.length > 0) media[listField.name] = listUrls
-
-  const imageRequired = Boolean(imageField?.required || listField?.required)
-  if (imageRequired && sourceImages.length + referenceImages.length === 0) {
-    reasons.push('this model needs a source image')
+  const missing = (field: FieldSpec | undefined) =>
+    Boolean(field?.required) && !(field!.name in media)
+  if (missing(image.source) || missing(image.list)) {
+    reasons.push('needs a source image')
+  } else if (missing(image.endFrame)) {
+    reasons.push('needs a second picture for the last frame')
   }
 
   return reasons.length > 0 ? { ok: false, reasons } : { ok: true, media }
 }
+
+/** Why the files cannot be placed, as one sentence part naming the model. */
+export const placementProblem = (model: string, reasons: string[]) =>
+  `${model} ${reasons.join(' and ')}`
 
 /* -------------------------------------------------------------------------- */
 /* Body                                                                       */
@@ -485,50 +449,6 @@ export function buildBody(
   }
 
   return issues.length > 0 ? { ok: false, issues } : { ok: true, body }
-}
-
-/* -------------------------------------------------------------------------- */
-/* Alternatives                                                               */
-/* -------------------------------------------------------------------------- */
-
-/** Models that can take `need`, nearest first: same family, then same task type, then cheapest. */
-export function findAlternatives<T extends MuapiModel>(
-  models: T[],
-  near: T,
-  need: Record<MediaKind, number>,
-  limit = 5,
-): T[] {
-  const kinds: MediaKind[] = ['image', 'video']
-
-  return models
-    .filter(
-      model =>
-        model.name !== near.name &&
-        model.enabled &&
-        !model.comingSoon &&
-        model.category === near.category,
-    )
-    .filter(model => {
-      const capacity = mediaCapacityFromList(model)
-      return kinds.every(
-        kind =>
-          capacity[kind].max >= need[kind] &&
-          // A model that insists on a kind we are not supplying is no use.
-          !(capacity[kind].required && need[kind] === 0),
-      )
-    })
-    .map(model => ({
-      model,
-      sameFamily: near.family !== '' && model.family === near.family ? 0 : 1,
-    }))
-    .sort(
-      (a, b) =>
-        a.sameFamily - b.sameFamily ||
-        a.model.costUsd - b.model.costUsd ||
-        a.model.name.localeCompare(b.model.name),
-    )
-    .slice(0, limit)
-    .map(entry => entry.model)
 }
 
 /* -------------------------------------------------------------------------- */

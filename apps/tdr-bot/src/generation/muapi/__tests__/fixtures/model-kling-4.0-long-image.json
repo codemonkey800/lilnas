@@ -1,0 +1,154 @@
+{
+  "name": "kling-4.0-long-image",
+  "description": "Kling 4.0 Long Image generates one complete long image: an e-commerce product detail page from product photos, or a web page design from style and subject references.",
+  "category": "Image to Image",
+  "family": "kling-4.0-image",
+  "group_of": "image",
+  "domain": "ai",
+  "cost": 0.47,
+  "cost_currency": "USD",
+  "sale": null,
+  "cost_strategy": "kling-4-long-image-cost",
+  "dynamic_pricing": true,
+  "endpoint": "/api/v1/kling-4.0-long-image",
+  "endpoint_url": "kling-4.0-long-image",
+  "is_enabled": 1,
+  "is_coming_soon": false,
+  "input_fields": [
+    "prompt",
+    "skill",
+    "images_list",
+    "length",
+    "style_image",
+    "subject_image",
+    "resolution"
+  ],
+  "required_fields": ["prompt", "skill"],
+  "estimate_endpoint": "/api/v1/models/kling-4.0-long-image/estimate-cost",
+  "input_schema": {
+    "schemas": {
+      "input_data": {
+        "x-order-properties": [
+          "prompt",
+          "skill",
+          "images_list",
+          "length",
+          "style_image",
+          "subject_image",
+          "resolution"
+        ],
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "title": "Prompt",
+            "name": "prompt",
+            "description": "Text prompt (max 20000 characters). ecommerce: reference products as @image_1, @image_2. webpage: reference @style and @subject. Avoid stray @ handles.",
+            "examples": [
+              "A product detail page for @image_1, clean white background, highlight the key features section by section"
+            ]
+          },
+          "skill": {
+            "enum": ["ecommerce", "webpage"],
+            "type": "string",
+            "title": "Skill",
+            "name": "skill",
+            "description": "ecommerce: product detail page (requires images_list). webpage: web page design (style_image and subject_image only).",
+            "default": "ecommerce"
+          },
+          "images_list": {
+            "examples": [
+              "https://static.aiquickdraw.com/tools/example/1764851484363_ScV1s2aq.webp"
+            ],
+            "description": "1-3 product images. Required for ecommerce; not allowed for webpage.",
+            "field": "images_list",
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "Product Images",
+            "name": "images_list",
+            "maxItems": 3
+          },
+          "length": {
+            "enum": ["short", "medium", "long"],
+            "type": "string",
+            "title": "Length",
+            "name": "length",
+            "description": "ecommerce only. short: ~2-5 sections, medium: ~6-10, long: ~11-18. Defaults to medium.",
+            "default": "medium"
+          },
+          "style_image": {
+            "type": "string",
+            "title": "Style Image",
+            "name": "style_image",
+            "field": "image",
+            "description": "webpage only. Style reference, mentioned as @style in the prompt."
+          },
+          "subject_image": {
+            "type": "string",
+            "title": "Subject Image",
+            "name": "subject_image",
+            "field": "image",
+            "description": "webpage only. Subject reference, mentioned as @subject in the prompt."
+          },
+          "resolution": {
+            "enum": ["1k", "2k"],
+            "type": "string",
+            "title": "Resolution",
+            "name": "resolution",
+            "description": "Output resolution: 1k or 2k.",
+            "default": "2k"
+          }
+        },
+        "title": "BaseInput",
+        "required": ["prompt", "skill"],
+        "endpoint_url": "kling-4.0-long-image"
+      },
+      "output_data": {
+        "x-fal-order-properties": ["image"],
+        "type": "object",
+        "properties": {
+          "video": {
+            "examples": [],
+            "description": "The generated image.",
+            "title": "Image",
+            "comparison": false
+          }
+        },
+        "title": "Kling4LongImageOutput",
+        "required": ["image"]
+      }
+    }
+  },
+  "output_schema": {
+    "schemas": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "title": "request_id",
+          "type": "string",
+          "description": "prediction request_id"
+        },
+        "status": {
+          "title": "status",
+          "type": "string",
+          "description": "prediction status"
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "images": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uri"
+              },
+              "description": "List of generated image URLs"
+            }
+          }
+        }
+      }
+    }
+  }
+}

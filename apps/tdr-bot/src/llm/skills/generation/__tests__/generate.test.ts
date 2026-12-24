@@ -1,7 +1,10 @@
 import { AIMessage, BaseMessage, HumanMessage } from '@langchain/core/messages'
 import { Logger } from '@nestjs/common'
 
-import { MuapiCatalogService } from 'src/generation/catalog/muapi-catalog.service'
+import {
+  MuapiCatalogService,
+  toCatalogModel,
+} from 'src/generation/catalog/muapi-catalog.service'
 import { GenerationInputResolver } from 'src/generation/inputs/generation-input-resolver.service'
 import {
   GenerationJob,
@@ -45,6 +48,7 @@ const EMPTY_OPTIONS: Plan['options'] = {
 const GENERATE_PLAN: Plan = {
   intent: 'generate',
   taskType: 'text-to-image',
+  specialJob: null,
   modelQuery: null,
   prompt: 'a fox in snow',
   listQuery: null,
@@ -202,6 +206,7 @@ describe('GenerationSkill, making things', () => {
       const { llm, plan, run, service } = setup()
       plan({
         taskType: 'text-to-video',
+        specialJob: null,
         modelQuery: 'gemini omni',
         prompt: 'waves',
         options: { ...EMPTY_OPTIONS, durationSeconds: 5 },
@@ -230,7 +235,7 @@ describe('GenerationSkill, making things', () => {
       expect(service.request).not.toHaveBeenCalled()
     })
 
-    it('says the model was not found, offers suggestions and stops', async () => {
+    it('says the model was not found, offers what there is and stops', async () => {
       const { llm, plan, run, service } = setup()
       plan({ modelQuery: 'zzzqqq' })
 
@@ -239,7 +244,9 @@ describe('GenerationSkill, making things', () => {
       const text = textOf(result)
       expect(text).toContain(`i couldn't find a model called "zzzqqq"`)
       expect(text).toContain('1. **flux-schnell**: from $0.003')
-      expect(result.followUp).toBeNull()
+      expect(result.followUp).toMatchObject({
+        data: { stage: 'pick_model', pending: { prompt: 'a fox in snow' } },
+      })
       expect(operations(llm)).toEqual(['generation.plan'])
       expect(service.request).not.toHaveBeenCalled()
     })
@@ -558,7 +565,7 @@ describe('GenerationSkill, making things', () => {
       t.plan({})
       const alternatives = recorded
         .filter(m => ['flux-schnell', 'flux-dev'].includes(m.name))
-        .map(m => ({ ...m, taskType: 'text-to-image' as const }))
+        .map(m => toCatalogModel(m)!)
       t.service.request.mockResolvedValue({
         kind: 'incapable',
         reasons: ['that model needs an image.'],
@@ -741,6 +748,7 @@ describe('GenerationSkill, follow-ups', () => {
       const { plan, run } = setup()
       plan({
         taskType: 'text-to-video',
+        specialJob: null,
         modelQuery: 'gemini omni',
         prompt: 'waves',
       })

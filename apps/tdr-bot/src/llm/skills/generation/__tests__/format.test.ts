@@ -2,30 +2,36 @@ import { TaskType } from 'src/generation/generation.types'
 import {
   cleanForReply,
   closestFamilies,
+  fitsWhole,
   formatFamilies,
   formatModels,
   formatNoMatch,
   formatOverview,
   ListedModel,
+  listModels,
   MAX_REPLY_CHARS,
+  renderVoicedListing,
   summariseFamilies,
 } from 'src/llm/skills/generation/format'
 
 const model = (
   name: string,
   costUsd: number,
-  family = 'flux',
   taskType: TaskType = 'text-to-image',
   dynamicPricing = false,
-): ListedModel => ({ name, family, costUsd, dynamicPricing, taskType })
+): ListedModel => ({ name, costUsd, dynamicPricing, taskType })
+
+/** A different word for each number. */
+const letters = (n: number) =>
+  `family${[...String(n)].map(digit => 'abcdefghij'[Number(digit)]).join('')}`
 
 describe('summariseFamilies', () => {
   it('counts each family and orders them cheapest first', () => {
     expect(
       summariseFamilies([
-        model('a', 0.5, 'wan'),
-        model('b', 0.003, 'flux'),
-        model('c', 0.02, 'flux'),
+        model('wan2.7-text-to-image', 0.5),
+        model('flux-dev', 0.003),
+        model('flux-2-dev', 0.02),
       ]),
     ).toEqual([
       { family: 'flux', count: 2, fromUsd: 0.003 },
@@ -39,7 +45,7 @@ describe('formatOverview', () => {
     const text = formatOverview([
       model('a', 0.003),
       model('b', 0.04),
-      model('c', 0.7, 'wan', 'video-to-video'),
+      model('c', 0.7, 'video-to-video'),
     ])
 
     expect(text).toContain('- **text to image**: 2 models, from $0.003')
@@ -59,11 +65,11 @@ describe('formatFamilies', () => {
   it('lists families cheapest first, then how to ask for one', () => {
     const text = formatFamilies(
       [
-        model('a', 0.04, 'seedream'),
-        model('b', 0.003, 'flux'),
-        model('c', 0.02, 'flux'),
+        model('bytedance-seedream-v4', 0.04),
+        model('flux-dev', 0.003),
+        model('flux-2-dev', 0.02),
       ],
-      'text-to-image',
+      { taskType: 'text-to-image' },
     )
 
     expect(text).toContain('3 text to image models')
@@ -75,9 +81,9 @@ describe('formatFamilies', () => {
 
   it('stays under the limit when there are hundreds of families', () => {
     const models = Array.from({ length: 300 }, (_, i) =>
-      model(`m${i}`, i / 1000, `family-number-${i}`),
+      model(`${letters(i)}-image`, i / 1000),
     )
-    const text = formatFamilies(models, 'text-to-image')
+    const text = formatFamilies(models, { taskType: 'text-to-image' })
 
     expect(text.length).toBeLessThanOrEqual(MAX_REPLY_CHARS)
     expect(text).toMatch(/\n- …and \d+ more\n\nask for a family/)
@@ -88,10 +94,10 @@ describe('formatModels', () => {
   it('lists one line per model, cheapest first, with from-prices', () => {
     const text = formatModels(
       [
-        model('wan2.7-video-edit', 0.1, 'wan2.7', 'video-to-video', true),
-        model('ai-captions', 0.03, 'tools', 'video-to-video'),
+        model('wan2.7-video-edit', 0.1, 'video-to-video', true),
+        model('ai-captions', 0.03, 'video-to-video'),
       ],
-      'video-to-video',
+      { taskType: 'video-to-video' },
     )
 
     expect(text.split('\n')).toEqual([
@@ -102,7 +108,12 @@ describe('formatModels', () => {
   })
 
   it('shows each model`s task type when none was asked for', () => {
-    expect(formatModels([model('flux-schnell', 0.003)], null, 'flux')).toBe(
+    expect(
+      formatModels([model('flux-schnell', 0.003)], {
+        taskType: null,
+        query: 'flux',
+      }),
+    ).toBe(
       'models matching "flux":\n- **flux-schnell** (text to image): $0.003',
     )
   })
@@ -112,8 +123,55 @@ describe('formatModels', () => {
       model(`${'long-name-'.repeat(5)}${i}`, i / 100),
     )
 
-    expect(formatModels(models, 'text-to-image').length).toBeLessThanOrEqual(
-      MAX_REPLY_CHARS,
+    expect(
+      formatModels(models, { taskType: 'text-to-image' }).length,
+    ).toBeLessThanOrEqual(MAX_REPLY_CHARS)
+  })
+})
+
+describe('listing notes', () => {
+  it('says how many variants were left out', () => {
+    expect(
+      formatModels([model('seedance-pro-t2v', 0.1, 'text-to-video')], {
+        taskType: 'text-to-video',
+        query: 'seedance',
+        hidden: 12,
+      }),
+    ).toMatch(/\n\n12 more are spicy, intl, vip or fixed-resolution versions\./)
+  })
+
+  it('names the job of a special model listed among others', () => {
+    expect(
+      formatModels(
+        [
+          {
+            ...model('topaz-image-upscale', 0.1, 'image-to-image'),
+            job: 'upscale',
+          },
+        ],
+        { taskType: null, query: 'topaz' },
+      ),
+    ).toContain('- **topaz-image-upscale** (upscale): $0.10')
+  })
+})
+
+describe('renderVoicedListing', () => {
+  const listing = (count: number) =>
+    listModels(
+      Array.from({ length: count }, (_, i) => model(`model-number-${i}`, 1)),
+      { taskType: 'text-to-image' },
+    )
+
+  it('drops the voiced lines before it drops a model', () => {
+    const full = Array.from({ length: 60 }, (_, i) => i + 1)
+      .map(listing)
+      .filter(fitsWhole)
+      .at(-1)!
+    const text = renderVoicedListing(full, 'a'.repeat(250), 'b'.repeat(250))
+
+    expect(text).not.toContain('more')
+    expect(text.split('\n').filter(line => line.startsWith('- '))).toHaveLength(
+      full.items.length,
     )
   })
 })
@@ -145,11 +203,11 @@ describe('closestFamilies', () => {
     expect(closestFamilies(families, 'fluxx')[0].family).toBe('flux-2')
   })
 
-  it('falls back to the biggest families when nothing looks alike', () => {
+  it('names every family when nothing looks alike', () => {
     expect(closestFamilies(families, 'qqqq').map(f => f.family)).toEqual([
-      'wan2.7',
       'flux-2',
       'seedream',
+      'wan2.7',
     ])
   })
 })

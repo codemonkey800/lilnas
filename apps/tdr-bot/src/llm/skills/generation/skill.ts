@@ -6,13 +6,20 @@ import {
 } from '@langchain/core/messages'
 import { Injectable } from '@nestjs/common'
 
+import { SpecialJob } from 'src/generation/catalog/job-labels'
+import {
+  fits,
+  misfitOf,
+  ModelRequest,
+  namesModel,
+  Resolution,
+} from 'src/generation/catalog/model-match'
 import {
   CatalogModel,
   MuapiCatalogService,
 } from 'src/generation/catalog/muapi-catalog.service'
 import {
   GenerationInput,
-  MUAPI_CATEGORY,
   OUTPUT_KIND,
   TaskType,
 } from 'src/generation/generation.types'
@@ -21,7 +28,6 @@ import { GenerationJobsRepository } from 'src/generation/jobs/generation-jobs.re
 import { formatUsd } from 'src/generation/money'
 import {
   describeFields,
-  findAlternatives,
   ModelInputSpec,
   parseInputSpec,
 } from 'src/generation/request/request-builder'
@@ -53,9 +59,12 @@ import {
   cleanForReply,
   closestFamilies,
   DETAILS_UNAVAILABLE_TEXT,
+  fitsWhole,
+  formatCheapestForJob,
   formatDefaultFallback,
   formatDefaultReplaced,
   formatNeedsConfirmation,
+  formatNoFit,
   formatNoMatch,
   formatNoneCapable,
   formatStepBlocked,
@@ -69,13 +78,13 @@ import {
   listIncapable,
   Listing,
   listJobs,
-  listModelNotFound,
   listModels,
   listOverview,
   longUserText,
-  MAX_MODEL_LINES,
   MAX_REPLY_CHARS,
+  MISSING_FRAME_TEXT,
   MISSING_MEDIA_TEXT,
+  MODEL_GONE_TEXT,
   NO_JOBS_TEXT,
   NO_MODELS_TEXT,
   noMatchFacts,
@@ -84,17 +93,18 @@ import {
   PREPARING_TEXT,
   renderListing,
   renderVoicedListing,
+  requestVerb,
+  summariseFamilies,
   taskTypeLabel,
 } from './format'
 import {
   chooseInputs,
   describeCarried,
   describeInput,
-  mediaNeed,
-  misfitOf,
+  placeInputs,
   settleTaskType,
   stripUrls,
-  takesPrompt,
+  suppliedOf,
 } from './inputs'
 import { isNo, isYes, pickCandidate } from './parse'
 import {
@@ -167,8 +177,8 @@ const LIST_NOISE = new Set([
   'all',
 ])
 
-/** Other models offered when the chosen one cannot take the media. */
-const MAX_ALTERNATIVES = 3
+/** Models of other families are offered one by one up to this many. */
+const MAX_OTHERS = 10
 
 /** Newest jobs searched for one to cancel; finished ones can bury a running one. */
 const CANCEL_LOOKBACK = 25
@@ -185,13 +195,53 @@ const NEEDS_MEDIA: ReadonlySet<TaskType> = new Set([
   'video-to-video',
 ])
 
+/** Special jobs that can start from text alone. */
+const FROM_TEXT: ReadonlySet<SpecialJob> = new Set<SpecialJob>([
+  'motion-graphics',
+  'image-set',
+  'long-image',
+])
+
+/** Special jobs that make a video, whatever the plan took them for. */
+const MAKES_VIDEO: ReadonlySet<SpecialJob> = new Set<SpecialJob>([
+  'reference-to-video',
+  'start-end-frame',
+  'motion-control',
+  'face-swap',
+  'motion-graphics',
+])
+
+/** Special jobs whose picture and video are both worked on, never references. */
+const ALL_SOURCES: ReadonlySet<SpecialJob> = new Set<SpecialJob>([
+  'motion-control',
+  'face-swap',
+  'start-end-frame',
+])
+
 /** Planned to work on a picture or video, with none chosen. */
-const lacksMedia = (taskType: TaskType | null, inputs: GenerationInput[]) =>
-  inputs.length === 0 && taskType !== null && NEEDS_MEDIA.has(taskType)
+const lacksMedia = (
+  { taskType, specialJob }: Pick<PlanStep, 'taskType' | 'specialJob'>,
+  inputs: GenerationInput[],
+) =>
+  specialJob === 'start-end-frame'
+    ? inputs.length < 2
+    : inputs.length === 0 &&
+      (specialJob
+        ? !FROM_TEXT.has(specialJob)
+        : taskType !== null && NEEDS_MEDIA.has(taskType))
+
+/** What the catalog is asked for on behalf of a request. */
+const requestOf = ({
+  taskType,
+  specialJob = null,
+  inputs = [],
+}: PendingGeneration): ModelRequest => ({
+  taskType,
+  specialJob,
+  supplied: suppliedOf(inputs),
+})
 
 const REROUTE: SkillOutput = { messages: [], followUp: null, reroute: true }
-
-const normalise = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '')
 
 /** The words of a listing request that can name a model or family. */
 function listingQuery(plan: Plan): string | null {
@@ -243,9 +293,6 @@ const withNoteSay = (say: Say, note?: string): Say =>
 const YES_WORD = /\byes\b/i
 const NO_WORD = /\bno\b/i
 
-const byPriceThenName = (a: CatalogModel, b: CatalogModel) =>
-  a.costUsd - b.costUsd || a.name.localeCompare(b.name)
-
 /** What a listing request comes to: a list to show, or a reply to say. */
 type Found = { kind: 'list'; listing: Listing } | { kind: 'say'; say: Say }
 
@@ -278,6 +325,9 @@ interface ReadyStep {
   fill: Fill
   note?: string
 }
+
+/** A model's fill step, or why it cannot take the request's media after all. */
+type Prepared = { fill: Fill } | { misfit: string }
 
 /** Asks the fill step for a model's field values, again with why on a retry. */
 type Fill = (
@@ -508,49 +558,45 @@ export class GenerationSkill implements Skill {
 
   /** The listing reply; throws when the catalog cannot be loaded. */
   private async listing(plan: Plan): Promise<Found> {
-    const taskType = plan.taskType ?? undefined
-    const query = listingQuery(plan)
-
-    if (!taskType && !query) {
-      return list(listOverview(await this.catalog.list()))
-    }
-
-    const families = await this.catalog.families(taskType)
-    let models = await this.catalog.list({
+    const { taskType, specialJob } = plan
+    const query = listingQuery(plan) ?? undefined
+    const { models, hidden } = await this.catalog.toList({
       taskType,
-      query: query ?? undefined,
+      specialJob,
+      query: query ?? null,
     })
 
-    // Too many to list: a query that is exactly a family's name (the reply to
-    // "ask for a family") narrows to that family, so the user is never sent
-    // back to the same family list.
-    const family = query
-      ? families.find(entry => normalise(entry.family) === normalise(query))
-      : undefined
-    if (models.length > MAX_MODEL_LINES && family) {
-      models = await this.catalog.list({ taskType, family: family.family })
-    }
-    const shownQuery = query ?? undefined
+    if (!taskType && !specialJob && !query) return list(listOverview(models))
 
     if (models.length === 0) {
-      const closest = closestFamilies(families, query ?? '')
+      const all = await this.catalog.toList({
+        taskType,
+        specialJob,
+        query: null,
+      })
+      const closest = closestFamilies(
+        summariseFamilies(all.models),
+        query ?? '',
+      )
       return {
         kind: 'say',
         say: {
           operation: 'generation.noMatch',
-          text: formatNoMatch(plan.taskType, query, closest),
-          facts: noMatchFacts(plan.taskType, query, closest),
+          text: formatNoMatch(taskType, query ?? null, closest),
+          facts: noMatchFacts(taskType, query ?? null, closest),
         },
       }
     }
-    if (models.length <= MAX_MODEL_LINES) {
-      return list(listModels(models, plan.taskType, shownQuery))
-    }
 
+    // every model by name when they fit in a reply, else a shorter overview
+    const scope = { taskType, specialJob, query, hidden }
+    const oneByOne = listModels(models, scope)
+    if (fitsWhole(oneByOne)) return list(oneByOne)
+    if (!taskType && !specialJob) return list(listOverview(models, query))
     return list(
-      taskType
-        ? listFamilies(models, plan.taskType, shownQuery)
-        : listOverview(models, shownQuery),
+      summariseFamilies(models).length > 1
+        ? listFamilies(models, scope)
+        : oneByOne,
     )
   }
 
@@ -576,7 +622,9 @@ export class GenerationSkill implements Skill {
       return REROUTE
     }
 
-    const picked = pickCandidate(text, followUp.candidates)
+    // a new attachment is a new request, whatever model it names
+    const attached = input.media?.some(each => each.origin === 'attachment')
+    const picked = attached ? null : pickCandidate(text, followUp.candidates)
     if (!picked) return REROUTE
 
     const chosen = await this.modelNamed(picked, input, ctx)
@@ -603,8 +651,8 @@ export class GenerationSkill implements Skill {
     const request: PlanStep = plan.steps[0] ?? plan
     const inputs = chooseInputs(request.inputs, available)
     // never run it from text alone: that is paid for and is not what was asked
-    if (lacksMedia(request.taskType, inputs)) {
-      return this.askForMedia(request.taskType, input, ctx)
+    if (lacksMedia(request, inputs)) {
+      return this.askForMedia(request, input, ctx)
     }
     const pending = this.pendingFor(request, inputs, input)
 
@@ -620,10 +668,17 @@ export class GenerationSkill implements Skill {
 
   /** Asks for the media a request is about; nothing is filled or submitted. */
   private askForMedia(
-    taskType: TaskType | null,
+    { taskType, specialJob }: PlanStep,
     input: SkillInput,
     ctx: SkillContext,
   ): Promise<SkillOutput> {
+    if (specialJob === 'start-end-frame') {
+      return this.say(input, ctx, {
+        operation: 'generation.missingMedia',
+        text: MISSING_FRAME_TEXT,
+        require: [/two/i],
+      })
+    }
     return this.say(input, ctx, {
       operation: 'generation.missingMedia',
       text: MISSING_MEDIA_TEXT(
@@ -638,9 +693,19 @@ export class GenerationSkill implements Skill {
     inputs: GenerationInput[],
     input: SkillInput,
   ): PendingGeneration {
-    const taskType = settleTaskType(inputs, request.taskType ?? 'text-to-image')
+    const { specialJob } = request
+    if (specialJob && ALL_SOURCES.has(specialJob)) {
+      inputs = inputs.map(each => ({ ...each, use: 'source' }))
+    }
+    const taskType = settleTaskType(
+      inputs,
+      specialJob && MAKES_VIDEO.has(specialJob)
+        ? 'text-to-video'
+        : (request.taskType ?? 'text-to-image'),
+    )
     return {
       taskType,
+      ...(specialJob ? { specialJob } : {}),
       // The fill step reads this, so a pasted link is taken out of it.
       prompt:
         stripUrls(request.prompt?.trim() || String(input.message.content)) ||
@@ -679,8 +744,8 @@ export class GenerationSkill implements Skill {
     for (const [index, step] of steps.entries()) {
       const inputs = this.stepInputs(step, available, results)
       // only the first step can: a later one takes the step before it
-      if (lacksMedia(step.taskType, inputs)) {
-        return this.askForMedia(step.taskType, input, ctx)
+      if (lacksMedia(step, inputs)) {
+        return this.askForMedia(step, input, ctx)
       }
       const pending = this.pendingFor(step, inputs, input)
 
@@ -702,27 +767,9 @@ export class GenerationSkill implements Skill {
       }
       const { model, note } = chosen
 
-      const misfit = misfitOf(model, pending.inputs ?? [])
-      if (misfit) {
-        const names = (await this.alternativesFor(model, pending, ctx)).map(
-          other => other.name,
-        )
-        const offer =
-          names.length > 0
-            ? ` these could: ${names.join(', ')}. ask again with one of those.`
-            : ''
-        return this.stepBlocked(
-          index,
-          `${model.name} ${misfit}.${offer}`,
-          input,
-          ctx,
-          [model.name, ...names],
-        )
-      }
-
-      let fill: Fill
+      let prepared: Prepared
       try {
-        fill = await this.filler(model, pending, ctx)
+        prepared = await this.prepare(model, pending, ctx)
       } catch (error) {
         ctx.logger.warn({ error, model: model.name }, 'Could not load it')
         return this.stepBlocked(
@@ -733,8 +780,23 @@ export class GenerationSkill implements Skill {
           [model.name],
         )
       }
+      if ('misfit' in prepared) {
+        const { models } = await this.alternativesFor(model, pending, ctx)
+        const names = models.map(other => other.name)
+        const offer =
+          names.length > 0
+            ? ` these could: ${names.join(', ')}. ask again with one of those.`
+            : ''
+        return this.stepBlocked(
+          index,
+          `${model.name} ${prepared.misfit}.${offer}`,
+          input,
+          ctx,
+          [model.name, ...names],
+        )
+      }
 
-      ready.push({ model, pending, fill, note })
+      ready.push({ model, pending, fill: prepared.fill, note })
       results.push({
         ref: `S${index + 1}`,
         kind: OUTPUT_KIND[model.taskType],
@@ -808,31 +870,36 @@ export class GenerationSkill implements Skill {
     query: string | null,
     pending: PendingGeneration,
   ): Promise<StepModel> {
-    if (!query) {
+    if (!query || !namesModel(query)) {
       const found = await this.pickDefault(pending)
       return found.kind === 'model'
         ? found
         : { problem: found.say.text, require: found.say.require?.map(String) }
     }
 
-    const resolution = await this.catalog.resolve(query, pending.taskType)
-    const names = (models: CatalogModel[]) =>
-      models
-        .slice(0, MAX_ALTERNATIVES)
-        .map(model => model.name)
-        .join(', ')
+    const resolution = await this.catalog.resolve(query, requestOf(pending))
+    const names = (models: CatalogModel[]) => models.map(model => model.name)
 
     switch (resolution.kind) {
       case 'exact':
         return { model: resolution.model }
-      case 'ambiguous':
+      case 'ambiguous': {
+        const candidates = names(resolution.candidates)
         return {
-          problem: `"${cleanForReply(query)}" could mean several models: ${names(resolution.candidates)}. ask again with the full name of one.`,
+          problem: `"${cleanForReply(query)}" could mean several models: ${candidates.join(', ')}. ask again with the full name of one.`,
+          require: candidates,
         }
-      case 'none':
-        return {
-          problem: `i couldn't find a model called "${cleanForReply(query)}".${resolution.suggestions.length > 0 ? ` the closest are ${names(resolution.suggestions)}. ask again with one of those.` : ''}`,
-        }
+      }
+      case 'none': {
+        const offered = names(this.offered(resolution))
+        const why = this.whyNone(query, resolution, pending)
+        return offered.length > 0
+          ? {
+              problem: `${why} these can: ${offered.join(', ')}. ask again with one of those.`,
+              require: offered,
+            }
+          : { problem: formatNoFit(why, resolution.others, query) }
+      }
     }
   }
 
@@ -852,10 +919,7 @@ export class GenerationSkill implements Skill {
             }
       case 'incapable': {
         if (result.step === undefined) return null
-        const others = result.alternatives
-          .filter(takesPrompt)
-          .slice(0, MAX_ALTERNATIVES)
-          .map(model => model.name)
+        const others = result.alternatives.map(model => model.name)
         return {
           step: result.step,
           why: `${result.reasons.join('; ')}.${others.length > 0 ? ` these could: ${others.join(', ')}.` : ''}`,
@@ -908,7 +972,7 @@ export class GenerationSkill implements Skill {
     ctx: SkillContext,
   ): Promise<Chosen> {
     try {
-      return query
+      return query && namesModel(query)
         ? await this.resolveQuery(query, pending, input, ctx)
         : await this.defaultModel(pending, input, ctx)
     } catch (error) {
@@ -926,7 +990,7 @@ export class GenerationSkill implements Skill {
     input: SkillInput,
     ctx: SkillContext,
   ): Promise<Chosen> {
-    const resolution = await this.catalog.resolve(query, pending.taskType)
+    const resolution = await this.catalog.resolve(query, requestOf(pending))
 
     switch (resolution.kind) {
       case 'exact':
@@ -949,37 +1013,49 @@ export class GenerationSkill implements Skill {
       case 'none':
         return {
           kind: 'reply',
-          output: await this.notFound(
-            query,
-            resolution.suggestions,
-            input,
-            ctx,
-          ),
+          output: await this.noneFits(query, resolution, pending, input, ctx),
         }
     }
   }
 
-  /** No model by that name; offers the closest ones. */
-  private notFound(
+  /** The models to offer by number when the named one will not do. */
+  private offered({
+    candidates,
+    others,
+  }: Extract<Resolution, { kind: 'none' }>): CatalogModel[] {
+    if (candidates.length > 0) return candidates
+    return others.length <= MAX_OTHERS ? others : []
+  }
+
+  /** Why the name led nowhere. */
+  private whyNone(
     query: string,
-    suggestions: CatalogModel[],
+    { known, misfit }: Extract<Resolution, { kind: 'none' }>,
+    { taskType, specialJob }: PendingGeneration,
+  ): string {
+    if (misfit) return `${misfit.model.name} ${misfit.why}.`
+    return known
+      ? `no "${cleanForReply(query)}" model can ${requestVerb(taskType, specialJob)}.`
+      : MODEL_GONE_TEXT(query)
+  }
+
+  /** The named model does not do this: its family's that do, else who can. */
+  private noneFits(
+    query: string,
+    resolution: Extract<Resolution, { kind: 'none' }>,
+    pending: PendingGeneration,
     input: SkillInput,
     ctx: SkillContext,
   ): Promise<SkillOutput> {
-    if (suggestions.length > 0) {
-      return this.sayList(
-        input,
-        ctx,
-        'generation.modelNotFound',
-        listModelNotFound(query, suggestions),
-      )
+    const why = this.whyNone(query, resolution, pending)
+    const offered = this.offered(resolution)
+    if (offered.length > 0) {
+      return this.sayIncapable([why], offered, 0, pending, input, ctx)
     }
 
-    const listing = listModelNotFound(query, [])
     return this.say(input, ctx, {
       operation: 'generation.modelNotFound',
-      text: renderListing(listing),
-      facts: listing.facts,
+      text: formatNoFit(why, resolution.others, query),
     })
   }
 
@@ -994,37 +1070,44 @@ export class GenerationSkill implements Skill {
       : { kind: 'reply', output: await this.say(input, ctx, found.say) }
   }
 
-  private async pickDefault({
-    taskType,
-    inputs = [],
-  }: PendingGeneration): Promise<Defaulted> {
+  private async pickDefault(pending: PendingGeneration): Promise<Defaulted> {
+    const { taskType, specialJob } = pending
+    const request = requestOf(pending)
     const { defaultModels } = await this.settings.get()
-    const name = defaultModels[taskType]
+    // a default is for the general job only
+    const name = specialJob ? undefined : defaultModels[taskType]
 
     const found = name ? await this.catalog.get(name) : null
-    const misfit = found ? misfitOf(found, inputs) : null
-    if (found && !misfit) return { kind: 'model', model: found }
+    const why = found && misfitOf(found, request)
+    // an unlabelled one was chosen on the admin page, so it is meant
+    if (found && !why && (found.job === null || fits(found, request))) {
+      return { kind: 'model', model: found }
+    }
 
-    const models = (await this.catalog.list({ taskType })).sort(byPriceThenName)
-    const cheapest = models.find(
-      model =>
-        !misfitOf(model, inputs) && (inputs.length === 0 || takesPrompt(model)),
-    )
-
+    const [cheapest] = await this.catalog.fitting(request)
+    if (!cheapest && found && !why) return { kind: 'model', model: found }
+    const misfit = found && (why ?? "isn't made for that")
     if (!cheapest) {
-      const say: Say =
-        found && misfit
-          ? {
-              operation: 'generation.incapable',
-              text: formatNoneCapable(taskType, found.name, misfit),
-              require: [found.name],
-            }
-          : { operation: 'generation.noModels', text: NO_MODELS_TEXT }
+      const { models } = await this.catalog.toList({
+        taskType,
+        specialJob,
+        query: null,
+      })
+      const near = found ?? models[0]
+      const reason = near && (misfitOf(near, request) ?? misfit)
+      const say: Say = reason
+        ? {
+            operation: 'generation.incapable',
+            text: formatNoneCapable(taskType, near.name, reason),
+            require: [near.name],
+          }
+        : { operation: 'generation.noModels', text: NO_MODELS_TEXT }
       return { kind: 'none', say }
     }
 
-    const note =
-      found && misfit
+    const note = specialJob
+      ? formatCheapestForJob(specialJob, cheapest.name)
+      : found && misfit
         ? formatDefaultReplaced(found.name, misfit, cheapest.name)
         : name
           ? formatDefaultFallback(name, cheapest.name)
@@ -1044,7 +1127,10 @@ export class GenerationSkill implements Skill {
         ? { kind: 'model', model }
         : {
             kind: 'reply',
-            output: await this.notFound(name, [], input, ctx),
+            output: await this.say(input, ctx, {
+              operation: 'generation.modelNotFound',
+              text: MODEL_GONE_TEXT(name),
+            }),
           }
     } catch (error) {
       ctx.logger.warn({ error }, 'Could not load the MuAPI catalog')
@@ -1055,33 +1141,22 @@ export class GenerationSkill implements Skill {
     }
   }
 
-  /**
-   * Up to three models that can take the request's media, nearest first; none
-   * when the catalog cannot be loaded.
-   */
+  /** Models that can take the request instead; none when the catalog is down. */
   private async alternativesFor(
     model: CatalogModel,
     pending: PendingGeneration,
     ctx: SkillContext,
-  ): Promise<CatalogModel[]> {
-    const inputs = pending.inputs ?? []
+  ): Promise<{ models: CatalogModel[]; more: number }> {
     try {
-      const models = await this.catalog.list({ taskType: pending.taskType })
-      return findAlternatives(
-        models.filter(other => takesPrompt(other) && !misfitOf(other, inputs)),
-        // The named model may be of another kind than the media makes this.
-        { ...model, category: MUAPI_CATEGORY[pending.taskType] },
-        mediaNeed(inputs),
-        MAX_ALTERNATIVES,
-      )
+      return await this.catalog.alternatives(model.name, requestOf(pending))
     } catch (error) {
       ctx.logger.warn({ error, model: model.name }, 'No alternatives')
-      return []
+      return { models: [], more: 0 }
     }
   }
 
   /**
-   * The model cannot take the chosen media: says why and offers up to three
+   * The model cannot take the chosen media: says why and offers those
    * that can. Picking one carries on with the same request.
    */
   private async offerAlternatives(
@@ -1092,9 +1167,11 @@ export class GenerationSkill implements Skill {
     ctx: SkillContext,
     note?: string,
   ): Promise<SkillOutput> {
+    const { models, more } = await this.alternativesFor(model, pending, ctx)
     return this.sayIncapable(
       [`${model.name} ${misfit}.`],
-      await this.alternativesFor(model, pending, ctx),
+      models,
+      more,
       pending,
       input,
       ctx,
@@ -1106,15 +1183,14 @@ export class GenerationSkill implements Skill {
   private sayIncapable(
     reasons: string[],
     alternatives: CatalogModel[],
+    more: number,
     pending: PendingGeneration | null,
     input: SkillInput,
     ctx: SkillContext,
     note?: string,
     require: string[] = [],
   ): Promise<SkillOutput> {
-    const shown = alternatives.slice(0, MAX_ALTERNATIVES)
-
-    if (shown.length === 0) {
+    if (alternatives.length === 0) {
       const why = reasons.join(' ')
       return this.say(
         input,
@@ -1133,7 +1209,7 @@ export class GenerationSkill implements Skill {
       )
     }
 
-    const listing = listIncapable(reasons, shown)
+    const listing = listIncapable(reasons, alternatives, more)
     return this.sayList(
       input,
       ctx,
@@ -1146,7 +1222,7 @@ export class GenerationSkill implements Skill {
       pending
         ? {
             stage: 'pick_model',
-            candidates: shown.map(model => model.name),
+            candidates: alternatives.map(model => model.name),
             pending,
           }
         : null,
@@ -1164,15 +1240,9 @@ export class GenerationSkill implements Skill {
     ctx: SkillContext,
     note?: string,
   ): Promise<SkillOutput> {
-    const inputs = pending.inputs ?? []
-    const misfit = misfitOf(model, inputs)
-    if (misfit) {
-      return this.offerAlternatives(model, misfit, pending, input, ctx, note)
-    }
-
-    let fill: Fill
+    let prepared: Prepared
     try {
-      fill = await this.filler(model, pending, ctx)
+      prepared = await this.prepare(model, pending, ctx)
     } catch (error) {
       ctx.logger.warn({ error, model: model.name }, 'Could not load the model')
       return this.say(input, ctx, {
@@ -1181,11 +1251,21 @@ export class GenerationSkill implements Skill {
         require: [model.name],
       })
     }
+    if ('misfit' in prepared) {
+      return this.offerAlternatives(
+        model,
+        prepared.misfit,
+        pending,
+        input,
+        ctx,
+        note,
+      )
+    }
 
     let issues: { field: string; message: string }[] | undefined
     for (let attempt = 0; attempt < 2; attempt++) {
       const result = await this.service.request(
-        this.draftFor(model, pending, await fill(issues), input),
+        this.draftFor(model, pending, await prepared.fill(issues), input),
       )
 
       if (result.kind !== 'invalid') {
@@ -1203,34 +1283,35 @@ export class GenerationSkill implements Skill {
   }
 
   /**
-   * The fill step for one request: loads the model's fields.
+   * Places the request's media in the model's own fields, then readies its
+   * fill step. The numbers the prompt may use come from that placement.
    *
    * @throws When the model's schema cannot be loaded.
    */
-  private async filler(
+  private async prepare(
     model: CatalogModel,
     pending: PendingGeneration,
     ctx: SkillContext,
-  ): Promise<Fill> {
+  ): Promise<Prepared> {
+    const inputs = pending.inputs ?? []
     const spec: ModelInputSpec = parseInputSpec(
       await this.catalog.detail(model.name),
     )
-    const fields = spec.fields.filter(
-      field => !field.media && !field.unsupportedMedia,
-    )
-    const allowed = new Set(fields.map(field => field.name))
-    const described = describeFields(spec)
-    // With no image field of its own, the source joins the references' list.
-    const media = describeCarried(
-      pending.inputs ?? [],
-      !spec.fields.some(
-        field =>
-          field.media?.kind === 'image' && !field.media.list && !field.endFrame,
-      ),
-    )
+    const placement = placeInputs(spec, inputs)
+    if (!placement.ok) return { misfit: placement.reasons.join(' and ') }
 
-    return issues =>
-      this.fill(model, described, allowed, pending, media, issues, ctx)
+    const allowed = new Set(
+      spec.fields
+        .filter(field => !field.media && !field.unsupportedMedia)
+        .map(field => field.name),
+    )
+    const described = describeFields(spec)
+    const media = describeCarried(inputs, placement)
+
+    return {
+      fill: issues =>
+        this.fill(model, described, allowed, pending, media, issues, ctx),
+    }
   }
 
   private draftFor(
@@ -1407,7 +1488,8 @@ export class GenerationSkill implements Skill {
       case 'incapable':
         return this.sayIncapable(
           result.reasons,
-          result.alternatives.filter(takesPrompt),
+          result.alternatives,
+          result.more ?? 0,
           pending,
           input,
           ctx,

@@ -3,7 +3,6 @@
  * request uses, what that makes the task, whether a model can take it, and how
  * the fill step hears about it. Pure; nothing here puts a URL in a prompt.
  */
-import type { CatalogModel } from 'src/generation/catalog/muapi-catalog.service'
 import {
   GenerationInput,
   MediaKind,
@@ -11,7 +10,12 @@ import {
   TaskType,
 } from 'src/generation/generation.types'
 import type { GenerationJob } from 'src/generation/jobs/generation-jobs.repository'
-import { mediaCapacityFromList } from 'src/generation/request/request-builder'
+import {
+  ModelInputSpec,
+  placeMedia,
+  Placement,
+  SuppliedMedia,
+} from 'src/generation/request/request-builder'
 
 import type { Plan } from './schemas'
 
@@ -153,60 +157,17 @@ export function settleTaskType(
   return video ? 'text-to-video' : 'text-to-image'
 }
 
-/** How many of each kind the inputs are. */
-export function mediaNeed(
-  inputs: GenerationInput[],
-): Record<MediaKind, number> {
-  const need = { image: 0, video: 0 }
-  for (const input of inputs) need[mediaKind(input)] += 1
-  return need
-}
+/** The inputs as files to place, each standing in by its ref. */
+export const suppliedOf = (inputs: GenerationInput[]): SuppliedMedia[] =>
+  inputs.map(input => ({
+    kind: mediaKind(input),
+    use: input.use ?? 'source',
+    url: input.ref,
+  }))
 
-/** Every request has a prompt, so a model without one would ignore it. */
-export const takesPrompt = (model: CatalogModel) =>
-  model.inputFields.includes('prompt')
-
-/**
- * What does not fit between the model and the inputs, judged from its catalog
- * entry ("takes a video but no reference images"); null when it can take them.
- */
-export function misfitOf(
-  model: CatalogModel,
-  inputs: GenerationInput[],
-): string | null {
-  const capacity = mediaCapacityFromList(model)
-  const videos = inputs.filter(input => mediaKind(input) === 'video')
-  const sourceVideos = videos.filter(input => !isReference(input))
-  const images = inputs.length - videos.length
-  const parts: string[] = []
-
-  if (videos.length > sourceVideos.length) {
-    parts.push('takes no reference videos')
-  }
-  if (sourceVideos.length > Math.min(capacity.video.max, 1)) {
-    parts.push(
-      capacity.video.max === 0 ? 'takes no video' : 'takes only one video',
-    )
-  }
-  if (images > capacity.image.max) {
-    if (capacity.image.max > 0) {
-      const max = capacity.image.max
-      parts.push(`takes at most ${max} image${max === 1 ? '' : 's'}`)
-    } else {
-      parts.push(
-        sourceVideos.length > 0 && capacity.video.max > 0
-          ? 'takes a video but no reference images'
-          : 'takes no images',
-      )
-    }
-  }
-  if (capacity.video.required && sourceVideos.length === 0) {
-    parts.push('needs a video')
-  }
-  if (capacity.image.required && images === 0) parts.push('needs an image')
-
-  return parts.length > 0 ? parts.join(' and ') : null
-}
+/** Where each input goes in the model's request, by its ref. */
+export const placeInputs = (spec: ModelInputSpec, inputs: GenerationInput[]) =>
+  placeMedia(spec, suppliedOf(inputs))
 
 /** A ref, with the file name when it has one that is not a link. */
 const label = (input: GenerationInput) =>
@@ -217,38 +178,41 @@ const label = (input: GenerationInput) =>
     : input.ref
 
 /**
- * What the request carries and in what order, for the fill step. With
- * `sourceInList` the model takes its source image in the same list as the
- * references, so the source is the list's first image. Null without inputs.
+ * What the request carries, for the fill step. Pictures are numbered by the
+ * list `placement` puts them in, which is the order the model sees; one with a
+ * field of its own has no number. Null without inputs.
  */
 export function describeCarried(
   inputs: GenerationInput[],
-  sourceInList: boolean,
+  placement: Extract<Placement, { ok: true }>,
 ): string | null {
-  const videos = inputs.filter(input => mediaKind(input) === 'video')
+  const listed = Object.values(placement.media).find(
+    (value): value is string[] =>
+      Array.isArray(value) &&
+      inputs.some(
+        input => mediaKind(input) === 'image' && value.includes(input.ref),
+      ),
+  )
+  const show = (input: GenerationInput) => {
+    const index = listed?.indexOf(input.ref) ?? -1
+    return index < 0 ? label(input) : `@image${index + 1} is ${label(input)}`
+  }
+  const part = (name: string, items: GenerationInput[]) =>
+    items.length > 0
+      ? [`${name}: ${items.length} (${items.map(show).join(', ')})`]
+      : []
+
   const images = inputs.filter(input => mediaKind(input) === 'image')
-  const sources = images.filter(input => !isReference(input))
-  const references = images.filter(isReference)
-  const parts: string[] = []
-  let next = 1
-  const numbered = (items: GenerationInput[]) =>
-    items.map(input => `@image${next++} is ${label(input)}`).join(', ')
-
-  if (videos.length > 0) {
-    parts.push(
-      `source video: ${videos.length} (${videos.map(label).join(', ')})`,
-    )
-  }
-  if (sources.length > 0) {
-    parts.push(
-      `source image: ${sources.length} (${sourceInList ? numbered(sources) : sources.map(label).join(', ')})`,
-    )
-  }
-  if (references.length > 0) {
-    parts.push(
-      `reference images: ${references.length}, in this order: ${numbered(references)}`,
-    )
-  }
-
+  const parts = [
+    ...part(
+      'source video',
+      inputs.filter(input => mediaKind(input) === 'video'),
+    ),
+    ...part(
+      'source image',
+      images.filter(input => !isReference(input)),
+    ),
+    ...part('reference images', images.filter(isReference)),
+  ]
   return parts.length > 0 ? parts.join('; ') : null
 }

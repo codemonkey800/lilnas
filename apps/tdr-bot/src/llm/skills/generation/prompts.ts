@@ -1,6 +1,7 @@
 import { SystemMessage } from '@langchain/core/messages'
 import dedent from 'dedent'
 
+import { SPECIAL_JOB_INFO } from 'src/generation/catalog/job-labels'
 import {
   describeMedia,
   type MessageMedia,
@@ -41,6 +42,10 @@ export function describeAttachments(
   return lines.length > 0 ? lines.join('\n') : null
 }
 
+const SPECIAL_JOB_LINES = Object.entries(SPECIAL_JOB_INFO)
+  .map(([job, info]) => `- "${job}": ${info}.`)
+  .join('\n')
+
 /**
  * System prompt for the plan step; `attached` is {@link describeAttachments}
  * and `available` one line per image or video the request could use.
@@ -74,7 +79,11 @@ export function buildPlanPrompt(
     - "video-to-video": edit, restyle or extend a video (an attached or linked video).
     Pick from the attachments and the wording. With no attachment, "make a picture of" is text-to-image and "make a video of" is text-to-video. For "list_models", "image models" means text-to-image, "image edit models" image-to-image, "video models" text-to-video, "video edit models" video-to-video and "animation models" image-to-video; use null when the user asks about every kind or does not say.
 
-    modelQuery: the model as the user named it, word for word ("flux schnell", "wan 2.7"). Null when no model was named. Never guess or complete a name.
+    specialJob, only for "generate" and "list_models": null for ordinary making, editing, restyling and animating, which is almost every request. Set it only when the user asks for exactly one of these jobs:
+    ${SPECIAL_JOB_LINES}
+    A described change is an ordinary edit ("make it look like a painting", "put a hat on it", "change the background to a beach"), not "effects" or "remove-background". Set taskType as well, by what goes in and what comes out.
+
+    modelQuery: the model as the user named it, word for word, with the same spaces and dashes ("flux schnell", "wan 2.7", "nano-banana"). Null when no model was named. Never guess, complete or tidy a name.
 
     prompt: for "generate", what to make or the edit to apply, in the user's own words, without the model name or the size and length settings. Null for every other intent.
 
@@ -89,13 +98,14 @@ export function buildPlanPrompt(
     inputs: the images and videos to work from, taken from the available inputs below, as { "ref": "<ref from the list>", "use": "source" or "reference" }. An empty list for a new image or video from text alone, and for every intent other than "generate". Only use refs that are in the list.
     - "source": the thing being edited or animated.
     - "reference": a picture to borrow a person, object or style from.
+    - A video that starts on one picture and ends on another has two sources: the first frame, then the last frame.
     - With nothing attached, "this", "it" and "that one" mean the replied-to message (its R refs) or, when it is not a reply, the most recent result (P1).
 
-    steps: almost always an empty list, because most requests are one step. A chain is only for a message that names two or more results in order, where a later one is made from an earlier one ("generate an image of a knight, then animate it", "make this photo a cartoon and then turn it into a 5 second video"). Then list every step in order, each as { "taskType", "modelQuery", "prompt", "options", "inputs" } holding only what belongs to that step, with the rules above.
+    steps: almost always an empty list, because most requests are one step. A chain is only for a message that names two or more results in order, where a later one is made from an earlier one ("generate an image of a knight, then animate it", "make this photo a cartoon and then turn it into a 5 second video"). Then list every step in order, each as { "taskType", "specialJob", "modelQuery", "prompt", "options", "inputs" } holding only what belongs to that step, with the rules above.
     - A step's inputs may also use "S1" or "S2": the result of step 1 or step 2, as in { "ref": "S1", "use": "source" }. "then animate it" is an "image-to-video" step with S1 as its source.
     - Getting a video from a link is not a step: the link is an input of the step that uses it.
     - Several versions of one thing are count, not steps.
-    - When steps is not empty, set the top-level taskType, modelQuery and prompt to null and inputs to an empty list.
+    - When steps is not empty, set the top-level taskType, specialJob, modelQuery and prompt to null and inputs to an empty list.
     - List every step the user asked for, even if there are more than three.
 
     Earlier messages are context only; plan the latest message.${attachedBlock}${availableBlock}

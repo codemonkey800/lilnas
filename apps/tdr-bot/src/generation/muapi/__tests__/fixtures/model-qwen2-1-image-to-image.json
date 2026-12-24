@@ -1,0 +1,184 @@
+{
+  "name": "qwen2-1-image-to-image",
+  "description": "Qwen 2.1 Image to Image edits and recombines up to 10 reference images from a text prompt, with an optional inpainting mask for precise local edits.",
+  "category": "Image to Image",
+  "family": "qwen2-1",
+  "group_of": "image",
+  "domain": "ai",
+  "cost": 0.03,
+  "cost_currency": "USD",
+  "sale": null,
+  "cost_strategy": "qwen2-1-image-cost",
+  "dynamic_pricing": true,
+  "endpoint": "/api/v1/qwen2-1-image-to-image",
+  "endpoint_url": "qwen2-1-image-to-image",
+  "is_enabled": 1,
+  "is_coming_soon": false,
+  "input_fields": [
+    "prompt",
+    "images_list",
+    "mask_url",
+    "aspect_ratio",
+    "resolution",
+    "background",
+    "output_format",
+    "enhance_prompt",
+    "seed"
+  ],
+  "required_fields": ["images_list", "prompt"],
+  "estimate_endpoint": "/api/v1/models/qwen2-1-image-to-image/estimate-cost",
+  "input_schema": {
+    "schemas": {
+      "input_data": {
+        "x-order-properties": [
+          "prompt",
+          "images_list",
+          "mask_url",
+          "aspect_ratio",
+          "resolution",
+          "background",
+          "output_format",
+          "enhance_prompt",
+          "seed"
+        ],
+        "type": "object",
+        "title": "BaseInput",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "title": "Prompt",
+            "name": "prompt",
+            "description": "The prompt describing the result you want. When mask_url is supplied, describe what should be generated inside the white area of the mask.",
+            "examples": [
+              "Replace the backpack in the first image with the colour scheme from the second image, and leave everything else unchanged"
+            ]
+          },
+          "images_list": {
+            "description": "Reference images, given as an array of 1 to 10 URLs. Order matters when the prompt refers to 'the first image', 'the second image'.",
+            "field": "images_list",
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "Input Images",
+            "name": "images_list",
+            "examples": [
+              "https://d3adwkbyhxyrtq.cloudfront.net/ai-images/186/712345784292/4a8c5c70-abcc-4920-873e-b0e219986453.jpg"
+            ],
+            "default": [],
+            "limitWhenFieldPresent": "mask_url",
+            "conditionalMaxItems": 1,
+            "minItems": 1,
+            "maxItems": 10
+          },
+          "mask_url": {
+            "type": "string",
+            "format": "uri",
+            "field": "image",
+            "title": "Mask URL",
+            "name": "mask_url",
+            "description": "Optional inpainting mask (white = area to change, black = kept unchanged). Upload a mask with exactly one reference image; transparent backgrounds are not supported in mask mode."
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "title": "Aspect Ratio",
+            "name": "aspect_ratio",
+            "description": "Output aspect ratio. Defaults to the first reference image's ratio. Ignored in local-edit mode.",
+            "enum": [
+              "auto",
+              "1:1",
+              "4:3",
+              "3:4",
+              "3:2",
+              "2:3",
+              "16:9",
+              "9:16",
+              "21:9",
+              "9:21"
+            ],
+            "default": "auto"
+          },
+          "resolution": {
+            "type": "string",
+            "title": "Resolution",
+            "name": "resolution",
+            "description": "Output resolution tier. 1K is the faster option; 2K produces four times the pixels and takes longer.",
+            "enum": ["1K", "2K"],
+            "default": "1K"
+          },
+          "background": {
+            "type": "string",
+            "title": "Background",
+            "name": "background",
+            "description": "Background type. Transparent outputs a PNG or WebP with a real alpha channel and cannot be used with JPEG.",
+            "enum": ["opaque", "transparent"],
+            "default": "opaque"
+          },
+          "output_format": {
+            "type": "string",
+            "title": "Output Format",
+            "name": "output_format",
+            "description": "Output image format. jpeg has no alpha channel and cannot be combined with a transparent background.",
+            "enum": ["png", "webp", "jpeg"],
+            "default": "png"
+          },
+          "enhance_prompt": {
+            "type": "boolean",
+            "title": "Enhance Prompt",
+            "name": "enhance_prompt",
+            "description": "Rewrites the prompt into a fuller scene description before generating, which noticeably improves quality. Ignored in local-edit mode.",
+            "default": true
+          },
+          "seed": {
+            "type": "integer",
+            "title": "Seed",
+            "name": "seed",
+            "description": "The random seed. Omit it to generate with a random seed.",
+            "minValue": 0,
+            "maxValue": 2147483647
+          }
+        },
+        "required": ["images_list", "prompt"],
+        "endpoint_url": "qwen2-1-image-to-image"
+      },
+      "output_data": {
+        "type": "object",
+        "properties": {
+          "image": {
+            "type": "string",
+            "title": "Image",
+            "description": "Generated image URL",
+            "examples": ["https://s3.amazonaws.com/output.png"]
+          }
+        },
+        "title": "Qwen21ImageToImageOutput",
+        "required": ["image"]
+      }
+    }
+  },
+  "output_schema": {
+    "schemas": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "title": "request_id",
+          "type": "string",
+          "description": "prediction request_id"
+        },
+        "status": {
+          "title": "status",
+          "type": "string",
+          "description": "prediction status"
+        },
+        "output": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uri"
+          },
+          "description": "Generated image URLs."
+        }
+      }
+    }
+  }
+}

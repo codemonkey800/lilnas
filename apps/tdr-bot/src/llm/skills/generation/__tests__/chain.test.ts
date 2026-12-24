@@ -22,6 +22,24 @@ jest.mock('nanoid', () => {
   return { nanoid: () => `n${++n}` }
 })
 
+// The harness's models have made-up names, so they are labelled here.
+jest.mock('src/generation/catalog/job-labels', () => {
+  const actual = jest.requireActual<
+    typeof import('src/generation/catalog/job-labels')
+  >('src/generation/catalog/job-labels')
+  const jobs: Record<string, ReturnType<typeof actual.jobOf>> = {
+    img: 'text-to-image',
+    anim: 'image-to-video',
+    restyle: 'video-to-video',
+    swap: 'video-to-video',
+  }
+  return {
+    ...actual,
+    jobOf: (model: Parameters<typeof actual.jobOf>[0]) =>
+      jobs[model.name] ?? actual.jobOf(model),
+  }
+})
+
 const OPTIONS: Plan['options'] = {
   aspectRatio: null,
   durationSeconds: null,
@@ -31,6 +49,7 @@ const OPTIONS: Plan['options'] = {
 
 const step = (over: Partial<PlanStep> = {}): PlanStep => ({
   taskType: 'text-to-image',
+  specialJob: null,
   modelQuery: null,
   prompt: 'a knight',
   options: OPTIONS,
@@ -53,6 +72,7 @@ const RESTYLE = step({
 const plan = (steps: PlanStep[], over: Partial<Plan> = {}): Plan => ({
   intent: 'generate',
   taskType: null,
+  specialJob: null,
   modelQuery: null,
   prompt: null,
   listQuery: null,
@@ -209,7 +229,7 @@ describe('GenerationSkill, a chained request', () => {
     [
       'gives its model media it cannot take',
       { ...ANIMATE, modelQuery: 'img' },
-      'img takes no images. these could: anim.',
+      'img makes images, not videos. these can: anim.',
     ],
   ])('starts nothing when a step %s', async (_name, second, why) => {
     const { h, run } = setup(plan([step(), second]))
@@ -235,6 +255,7 @@ describe('GenerationSkill, a chained request', () => {
     }
     const SWAP = step({
       taskType: 'video-to-video',
+      specialJob: null,
       modelQuery: 'restyle',
       prompt: 'replace the person with the robot',
       inputs: [
@@ -263,7 +284,7 @@ describe('GenerationSkill, a chained request', () => {
       const output = await run('make a robot, then put it in this video')
 
       expect(output.text).toBe(
-        `${why} these could: swap. ask again with one of those.`,
+        `${why} these can: swap. ask again with one of those.`,
       )
       expect(output.followUp).toBeNull()
       expect(h.jobs.rows.size).toBe(0)
@@ -271,7 +292,12 @@ describe('GenerationSkill, a chained request', () => {
 
     it('keeps the plain reason when the alternatives cannot be listed', async () => {
       const { h, run } = swapSetup()
-      jest.spyOn(h.catalog, 'list').mockRejectedValue(new Error('down'))
+      const restyle = (await h.catalog.get('restyle'))!
+      // its list entry looked fine; the schema says otherwise
+      jest
+        .spyOn(h.catalog, 'resolve')
+        .mockResolvedValue({ kind: 'exact', model: restyle })
+      jest.spyOn(h.catalog, 'alternatives').mockRejectedValue(new Error('down'))
 
       const output = await run('make a robot, then put it in this video')
 

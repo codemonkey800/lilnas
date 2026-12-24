@@ -53,7 +53,7 @@ import {
 } from 'src/generation/muapi/muapi.client'
 import { GenerationPollerService } from 'src/generation/poller/generation-poller.service'
 import { GenerationPrepareService } from 'src/generation/prepare/generation-prepare.service'
-import { mediaCapacityFromList } from 'src/generation/request/request-builder'
+import { placeMedia } from 'src/generation/request/request-builder'
 import {
   GenerationDraft,
   GenerationService,
@@ -706,7 +706,12 @@ describeLive('generation, end to end (MuAPI sandbox, Postgres, MinIO)', () => {
       for (const model of result.alternatives) {
         expect(model.name).not.toBe(IMAGE_EDIT_MODEL)
         expect(model.taskType).toBe('image-to-image')
-        expect(mediaCapacityFromList(model).image.max).toBeGreaterThanOrEqual(2)
+        expect(
+          placeMedia(model.spec, [
+            { kind: 'image', use: 'source', url: 'a' },
+            { kind: 'image', use: 'reference', url: 'b' },
+          ]).ok,
+        ).toBe(true)
       }
       expect(await jobs.list({ userId, limit: 10 })).toHaveLength(0)
     },

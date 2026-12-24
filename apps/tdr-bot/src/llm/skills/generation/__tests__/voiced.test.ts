@@ -54,6 +54,7 @@ const PERSONALITY = new SystemMessage('you are tdr bot, a bit of a menace')
 const PLAN: Plan = {
   intent: 'list_models',
   taskType: null,
+  specialJob: null,
   modelQuery: null,
   prompt: null,
   listQuery: null,
@@ -97,12 +98,15 @@ const input = (text: string, extra: Partial<SkillInput> = {}): SkillInput => ({
   ...extra,
 })
 
+/** A family name for each number: "fama", "famb", ... */
+const word = (n: number) =>
+  `fam${[...String(n)].map(digit => 'abcdefghij'[Number(digit)]).join('')}`
+
 /** `count` text-to-image models across `families` families. */
 const manyModels = (count: number, families: number): MuapiModel[] =>
   Array.from({ length: count }, (_, i) => ({
     ...recorded.find(model => model.name === 'flux-schnell')!,
-    name: `family-${i % families}-image-${i}`,
-    family: `family-${i % families}`,
+    name: `${word(i % families)}-text-to-image-${i}`,
     costUsd: (i + 1) / 1000,
   }))
 
@@ -193,7 +197,10 @@ describe('provider words in a listing query', () => {
       llm.script('generation.listing', { intro: 'here', outro: 'enjoy' })
 
       const result = await run(text)
-      const everyModel = await catalog.list({ taskType })
+      const { models: everyModel } = await catalog.toList({
+        taskType,
+        query: null,
+      })
 
       expect(everyModel.length).toBeGreaterThan(0)
       expect(bullets(textOf(result))).toHaveLength(everyModel.length)
@@ -212,7 +219,7 @@ describe('provider words in a listing query', () => {
 
 describe('a listing reply', () => {
   it('is a bullet list, cheapest first, with every family and price', async () => {
-    const { llm, plan, run } = setup(manyModels(40, 3))
+    const { llm, plan, run } = setup(manyModels(60, 3))
     plan({ taskType: 'text-to-image' })
     llm.script('generation.listing', {
       intro: 'ooh, a lot of choices.',
@@ -225,9 +232,9 @@ describe('a listing reply', () => {
       [
         'ooh, a lot of choices.',
         '',
-        '- **family-0**: 14 models, from $0.001',
-        '- **family-1**: 13 models, from $0.002',
-        '- **family-2**: 13 models, from $0.003',
+        '- **fama**: 20 models, from $0.001',
+        '- **famb**: 20 models, from $0.002',
+        '- **famc**: 20 models, from $0.003',
         '',
         'ask for a family and i will dig in.',
       ].join('\n'),
@@ -260,11 +267,11 @@ describe('a listing reply', () => {
     expect(text.length).toBeLessThanOrEqual(MAX_REPLY_CHARS)
     expect(shown.length).toBeGreaterThan(10)
     expect(text).toContain(`\n- …and ${300 - shown.length} more\n\npick one.`)
-    expect(text.startsWith('wow.\n\n- **family-0**')).toBe(true)
+    expect(text.startsWith('wow.\n\n- **fama**')).toBe(true)
   })
 
   it('keeps the list when the lead-in is long', async () => {
-    const { llm, plan, run } = setup(manyModels(40, 3))
+    const { llm, plan, run } = setup(manyModels(60, 3))
     plan({ taskType: 'text-to-image' })
     llm.script('generation.listing', {
       intro: 'blah '.repeat(2000),
@@ -278,13 +285,13 @@ describe('a listing reply', () => {
   })
 
   it('falls back to the fixed lead-in and closing when they come back blank', async () => {
-    const { llm, plan, run } = setup(manyModels(40, 3))
+    const { llm, plan, run } = setup(manyModels(60, 3))
     plan({ taskType: 'text-to-image' })
     llm.script('generation.listing', { intro: ' ', outro: '' })
 
     const text = textOf(await run('image models'))
 
-    expect(text.startsWith('40 text to image models, by family')).toBe(true)
+    expect(text.startsWith('60 text to image models, by family')).toBe(true)
     expect(text.endsWith('ask for a family to see its models.')).toBe(true)
   })
 })
@@ -326,7 +333,7 @@ describe('the voiced cases', () => {
         return 'banana models?'
       },
       facts:
-        /No text to image models matching <user_text>banana<\/user_text> were found\. The closest families are: .+/,
+        /No text to image models matching <user_text>banana<\/user_text> were found\. Families to try instead: .+/,
       fallback: /^i couldn't find any text to image models matching "banana"/,
       voiced: 'nothing for banana, sorry. try flux or wan',
     },
@@ -754,7 +761,7 @@ describe('what a reply call is sent', () => {
   })
 
   it('sayList() sends the same: history, prompt, notes, then the facts and the user message', async () => {
-    const t = setup(manyModels(40, 3))
+    const t = setup(manyModels(60, 3))
     t.prompts.getStyleNote.mockReturnValue(STYLE)
     t.plan({ taskType: 'text-to-image' })
     t.llm.script('generation.listing', { intro: 'hi', outro: 'bye' })
@@ -770,7 +777,7 @@ describe('what a reply call is sent', () => {
       '"heck yeah all"',
     )
     const last = String(call.messages[call.messages.length - 1].content)
-    expect(last).toContain('There are 40')
+    expect(last).toContain('There are 60')
     expect(last).toContain(
       "The user's message: <user_text>what image models are available?</user_text>",
     )

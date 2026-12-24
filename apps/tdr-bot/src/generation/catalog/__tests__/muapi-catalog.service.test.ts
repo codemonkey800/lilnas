@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common'
 
+import type { ModelRequest } from 'src/generation/catalog/model-match'
 import {
   CATALOG_TTL_MS,
   CatalogModel,
@@ -54,6 +55,8 @@ const setup = (models: MuapiModel[] = recorded) => {
   }
 }
 
+const REQUEST: ModelRequest = { taskType: 'text-to-image' }
+
 const names = (models: CatalogModel[]) => models.map(model => model.name)
 
 describe('MuapiCatalogService', () => {
@@ -102,7 +105,7 @@ describe('MuapiCatalogService', () => {
       expect(listed).toHaveLength(recorded.length - 5)
     })
 
-    it('filters by task type, family and query, sorted by family then price', async () => {
+    it('filters by task type, sorted by family then price', async () => {
       const { service } = setup()
 
       expect(names(await service.list({ taskType: 'text-to-image' }))).toEqual([
@@ -114,41 +117,6 @@ describe('MuapiCatalogService', () => {
         'bytedance-seedream-v4',
         'z-image-turbo',
       ])
-      expect(names(await service.list({ family: 'FLUX-2' }))).toEqual([
-        'flux-2-klein-4b-turbo-edit',
-        'flux-2-dev',
-        'flux-2-flex',
-      ])
-      expect(
-        names(await service.list({ family: 'wan2.2', query: 'video' })),
-      ).toEqual(['wan2.2-5b-fast-t2v'])
-    })
-
-    it('matches the query against name, family and description words', async () => {
-      const { service } = setup()
-      const wan = await service.list({ query: 'wan edit' })
-
-      expect(names(wan)).toEqual(
-        expect.arrayContaining([
-          'wan2.7-video-edit',
-          'happywan-prime-video-edit',
-        ]),
-      )
-      expect(names(await service.list({ query: 'schnell' }))).toEqual([
-        'flux-schnell',
-      ])
-
-      const withDescription = recorded.find(
-        model => model.name === 'z-image-turbo',
-      ) as MuapiModel
-      const described = setup([
-        { ...withDescription, description: 'A moonlit lagoon painter' },
-      ])
-
-      expect(names(await described.service.list({ query: 'lagoon' }))).toEqual([
-        'z-image-turbo',
-      ])
-      expect(await service.list({ query: 'banana unicorn' })).toEqual([])
     })
   })
 
@@ -169,7 +137,11 @@ describe('MuapiCatalogService', () => {
     it('shares one fetch between concurrent callers', async () => {
       const { service, client } = setup()
 
-      await Promise.all([service.list(), service.list(), service.resolve('x')])
+      await Promise.all([
+        service.list(),
+        service.list(),
+        service.fitting(REQUEST),
+      ])
 
       expect(client.listModels).toHaveBeenCalledTimes(1)
     })
@@ -303,175 +275,142 @@ describe('MuapiCatalogService', () => {
     })
   })
 
-  describe('resolve', () => {
-    it('treats names that normalise equal as exact, whatever the task type', async () => {
-      const { service } = setup()
+  // The matching itself is tested in model-match.test.ts.
+  it('resolves, fits, offers and lists from the cached catalog', async () => {
+    const { service, client } = setup()
 
-      for (const query of [
-        'happy wan prime video edit',
-        'HappyWan-Prime-Video-Edit',
-        'happywan prime videoedit',
-      ]) {
-        const result = await service.resolve(query, 'text-to-image')
-
-        expect(result).toMatchObject({
-          kind: 'exact',
-          model: { name: 'happywan-prime-video-edit' },
-        })
-      }
+    expect(await service.resolve('flux schnell', REQUEST)).toMatchObject({
+      kind: 'exact',
+      model: { name: 'flux-schnell' },
     })
+    expect(names(await service.fitting(REQUEST))[0]).toBe('flux-schnell')
+    expect(
+      names((await service.alternatives('flux-dev', REQUEST)).models),
+    ).toContain('flux-schnell')
+    expect(
+      names(
+        (await service.toList({ taskType: 'text-to-image', query: 'flux 2' }))
+          .models,
+      ),
+    ).toEqual(['flux-2-dev', 'flux-2-flex'])
+    expect(client.listModels).toHaveBeenCalledTimes(1)
+  })
 
-    it('lets a query that is a model name win over any scoring', async () => {
-      const { service } = setup()
+  describe('loading every schema', () => {
+    const cheap = detailOf('nano-banana-3-edit-cheap')
+    const listed = recorded.length - 5
+    /** A schema for every model: its own when recorded, else none. */
+    const anyDetail = async (name: string) =>
+      name in modelDetailResponses
+        ? detailOf(name as keyof typeof modelDetailResponses)
+        : {
+            ...recorded.find(model => model.name === name)!,
+            properties: {},
+            required: [],
+          }
 
-      // "flux-dev" would otherwise be ambiguous with flux-krea-dev and flux-2-dev.
-      expect(await service.resolve('flux-dev', 'image-to-image')).toMatchObject(
-        { kind: 'exact', model: { name: 'flux-dev' } },
-      )
-    })
+    const specOf = async (service: MuapiCatalogService, name: string) =>
+      (await service.get(name))!.spec.fields
 
-    it('prefers the literal name when several names normalise equal', async () => {
-      const flux = recorded.find(
-        model => model.name === 'flux-dev',
-      ) as MuapiModel
-      const { service } = setup([...recorded, { ...flux, name: 'fluxdev' }])
-
-      expect(await service.resolve('fluxdev')).toMatchObject({
-        kind: 'exact',
-        model: { name: 'fluxdev' },
-      })
-    })
-
-    it('calls "wan video edit" ambiguous between the wan edit models, best first', async () => {
-      const { service } = setup()
-      const result = await service.resolve('wan video edit')
-
-      expect(result.kind).toBe('ambiguous')
-      if (result.kind !== 'ambiguous') return
-      expect(names(result.candidates)).toEqual([
-        'wan2.7-video-edit',
-        'happywan-prime-video-edit',
-      ])
-    })
-
-    it('resolves "flux schnell" to flux-schnell', async () => {
-      const { service } = setup()
-
-      expect(await service.resolve('flux schnell')).toMatchObject({
-        kind: 'exact',
-        model: { name: 'flux-schnell', taskType: 'text-to-image' },
-      })
-    })
-
-    it('resolves "happy horse video edit" to happy-horse-1.1-video-edit', async () => {
-      const { service } = setup()
-
-      expect(await service.resolve('happy horse video edit')).toMatchObject({
-        kind: 'exact',
-        model: { name: 'happy-horse-1.1-video-edit' },
-      })
-    })
-
-    it('answers none with the cheapest models as suggestions when nothing matches', async () => {
-      const { service } = setup()
-
-      expect(await service.resolve('banana unicorn')).toEqual({
-        kind: 'none',
-        suggestions: expect.any(Array),
+    it('starts at bootstrap without holding it up, ten at a time', async () => {
+      const { service, client } = setup()
+      let open = 0
+      let most = 0
+      client.getModel.mockImplementation(async name => {
+        most = Math.max(most, ++open)
+        await flush()
+        open -= 1
+        return anyDetail(name)
       })
 
-      const any = await service.resolve('banana unicorn')
-      const video = await service.resolve('banana unicorn', 'text-to-video')
+      expect(service.onApplicationBootstrap()).toBeUndefined()
+      expect(client.getModel).not.toHaveBeenCalled()
 
-      expect(any.kind === 'none' && names(any.suggestions)).toEqual([
-        'flux-schnell',
-        'z-image-turbo',
-        'flux-2-klein-4b-turbo-edit',
-      ])
-      expect(video.kind === 'none' && names(video.suggestions)).toEqual([
-        'wan2.2-5b-fast-t2v',
-        'grok-imagine-text-to-video',
-        'flux-3-text-to-video',
-      ])
+      for (let i = 0; i < 20; i++) await flush()
+      expect(client.getModel).toHaveBeenCalledTimes(listed)
+      expect(most).toBe(10)
     })
 
-    it('answers none with no suggestions when the catalog is empty', async () => {
-      const { service } = setup([])
+    it('goes by the schema once it has loaded, and the list entry before', async () => {
+      const { service } = setup([...recorded, cheap])
+      const list = async () =>
+        (await specOf(service, cheap.name)).find(f => f.name === 'images_list')
 
-      expect(await service.resolve('anything')).toEqual({
-        kind: 'none',
-        suggestions: [],
+      expect(await list()).toMatchObject({ type: 'unknown', required: true })
+      expect((await list())?.maxItems).toBeUndefined()
+      await service.detail(cheap.name)
+      expect(await list()).toMatchObject({ type: 'array', maxItems: 14 })
+    })
+
+    it('falls back to the list entry for a schema that failed, and tries it again', async () => {
+      const { service, client, advance } = setup()
+      let down = true
+      client.getModel.mockImplementation(async name => {
+        if (down && name === 'wan2.7-video-edit') throw new Error('down')
+        return anyDetail(name)
       })
+      const images = async () =>
+        (await specOf(service, 'wan2.7-video-edit')).find(
+          f => f.name === 'images_list',
+        )
+
+      service.onApplicationBootstrap()
+      for (let i = 0; i < 20; i++) await flush()
+      expect((await images())?.maxItems).toBeUndefined()
+
+      down = false
+      advance(REFRESH_RETRY_MS)
+      await images()
+      for (let i = 0; i < 20; i++) await flush()
+      expect((await images())?.maxItems).toBe(3)
+      // only the one that failed was fetched again
+      expect(client.getModel).toHaveBeenCalledTimes(listed + 1)
     })
 
-    it('breaks a tie with the cheaper model first and lists 2 to 5 candidates', async () => {
-      const { service } = setup()
-      const result = await service.resolve('flux 2')
+    it('loads them again with the list', async () => {
+      const { service, client, advance } = setup()
+      client.getModel.mockImplementation(anyDetail)
+      service.onApplicationBootstrap()
+      for (let i = 0; i < 20; i++) await flush()
 
-      expect(result.kind).toBe('ambiguous')
-      if (result.kind !== 'ambiguous') return
-      // flux-2-dev and flux-2-flex score the same; dev costs less.
-      expect(names(result.candidates).slice(0, 2)).toEqual([
-        'flux-2-dev',
-        'flux-2-flex',
-      ])
-      expect(result.candidates.length).toBeGreaterThanOrEqual(2)
-      expect(result.candidates.length).toBeLessThanOrEqual(5)
+      advance(CATALOG_TTL_MS)
+      await service.list()
+      for (let i = 0; i < 20; i++) await flush()
 
-      const broad = await service.resolve('video')
-      expect(broad.kind === 'ambiguous' && broad.candidates).toHaveLength(5)
+      expect(client.getModel).toHaveBeenCalledTimes(listed * 2)
     })
 
-    it('prefers models of the given task type', async () => {
-      const { service } = setup()
-      const plain = await service.resolve('flux 3')
-      const typed = await service.resolve('flux 3', 'text-to-video')
+    it('survives MuAPI being down at startup', async () => {
+      const { service, client } = setup()
+      client.listModels.mockRejectedValueOnce(new Error('down'))
+      client.getModel.mockImplementation(anyDetail)
 
-      expect(plain.kind === 'ambiguous' && plain.candidates[0].name).toBe(
-        'flux-3-video-extend',
-      )
-      expect(typed.kind === 'ambiguous' && typed.candidates[0].name).toBe(
-        'flux-3-text-to-video',
-      )
-    })
-
-    it('does not exclude other task types when one is preferred', async () => {
-      const { service } = setup()
-
-      expect(
-        await service.resolve('flux schnell', 'text-to-video'),
-      ).toMatchObject({ kind: 'exact', model: { name: 'flux-schnell' } })
+      service.onApplicationBootstrap()
+      await flush()
+      expect(await service.list()).not.toHaveLength(0)
+      for (let i = 0; i < 20; i++) await flush()
+      expect(client.getModel).toHaveBeenCalledTimes(listed)
     })
   })
 
-  describe('families', () => {
-    it('counts models per family with the lowest price, sorted by family', async () => {
-      const { service } = setup()
-      const families = await service.families('text-to-image')
+  describe('models that need something the bot cannot supply', () => {
+    const needsJob: MuapiModel = {
+      ...recorded.find(model => model.name === 'qwen-image-edit')!,
+      name: 'midjourney-remix',
+      inputFields: ['request_id'],
+      requiredFields: ['request_id'],
+    }
 
-      expect(families).toEqual([
-        { family: 'flux', count: 3, fromUsd: 0.003 },
-        { family: 'flux-2', count: 2, fromUsd: 0.015 },
-        { family: 'seedream', count: 1, fromUsd: 0.04 },
-        { family: 'z-image', count: 1, fromUsd: 0.007 },
-      ])
-    })
+    it('are found by name but never listed or suggested', async () => {
+      const { service } = setup([...recorded, needsJob])
 
-    it('spans every task type without one', async () => {
-      const { service } = setup()
-      const families = await service.families()
-
-      expect(families.find(entry => entry.family === 'flux-2')).toEqual({
-        family: 'flux-2',
-        count: 3,
-        fromUsd: 0.0078,
+      expect(names(await service.list())).not.toContain('midjourney-remix')
+      expect((await service.get('midjourney-remix'))?.name).toBe(
+        'midjourney-remix',
+      )
+      expect(await service.resolve('midjourney remix', REQUEST)).toMatchObject({
+        kind: 'none',
       })
-      expect(families.find(entry => entry.family === 'gemini-omni')).toEqual({
-        family: 'gemini-omni',
-        count: 5,
-        fromUsd: 0.56,
-      })
-      expect(families.some(entry => entry.family === 'meshy')).toBe(false)
     })
   })
 })

@@ -13,12 +13,11 @@ import {
   buildBody,
   describeFields,
   type FieldSpec,
-  findAlternatives,
-  mediaCapacity,
-  mediaCapacityFromList,
+  listInputSpec,
   type ModelInputSpec,
   parseInputSpec,
   placeMedia,
+  placementProblem,
   type SuppliedMedia,
 } from 'src/generation/request/request-builder'
 
@@ -147,21 +146,12 @@ describe('parseInputSpec', () => {
     expect(field(spec, 'c').type).toBe('unknown')
   })
 
-  it('classifies media by the schema hint when the name is unfamiliar', () => {
-    const spec = handSpec('hand', {
-      clip: { type: 'string', field: 'video' },
-      pics: { type: 'array', field: 'images_list' },
-    })
-    expect(field(spec, 'clip').media).toEqual({ kind: 'video', list: false })
-    expect(field(spec, 'pics').media).toEqual({ kind: 'image', list: true })
-  })
-
   it('flags other media-looking fields as unsupported and end frames', () => {
     const spec = handSpec('hand', {
       audio_url: { type: 'string' },
       mask_url: { type: 'string' },
       reference_video_url: { type: 'string' },
-      videos_list: { type: 'array' },
+      keyframe_urls: { type: 'array' },
       last_image: { type: 'string' },
       end_image_url: { type: 'string' },
     })
@@ -169,7 +159,7 @@ describe('parseInputSpec', () => {
       'audio_url',
       'mask_url',
       'reference_video_url',
-      'videos_list',
+      'keyframe_urls',
     ]) {
       expect(field(spec, name).unsupportedMedia).toBe(true)
       expect(field(spec, name).media).toBeUndefined()
@@ -182,112 +172,38 @@ describe('parseInputSpec', () => {
   })
 })
 
-describe('mediaCapacity', () => {
-  const none = { max: 0, required: false }
+describe('listInputSpec', () => {
+  const placed = (name: string, supplied: SuppliedMedia[]) =>
+    placeMedia(listInputSpec(listModel(name)), supplied)
 
-  it('happywan-prime-video-edit takes one video and no images', () => {
-    expect(mediaCapacity(specOf('happywan-prime-video-edit'))).toEqual({
-      video: { max: 1, required: true },
-      image: none,
+  it('places media from input_fields and required_fields alone', () => {
+    expect(placed('happywan-prime-video-edit', [video()]).ok).toBe(true)
+    expect(placed('happywan-prime-video-edit', [])).toEqual({
+      ok: false,
+      reasons: ['needs a source video'],
+    })
+    expect(placed('qwen-image-edit', [image('source')])).toEqual({
+      ok: true,
+      media: { image_url: 'https://cdn.test/i1.png' },
+    })
+    expect(placed('flux-schnell', []).ok).toBe(true)
+  })
+
+  it('takes four images in a list, having no maxItems to go by', () => {
+    const pictures = [1, 2, 3, 4, 5].map(n => image('reference', n))
+    const model = 'happy-horse-1.1-video-edit'
+    expect(placed(model, [video(), ...pictures.slice(0, 4)]).ok).toBe(true)
+    expect(placed(model, [video(), ...pictures])).toEqual({
+      ok: false,
+      reasons: ['takes at most 4 reference images'],
     })
   })
 
-  it('happy-horse-1.1-video-edit takes one video and five images', () => {
-    expect(mediaCapacity(specOf('happy-horse-1.1-video-edit'))).toEqual({
-      video: { max: 1, required: true },
-      image: { max: 5, required: false },
-    })
-  })
-
-  it('wan2.7-video-edit takes one video and three images', () => {
-    expect(mediaCapacity(specOf('wan2.7-video-edit'))).toEqual({
-      video: { max: 1, required: true },
-      image: { max: 3, required: false },
-    })
-  })
-
-  it('flux-2-klein-4b-turbo-edit needs an images_list of up to four', () => {
-    expect(mediaCapacity(specOf('flux-2-klein-4b-turbo-edit'))).toEqual({
-      video: none,
-      image: { max: 4, required: true },
-    })
-  })
-
-  it('flux-schnell takes nothing', () => {
-    expect(mediaCapacity(specOf('flux-schnell'))).toEqual({
-      video: none,
-      image: none,
-    })
-  })
-
-  it('defaults images_list to four when maxItems is missing', () => {
-    const spec = handSpec('hand', { images_list: { type: 'array' } })
-    expect(mediaCapacity(spec).image.max).toBe(4)
-  })
-
-  it('counts an end frame as a spare image slot', () => {
-    const spec = handSpec(
-      'hand',
-      { image_url: { type: 'string' }, last_image: { type: 'string' } },
-      ['image_url'],
+  it('is what a detail without a schema falls back to', () => {
+    const model = listModel('happywan-prime-video-edit')
+    expect(parseInputSpec({ ...model, properties: {}, required: [] })).toEqual(
+      listInputSpec(model),
     )
-    expect(mediaCapacity(spec).image).toEqual({ max: 2, required: true })
-  })
-
-  it('reports nothing when a required media field is unsupported', () => {
-    const spec = handSpec(
-      'hand',
-      { video_url: { type: 'string' }, audio_url: { type: 'string' } },
-      ['video_url', 'audio_url'],
-    )
-    expect(mediaCapacity(spec)).toEqual({ video: none, image: none })
-  })
-
-  it('ignores an unsupported media field that is optional', () => {
-    const spec = handSpec(
-      'hand',
-      { video_url: { type: 'string' }, audio_url: { type: 'string' } },
-      ['video_url'],
-    )
-    expect(mediaCapacity(spec).video).toEqual({ max: 1, required: true })
-  })
-})
-
-describe('mediaCapacityFromList', () => {
-  it('answers from input_fields and required_fields alone', () => {
-    expect(
-      mediaCapacityFromList(listModel('happywan-prime-video-edit')),
-    ).toEqual({
-      video: { max: 1, required: true },
-      image: { max: 0, required: false },
-    })
-    expect(
-      mediaCapacityFromList(listModel('happy-horse-1.1-video-edit')),
-    ).toEqual({
-      video: { max: 1, required: true },
-      image: { max: 4, required: false },
-    })
-    expect(mediaCapacityFromList(listModel('flux-schnell'))).toEqual({
-      video: { max: 0, required: false },
-      image: { max: 0, required: false },
-    })
-    expect(mediaCapacityFromList(listModel('qwen-image-edit')).image).toEqual({
-      max: 1,
-      required: true,
-    })
-  })
-
-  it('counts last_image as a slot and ignores other media words', () => {
-    const capacity = mediaCapacityFromList(
-      listModel('gemini-omni-flash-1-1-image-to-video'),
-    )
-    expect(capacity.image).toEqual({ max: 2, required: true })
-    expect(
-      mediaCapacityFromList(listModel('elevenlabs-text-to-dialogue-v3')),
-    ).toEqual({
-      video: { max: 0, required: false },
-      image: { max: 0, required: false },
-    })
   })
 })
 
@@ -391,15 +307,109 @@ describe('placeMedia', () => {
       ok: true,
       media: { image_url: 'https://cdn.test/i1.png' },
     })
-    expect(
-      placeMedia(spec, [image('source', 1), image('reference', 2)]),
-    ).toEqual({
+    expect(placeMedia(spec, [image('source', 1), image('source', 2)])).toEqual({
       ok: true,
       media: {
         image_url: 'https://cdn.test/i1.png',
         last_image: 'https://cdn.test/i2.png',
       },
     })
+  })
+
+  it('never puts a reference picture, or a lone source, in the last frame', () => {
+    const spec = handSpec('frames', {
+      image_url: { type: 'string' },
+      last_image: { type: 'string' },
+    })
+    expect(
+      placeMedia(spec, [image('source', 1), image('reference', 2)]),
+    ).toEqual({ ok: false, reasons: ['takes no reference images'] })
+
+    const endOnly = handSpec('end', { last_image: { type: 'string' } })
+    expect(placeMedia(endOnly, [image('source', 1)])).toEqual({
+      ok: false,
+      reasons: ['takes no source image'],
+    })
+  })
+
+  it('asks for a second picture when the last frame is required', () => {
+    const spec = handSpec(
+      'transition',
+      { image_url: { type: 'string' }, last_image: { type: 'string' } },
+      ['image_url', 'last_image'],
+    )
+    expect(placeMedia(spec, [image('source', 1)])).toEqual({
+      ok: false,
+      reasons: ['needs a second picture for the last frame'],
+    })
+  })
+
+  it('lets a picture end a video that is being extended', () => {
+    const spec = handSpec(
+      'extend',
+      { video_url: { type: 'string' }, last_image: { type: 'string' } },
+      ['video_url'],
+    )
+    expect(placeMedia(spec, [video(), image('source')])).toEqual({
+      ok: true,
+      media: {
+        video_url: 'https://cdn.test/v.mp4',
+        last_image: 'https://cdn.test/i1.png',
+      },
+    })
+  })
+
+  it.each(['nano-banana-3-edit-cheap', 'qwen2-1-image-to-image'] as const)(
+    'puts the picture %s edits in images_list, not in its mask',
+    name => {
+      const spec = specOf(name)
+      expect(field(spec, 'mask_url').unsupportedMedia).toBe(true)
+
+      const placement = placeMedia(spec, [
+        image('source', 1),
+        image('reference', 2),
+      ])
+      expect(placement).toEqual({
+        ok: true,
+        media: {
+          images_list: ['https://cdn.test/i1.png', 'https://cdn.test/i2.png'],
+        },
+      })
+      const built = buildBody(
+        spec,
+        { prompt: 'make it red' },
+        placement.ok ? placement.media : {},
+      )
+      expect(built.ok && built.body).toMatchObject({
+        images_list: ['https://cdn.test/i1.png', 'https://cdn.test/i2.png'],
+      })
+      expect(built.ok && built.body).not.toHaveProperty('mask_url')
+    },
+  )
+
+  it('puts the source in the product list of kling-4.0-long-image, not in style_image', () => {
+    expect(
+      placeMedia(specOf('kling-4.0-long-image'), [image('source')]),
+    ).toEqual({
+      ok: true,
+      media: { images_list: ['https://cdn.test/i1.png'] },
+    })
+  })
+
+  it('puts the video in a list when that is what the editor takes', () => {
+    expect(placeMedia(specOf('seedance-2-video-edit'), [video()])).toEqual({
+      ok: true,
+      media: { videos_list: ['https://cdn.test/v.mp4'] },
+    })
+  })
+
+  it('does not take a video for an image model’s reference video', () => {
+    expect(
+      placeMedia(specOf('nano-banana-3-edit-cheap'), [
+        video(),
+        image('source'),
+      ]),
+    ).toEqual({ ok: false, reasons: ['takes no source video'] })
   })
 
   it('fails with a reason when the model takes no reference images', () => {
@@ -410,7 +420,7 @@ describe('placeMedia', () => {
       ]),
     ).toEqual({
       ok: false,
-      reasons: ['happywan-prime-video-edit takes no reference images'],
+      reasons: ['takes a video but no reference images'],
     })
   })
 
@@ -421,7 +431,7 @@ describe('placeMedia', () => {
     ])
     expect(result).toEqual({
       ok: false,
-      reasons: ['wan2.7-video-edit takes at most 3 reference images'],
+      reasons: ['takes at most 3 reference images'],
     })
   })
 
@@ -431,21 +441,21 @@ describe('placeMedia', () => {
       placeMedia(spec, [image('source', 1), image('reference', 2)]),
     ).toEqual({
       ok: false,
-      reasons: ['one takes no reference images'],
+      reasons: ['takes no reference images'],
     })
   })
 
   it('fails when a required video is missing', () => {
     expect(placeMedia(wan(), [image('reference')])).toEqual({
       ok: false,
-      reasons: ['this model needs a source video'],
+      reasons: ['needs a source video'],
     })
   })
 
   it('fails when a required image is missing', () => {
     expect(placeMedia(specOf('flux-2-klein-4b-turbo-edit'), [])).toEqual({
       ok: false,
-      reasons: ['this model needs a source image'],
+      reasons: ['needs a source image'],
     })
   })
 
@@ -456,10 +466,7 @@ describe('placeMedia', () => {
     ])
     expect(result).toEqual({
       ok: false,
-      reasons: [
-        'flux-schnell takes no source video',
-        'flux-schnell takes no source image',
-      ],
+      reasons: ['takes no source video', 'takes no source image'],
     })
   })
 
@@ -471,17 +478,14 @@ describe('placeMedia', () => {
       ]),
     ).toEqual({
       ok: false,
-      reasons: [
-        'flux-schnell takes no reference videos',
-        'flux-schnell takes no reference images',
-      ],
+      reasons: ['takes no reference videos', 'takes no reference images'],
     })
   })
 
   it('fails on a second source video', () => {
     expect(placeMedia(wan(), [video(), video()])).toEqual({
       ok: false,
-      reasons: ['wan2.7-video-edit takes only one source video'],
+      reasons: ['takes only one source video'],
     })
   })
 
@@ -501,7 +505,7 @@ describe('placeMedia', () => {
     const result = placeMedia(spec, [video()])
     expect(result).toEqual({
       ok: false,
-      reasons: ['talker requires audio_url, which this bot cannot fill in'],
+      reasons: ['requires audio_url, which this bot cannot fill in'],
     })
   })
 
@@ -525,9 +529,9 @@ describe('placeMedia', () => {
     expect(result).toEqual({
       ok: false,
       reasons: [
-        'happywan-prime-video-edit takes no reference videos',
-        'this model needs a source video',
-        'happywan-prime-video-edit takes no reference images',
+        'takes no reference videos',
+        'needs a source video',
+        'takes no reference images',
       ],
     })
   })
@@ -716,68 +720,6 @@ describe('buildBody', () => {
   })
 })
 
-describe('findAlternatives', () => {
-  it('finds models for a video plus one reference image near happywan-prime-video-edit', () => {
-    const near = listModel('happywan-prime-video-edit')
-    const found = findAlternatives(models, near, { video: 1, image: 1 })
-    expect(found.map(m => m.name)).toEqual([
-      'wan2.7-video-edit',
-      'happy-horse-1.1-video-edit',
-    ])
-  })
-
-  it('puts the same family first, then the cheapest', () => {
-    const near = listModel('happy-horse-1.1-video-edit')
-    const pool = [
-      near,
-      { ...listModel('wan2.7-video-edit'), costUsd: 0.01 },
-      {
-        ...listModel('wan2.7-video-edit'),
-        name: 'same-family',
-        family: near.family,
-        costUsd: 5,
-      },
-    ]
-    expect(
-      findAlternatives(pool, near, { video: 1, image: 1 }).map(m => m.name),
-    ).toEqual(['same-family', 'wan2.7-video-edit'])
-  })
-
-  it('excludes near, disabled, coming-soon and other-category models', () => {
-    const near = listModel('happy-horse-1.1-video-edit')
-    const wan = listModel('wan2.7-video-edit')
-    const pool = [
-      near,
-      { ...wan, name: 'off', enabled: false },
-      { ...wan, name: 'soon', comingSoon: true },
-      { ...wan, name: 'other', category: 'Text to Video' },
-      wan,
-    ]
-    expect(
-      findAlternatives(pool, near, { video: 1, image: 1 }).map(m => m.name),
-    ).toEqual(['wan2.7-video-edit'])
-  })
-
-  it('excludes models that need a kind the user is not supplying', () => {
-    const near = listModel('happywan-prime-video-edit')
-    const found = findAlternatives(models, near, { video: 1, image: 0 })
-    expect(found.map(m => m.name)).toEqual(
-      expect.arrayContaining(['wan2.7-video-edit']),
-    )
-    const imageNear = listModel('flux-2-klein-4b-turbo-edit')
-    expect(findAlternatives(models, imageNear, { video: 0, image: 0 })).toEqual(
-      [],
-    )
-  })
-
-  it('honours the limit', () => {
-    const near = listModel('happywan-prime-video-edit')
-    expect(
-      findAlternatives(models, near, { video: 1, image: 0 }, 1),
-    ).toHaveLength(1)
-  })
-})
-
 describe('describeFields', () => {
   it('leaves media fields out and describes the rest', () => {
     const text = describeFields(specOf('wan2.7-video-edit'))
@@ -809,5 +751,16 @@ describe('describeFields', () => {
     )
     expect(text.length).toBeLessThan(300)
     expect(text).toContain('…')
+  })
+})
+
+describe('placementProblem', () => {
+  it('reads as one sentence part', () => {
+    expect(
+      placementProblem('flux-schnell', [
+        'takes no source video',
+        'needs a source image',
+      ]),
+    ).toBe('flux-schnell takes no source video and needs a source image')
   })
 })

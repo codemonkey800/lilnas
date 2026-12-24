@@ -31,6 +31,7 @@ const recorded = muapiModelListSchema.parse(modelsResponse)
 const NULL_PLAN: Plan = {
   intent: 'list_models',
   taskType: null,
+  specialJob: null,
   modelQuery: null,
   prompt: null,
   listQuery: null,
@@ -58,7 +59,7 @@ const input = (text: string, extra: Partial<SkillInput> = {}): SkillInput => ({
 const manyImageModels = (count: number): MuapiModel[] =>
   Array.from({ length: count }, (_, i) => ({
     ...recorded.find(model => model.name === 'flux-schnell')!,
-    name: `${['alpha', 'beta', 'gamma'][i % 3]}-image-${i}`,
+    name: `${['alpha', 'beta', 'gamma'][i % 3]}-text-to-image-${i}`,
     family: ['alpha', 'beta', 'gamma'][i % 3],
     costUsd: (i + 1) / 1000,
   }))
@@ -242,13 +243,13 @@ describe('GenerationSkill', () => {
       expect(text).toContain('- **text to image**: 7 models, from $0.003')
       expect(text).toContain('- **image to image**: 5 models, from $0.0078')
       expect(text).toContain('- **text to video**: 6 models, from $0.016')
-      expect(text).toContain('- **image to video**: 7 models, from $0.06')
-      expect(text).toContain('- **video to video**: 7 models, from $0.03')
+      expect(text).toContain('- **image to video**: 6 models, from $0.06')
+      expect(text).toContain('- **video to video**: 4 models, from $0.10')
       expect(text).toContain('ask for a kind')
       expect(text).not.toContain('3d')
     })
 
-    it('with a task type of up to 15 models: one line each, cheapest first', async () => {
+    it('with a task type that fits in a reply: one line each, cheapest first', async () => {
       const text = await list({ taskType: 'text-to-image' })
       const lines = text.split('\n')
 
@@ -258,18 +259,18 @@ describe('GenerationSkill', () => {
       expect(lines.at(-1)).toBe('- **flux-2-flex**: from $0.09')
     })
 
-    it('with a task type of more than 15 models: families, cheapest first', async () => {
+    it('with a task type that does not fit: families, cheapest first', async () => {
       const text = await list(
         { taskType: 'text-to-image' },
-        manyImageModels(40),
+        manyImageModels(60),
       )
 
-      expect(text).toContain('40 text to image models, by family')
+      expect(text).toContain('60 text to image models, by family')
       expect(text).toContain(
         [
-          '- **alpha**: 14 models, from $0.001',
-          '- **beta**: 13 models, from $0.002',
-          '- **gamma**: 13 models, from $0.003',
+          '- **alpha**: 20 models, from $0.001',
+          '- **beta**: 20 models, from $0.002',
+          '- **gamma**: 20 models, from $0.003',
         ].join('\n'),
       )
       expect(text).toContain('ask for a family to see its models')
@@ -278,12 +279,12 @@ describe('GenerationSkill', () => {
     it('with a family name as the query: the models of that family', async () => {
       const text = await list(
         { taskType: 'text-to-image', listQuery: 'beta' },
-        manyImageModels(40),
+        manyImageModels(60),
       )
 
-      expect(text.split('\n')).toHaveLength(14)
+      expect(text.split('\n')).toHaveLength(21)
       expect(text).toMatch(
-        /^text to image models matching "beta":\n- \*\*beta-image-1\*\*/,
+        /^text to image models matching "beta":\n- \*\*beta-text-to-image-1\*\*/,
       )
     })
 
@@ -292,7 +293,8 @@ describe('GenerationSkill', () => {
 
       expect(text).toContain('models matching "flux":')
       expect(text).toContain('- **flux-schnell** (text to image): from $0.003')
-      expect(text).toContain('(video to video)')
+      expect(text).toContain('(text to video)')
+      expect(text).not.toContain('flux-3-video-extend') // a special job
       expect(text).not.toContain('flux-3-image-to-image') // coming soon
     })
 
@@ -318,11 +320,14 @@ describe('GenerationSkill', () => {
       expect(text.split('\n')).toHaveLength(8)
     })
 
-    it('groups a query with more than 15 results across kinds by task type', async () => {
-      const text = await list({ listQuery: 'image' }, manyImageModels(40))
+    it('groups a query that does not fit by task type', async () => {
+      const text = await list(
+        { listQuery: 'text to image' },
+        manyImageModels(60),
+      )
 
-      expect(text).toContain('40 models match "image"')
-      expect(text).toContain('- **text to image**: 40 models')
+      expect(text).toContain('60 models match "text to image"')
+      expect(text).toContain('- **text to image**: 60 models')
     })
 
     it('says so and names the closest families when nothing matches', async () => {
@@ -334,7 +339,7 @@ describe('GenerationSkill', () => {
       expect(text).toContain(
         'i couldn\'t find any text to image models matching "banana unicorn"',
       )
-      expect(text).toMatch(/closest families are [a-z0-9., -]+\./)
+      expect(text).toMatch(/one of these families: [a-z0-9., -]+\./)
     })
 
     it('never echoes mentions from the query', async () => {
