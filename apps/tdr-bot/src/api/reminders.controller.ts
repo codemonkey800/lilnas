@@ -17,7 +17,7 @@ import {
   ServiceUnavailableException,
   UsePipes,
 } from '@nestjs/common'
-import { Client, Guild } from 'discord.js'
+import { Client, Collection, Guild, GuildMember } from 'discord.js'
 
 import { REMINDER_STATUSES, ReminderStatus } from 'src/db/schema'
 import { ReminderError, ReminderService } from 'src/reminders/reminder.service'
@@ -74,6 +74,8 @@ function toSchedule(body: ScheduleBody): ReminderSchedule {
 
 @Controller('reminders')
 export class RemindersController {
+  private memberFetch: Promise<unknown> | null = null
+
   constructor(
     private readonly reminders: ReminderService,
     private readonly delivery: ReminderDeliveryService,
@@ -99,8 +101,7 @@ export class RemindersController {
 
   @Get('members')
   async members(): Promise<MemberInfo[]> {
-    const guild = this.guild()
-    const members = await guild.members.fetch()
+    const members = await this.allMembers(this.guild())
 
     return [...members.values()]
       .filter(m => !m.user.bot)
@@ -205,6 +206,23 @@ export class RemindersController {
     const guild = this.client.guilds.cache.first()
     if (!guild) throw new ServiceUnavailableException('Discord is not ready')
     return guild
+  }
+
+  /**
+   * Discord rate-limits the gateway request for every member to about one per
+   * 30s. The GuildMembers intent keeps a complete cache current, so only a
+   * short cache is fetched, and concurrent requests share that call.
+   */
+  private async allMembers(
+    guild: Guild,
+  ): Promise<Collection<string, GuildMember>> {
+    if (guild.members.cache.size < guild.memberCount) {
+      this.memberFetch ??= guild.members.fetch().finally(() => {
+        this.memberFetch = null
+      })
+      await this.memberFetch
+    }
+    return guild.members.cache
   }
 
   private resolver(): ReminderResolver {

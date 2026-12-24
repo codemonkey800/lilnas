@@ -84,6 +84,7 @@ describe('RemindersController', () => {
     guilds.clear()
     guilds.set('g1', {
       id: 'g1',
+      memberCount: 3,
       members: { fetch: fetchMembers, cache: memberCache },
     })
     const module = await Test.createTestingModule({
@@ -173,14 +174,20 @@ describe('RemindersController', () => {
   })
 
   describe('GET /reminders/members', () => {
+    // Like discord.js, a fetch fills the guild's member cache.
+    const fillCache = async () => {
+      for (const m of [
+        member('2', 'Zed'),
+        member('3', 'Robo', true),
+        member('1', 'Ana'),
+      ]) {
+        memberCache.set(m.id, m)
+      }
+      return memberCache
+    }
+
     it('excludes bots and sorts by display name', async () => {
-      fetchMembers.mockResolvedValue(
-        new Map([
-          ['2', member('2', 'Zed')],
-          ['3', member('3', 'Robo', true)],
-          ['1', member('1', 'Ana')],
-        ]),
-      )
+      fetchMembers.mockImplementation(fillCache)
 
       const res = await fetch(`${base}/reminders/members`)
 
@@ -198,6 +205,58 @@ describe('RemindersController', () => {
           avatarUrl: 'https://cdn/2.png',
         },
       ])
+    })
+
+    it('serves a later request from the cache without asking Discord again', async () => {
+      fetchMembers
+        .mockImplementationOnce(fillCache)
+        .mockRejectedValue(new Error('rate limited'))
+
+      await fetch(`${base}/reminders/members`)
+      const res = await fetch(`${base}/reminders/members`)
+
+      expect(res.status).toBe(200)
+      expect(await res.json()).toHaveLength(2)
+      expect(fetchMembers).toHaveBeenCalledTimes(1)
+    })
+
+    it('shares one fetch between concurrent requests', async () => {
+      let release = () => {}
+      const gate = new Promise<void>(resolve => (release = resolve))
+      fetchMembers.mockImplementation(async () => {
+        await gate
+        return fillCache()
+      })
+
+      const controller = app.get(RemindersController)
+      const both = Promise.all([controller.members(), controller.members()])
+      release()
+
+      expect((await both).map(list => list.length)).toEqual([2, 2])
+      expect(fetchMembers).toHaveBeenCalledTimes(1)
+    })
+
+    it('fetches again when the cache has fallen short', async () => {
+      fetchMembers.mockImplementation(fillCache)
+
+      await fetch(`${base}/reminders/members`)
+      memberCache.delete('1')
+      const res = await fetch(`${base}/reminders/members`)
+
+      expect(await res.json()).toHaveLength(2)
+      expect(fetchMembers).toHaveBeenCalledTimes(2)
+    })
+
+    it('retries on the next request after a failed fetch', async () => {
+      fetchMembers
+        .mockRejectedValueOnce(new Error('rate limited'))
+        .mockImplementation(fillCache)
+
+      const failed = await fetch(`${base}/reminders/members`)
+      const res = await fetch(`${base}/reminders/members`)
+
+      expect(failed.status).toBe(500)
+      expect(res.status).toBe(200)
     })
 
     it('returns 503 when the client has no guild', async () => {
