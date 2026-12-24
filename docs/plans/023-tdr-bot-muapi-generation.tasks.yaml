@@ -4617,7 +4617,8 @@ phases:
         after: []
         files:
           - apps/tdr-bot/src/llm/skills/generation/inputs.ts
-        status: todo
+        status: done
+        commit: a2bec4c3f5a86f9006c143958b0fbb6147a56381
         body: |-
           Finding: F34 (P1)
 

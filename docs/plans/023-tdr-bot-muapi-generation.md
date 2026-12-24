@@ -1867,3 +1867,11 @@ Checked:
 - In history, a stamped message's media (attachment and reply items) is offered only to its sender, with no Discord author lookup.
 - Unstamped messages (checkpointed before this change) offer only attachment items, by author lookup. Their reply items are no longer offered, even if the user had replied to their own message.
 - A reply item on another user's message is not offered, even when the replied-to file is this user's own. This follows the finding's ownership rule.
+
+### 2026-12-23 · R15 · done
+Reproduced first: the 7 new cases failed on the old code, then passed after the fix.
+GenerationSkill now replies through say() with the new operation `generation.missingMedia` when the planned task is image-to-image, image-to-video or video-to-video and no input was chosen. There is no fill call, no service call and no follow-up. The precheck still runs first.
+Decision: the same guard covers the first step of a chain, which had the same silent downgrade. Later steps still take the previous step's result.
+A voiced reply must still mention attach, link and reply, or the fixed text is sent.
+`inputs.ts` and `settleTaskType` are unchanged. Text-to-image and text-to-video plans behave as before; the two `nothing` rows in inputs.test.ts now plan text tasks.
+The check is on the chosen inputs, so if the plan step picks none despite an attachment, the user is now asked for it instead of getting a text-only generation.
