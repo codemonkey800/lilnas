@@ -2156,3 +2156,48 @@ For the push-2 checklist:
 Plan checks: lint and type-check clean, scoped jest "Tests: 1861 passed, 1861 total", secrets verify and mockups:lint pass.
 
 No commits: nothing to integrate.
+
+### 2026-12-24 · T40 · partial
+Report: /storage/files/tdr-bot/plan-023/push-2/report.md (screenshots beside it)
+https://files.lilnas.io/tdr-bot/plan-023/push-2/report.md
+Trial commit: 24ffcd89 (dev bot left running on it, healthy, sandbox). First run of push-2.
+
+| # | check | result |
+|---|---|---|
+| 1-3 | edit attachment, edit result, animate | pass |
+| 4 | video priced by length ($0.52 for 4 s) | pass |
+| 5-6 | link reference, reply to picture | pass |
+| 7-8 | capability check, page link | pass |
+| 9-11 | chain, status, voice (0 fallbacks) | pass |
+| 12 | page loads | FAIL |
+| 13-15 | settings, spend and cap, job history | pass |
+| 16-18 | cancel, people, off switch | pass |
+
+Plan checks: lint and type-check clean; jest "Tests: 1861 passed, 1861 total"; secrets verify and mockups:lint pass.
+Dev settings row equals the copy taken before the run. 12 test job rows remain in the dev database.
+
+For the owner, none counted as failures:
+- The sandbox's video-edit mock is an AVIF picture, which the bot posts as "-0.png" and calls a video (generation-delivery.service.ts has no image/avif extension).
+- The Next dev overlay reports a known security vulnerability in Next.js 16.4.2, the version the repo runs. I did not verify it; it is outside this plan.
+- DISCORD_SCRIPTS_DEV_TOKEN in the main checkout's apps/tdr-bot/.env is rejected (TokenInvalid) by scripts/get-channel-messages.ts.
+
+Defects:
+
+- blocking · Reloading /generation soon after a load returns 500 on /api/reminders/members, with console errors and a members error on the page · apps/tdr-bot/src/api/reminders.controller.ts:103
+  Check 12 (page shows its data with no console error). No Discord message and no job row involved.
+  Steps: open http://localhost:8091/generation, then reload within about 30 s.
+  Expected: members load, no console error.
+  Got: GET /api/reminders/members -> 500 {"statusCode":500,"message":"Internal server error"} (4 times with retries);
+  console "Failed to load resource: the server responded with a status of 500"; the Access card shows
+  "Couldn't load the server's members. People show as ids until the bot's API answers. Reload the page to try again."
+  and a person cannot be added.
+  Log: "[00:29:52.942] ERROR (642): Request with opcode 8 was rate limited. Retry after 21.095 seconds."
+  (GatewayRateLimitError, url /reminders/members). 9 such ERROR lines in the window, the only errors.
+  Reproduced twice; loads more than 30 s apart are clean.
+  Cause: members() calls guild.members.fetch() on every request and Discord rate-limits that gateway call.
+  The endpoint is also on main, where the reminders page calls it only from the reminder dialog; the new
+  generation page (src/app/generation/page.tsx:45, useMembers) calls it on every load.
+  curl http://127.0.0.1:8091/api/reminders/members inside the window also returns 500.
+  Screenshot: /storage/files/tdr-bot/plan-023/push-2/12-members-error-after-reload-1280.png
+
+No commits: nothing to integrate.
