@@ -61,9 +61,12 @@ jobs:
           image-names: >-
             lilnas-auth
             lilnas-dashcam
+            lilnas-dev-dashboard
             lilnas-dev-idle-reaper
             lilnas-download
             lilnas-equations
+            lilnas-files
+            lilnas-icloud-backup
             lilnas-l4d2
             lilnas-me-token-tracker
             lilnas-portal
@@ -90,9 +93,12 @@ jobs:
           image-names: >-
             lilnas-auth
             lilnas-dashcam
+            lilnas-dev-dashboard
             lilnas-dev-idle-reaper
             lilnas-download
             lilnas-equations
+            lilnas-files
+            lilnas-icloud-backup
             lilnas-l4d2
             lilnas-me-token-tracker
             lilnas-portal

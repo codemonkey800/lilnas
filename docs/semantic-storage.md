@@ -21,7 +21,7 @@ All data drives are single-device btrfs filesystems mounted at `/mnt/<drive>` vi
 | `/storage/downloads`      | `ssd3` | 3.7T | `active/` and `completed/` download folders                                               | None (temporary)                 |
 | `/storage/workspace`      | `ssd4` | 3.7T | Fast scratch area for edits and re-encodes. Empty today                                   | None (disposable)                |
 
-`/storage/files` is the exception: a real directory on the root NVMe, served by copyparty at `files.lilnas.io`. It is not a drive alias.
+`/storage/files` is the exception: a real directory on the root NVMe, served read-only by [serv](https://github.com/codemonkey800/serv) at `files.lilnas.io`. It is not a drive alias.
 
 ## Conventions
 
@@ -81,8 +81,8 @@ All data drives are single-device btrfs filesystems mounted at `/mnt/<drive>` vi
 
 #### `/storage/files/` (root NVMe)
 
-- **Purpose:** User-uploaded files served by copyparty
-- **Used by:** copyparty (`files.lilnas.io`)
+- **Purpose:** Files shared over HTTP, copied in on the host (web uploads are off)
+- **Used by:** serv (`files.lilnas.io`, `infra/files.yml`), mounted read-only. Dotfiles are hidden, so `.hist/` (the index folder of copyparty, the previous server) is not served
 
 ### Backups and archive
 
@@ -157,8 +157,8 @@ emby:
 # infra/proxy.yml — Traefik
 - /storage/app-data/letsencrypt:/letsencrypt
 
-# infra/files.yml — copyparty
-- /storage/files:/w
+# infra/files.yml — serv
+- /storage/files:/data:ro
 ```
 
 ### Photos (`infra/immich.yml`)

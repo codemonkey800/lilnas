@@ -1,31 +1,33 @@
 services:
   files:
-    image: copyparty/ac:1.20.26
+    image: ghcr.io/codemonkey800/lilnas-files:${LILNAS_TAG:-latest}
+    build:
+      context: ./files
+      dockerfile: Dockerfile
     restart: unless-stopped
     logging:
       driver: json-file
       options:
-        max-size: "10m"
-        max-file: "3"
+        max-size: '10m'
+        max-file: '3'
     user: '1000:1000'
+    # serv, read-only: without write flags or logins it refuses every change.
+    # lilnas-auth is the only login in front of it.
     command:
-      - -v
-      - /w::rw
-      - -e2dsa
-    environment:
-      PYTHONUNBUFFERED: 1
+      - --no-dotfiles
+      - --allowed-hosts
+      - files.lilnas.io
     volumes:
-      - /storage/files:/w
-    healthcheck:
-      test: ['CMD-SHELL', 'wget --spider -q 127.0.0.1:3923/?reset=/._']
-      interval: 1m
-      timeout: 5s
-      retries: 5
-      start_period: 15s
+      - /storage/files:/data:ro
+      # Thumbnail cache
+      - files-cache:/var/cache/serv
     labels:
       - traefik.enable=true
       - traefik.http.routers.files.rule=Host(`files.lilnas.io`)
       - traefik.http.routers.files.entrypoints=websecure
       - traefik.http.routers.files.tls.certresolver=le
       - traefik.http.routers.files.middlewares=lilnas-auth
-      - traefik.http.services.files.loadbalancer.server.port=3923
+      - traefik.http.services.files.loadbalancer.server.port=8080
+
+volumes:
+  files-cache:
