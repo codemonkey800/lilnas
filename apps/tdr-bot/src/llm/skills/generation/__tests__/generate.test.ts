@@ -50,6 +50,7 @@ const GENERATE_PLAN: Plan = {
   listQuery: null,
   options: EMPTY_OPTIONS,
   inputs: [],
+  steps: [],
 }
 
 const DEFAULT_MODELS = {

@@ -15,6 +15,32 @@ export const PLAN_INTENTS = [
   'other',
 ] as const
 
+const OptionsSchema = z.object({
+  aspectRatio: z.string().nullable(),
+  durationSeconds: z.number().nullable(),
+  resolution: z.string().nullable(),
+  count: z.number().nullable(),
+})
+
+/** The listed images and videos a request uses; empty for none. */
+const InputsSchema = z.array(
+  z.object({
+    ref: z.string(),
+    use: z.enum(['source', 'reference']),
+  }),
+)
+
+/** One step of a chain; its inputs may also name `S1`, `S2`: earlier results. */
+const StepSchema = z.object({
+  taskType: z.enum(TASK_TYPES).nullable(),
+  modelQuery: z.string().nullable(),
+  prompt: z.string().nullable(),
+  options: OptionsSchema,
+  inputs: InputsSchema,
+})
+
+export type PlanStep = z.infer<typeof StepSchema>
+
 /**
  * What the plan step reads from a generation message. Strict-output safe:
  * every property is required and nullable rather than optional.
@@ -29,19 +55,10 @@ export const PlanSchema = z.object({
   prompt: z.string().nullable(),
   /** Free-text narrowing for a listing ("flux", "edit", "cheap"); null otherwise. */
   listQuery: z.string().nullable(),
-  options: z.object({
-    aspectRatio: z.string().nullable(),
-    durationSeconds: z.number().nullable(),
-    resolution: z.string().nullable(),
-    count: z.number().nullable(),
-  }),
-  /** The listed images and videos the request uses; empty for none. */
-  inputs: z.array(
-    z.object({
-      ref: z.string(),
-      use: z.enum(['source', 'reference']),
-    }),
-  ),
+  options: OptionsSchema,
+  inputs: InputsSchema,
+  /** Every step of a request for several results in order; empty otherwise. */
+  steps: z.array(StepSchema),
 })
 
 export type Plan = z.infer<typeof PlanSchema>

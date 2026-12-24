@@ -13,6 +13,8 @@ import {
 import {
   GenerationInput,
   MUAPI_CATEGORY,
+  OUTPUT_KIND,
+  TaskType,
 } from 'src/generation/generation.types'
 import { GenerationInputResolver } from 'src/generation/inputs/generation-input-resolver.service'
 import { GenerationJobsRepository } from 'src/generation/jobs/generation-jobs.repository'
@@ -24,7 +26,9 @@ import {
   parseInputSpec,
 } from 'src/generation/request/request-builder'
 import {
+  GenerationDraft,
   GenerationService,
+  MAX_CHAIN_STEPS,
   RequestResult,
 } from 'src/generation/service/generation.service'
 import { GenerationSettingsService } from 'src/generation/settings/generation-settings.service'
@@ -45,6 +49,7 @@ import { PromptService } from 'src/messages/prompts/prompt.service'
 import {
   CANCELLED_TEXT,
   CATALOG_UNAVAILABLE_TEXT,
+  cleanForReply,
   closestFamilies,
   DETAILS_UNAVAILABLE_TEXT,
   formatDefaultFallback,
@@ -52,9 +57,13 @@ import {
   formatNeedsConfirmation,
   formatNoMatch,
   formatNoneCapable,
+  formatStepBlocked,
   formatSubmitted,
+  formatTooManySteps,
   GIVE_UP_TEXT,
   listAmbiguous,
+  listChainPriceAsk,
+  listChainSubmitted,
   listFamilies,
   listIncapable,
   Listing,
@@ -102,6 +111,7 @@ import {
   PendingGeneration,
   Plan,
   PlanSchema,
+  PlanStep,
 } from './schemas'
 
 /** Messages before the latest one that the plan step reads. */
@@ -162,6 +172,13 @@ const MAX_ALTERNATIVES = 3
 const PROMPT_SUMMARY_CHARS = 200
 
 const INVALID_TEXT = "i couldn't build a valid request from that."
+
+/** Task types that are nothing without a picture or video to start from. */
+const NEEDS_MEDIA: ReadonlySet<TaskType> = new Set([
+  'image-to-image',
+  'image-to-video',
+  'video-to-video',
+])
 
 const REROUTE: SkillOutput = { messages: [], followUp: null, reroute: true }
 
@@ -234,6 +251,29 @@ const CATALOG_UNAVAILABLE: Say = {
 type Chosen =
   | { kind: 'model'; model: CatalogModel; note?: string }
   | { kind: 'reply'; output: SkillOutput }
+
+/** The default model for a request, or what to say when no model will do. */
+type Defaulted =
+  | { kind: 'model'; model: CatalogModel; note?: string }
+  | { kind: 'none'; say: Say }
+
+/** A step's model, or why the step cannot be done. */
+type StepModel =
+  | { model: CatalogModel; note?: string }
+  | { problem: string; require?: string[] }
+
+/** One step of a chain, checked and waiting for its fields to be filled. */
+interface ReadyStep {
+  model: CatalogModel
+  pending: PendingGeneration
+  fill: Fill
+  note?: string
+}
+
+/** Asks the fill step for a model's field values, again with why on a retry. */
+type Fill = (
+  issues?: { field: string; message: string }[],
+) => Promise<Record<string, unknown>>
 
 /**
  * Generating images and videos through MuAPI. The plan step reads the message
@@ -412,6 +452,7 @@ export class GenerationSkill implements Skill {
     operation: string,
     listing: Listing,
     followUp: GenerationFollowUp | null = null,
+    overrides = REPLY_TIMEOUT,
   ): Promise<SkillOutput> {
     try {
       const { output } = await ctx.llm.call({
@@ -423,7 +464,7 @@ export class GenerationSkill implements Skill {
           listing.facts,
         ),
         schema: ListReplySchema,
-        overrides: REPLY_TIMEOUT,
+        overrides,
       })
 
       return reply(
@@ -546,22 +587,266 @@ export class GenerationSkill implements Skill {
     const refusal = await this.service.precheck(input.userId)
     if (refusal) return this.refuse(refusal.message, input, ctx)
 
-    const inputs = chooseInputs(plan.inputs, available)
-    const taskType = settleTaskType(inputs, plan.taskType ?? 'text-to-image')
-    const pending: PendingGeneration = {
+    if (plan.steps.length > 1) {
+      return this.generateChain(plan.steps, available, input, ctx)
+    }
+    // one listed step is an ordinary request
+    const request: PlanStep = plan.steps[0] ?? plan
+    const pending = this.pendingFor(
+      request,
+      chooseInputs(request.inputs, available),
+      input,
+    )
+
+    const chosen = await this.chooseModel(
+      request.modelQuery,
+      pending,
+      input,
+      ctx,
+    )
+    if (chosen.kind === 'reply') return chosen.output
+    return this.makeWith(chosen.model, pending, input, ctx, chosen.note)
+  }
+
+  private pendingFor(
+    request: PlanStep,
+    inputs: GenerationInput[],
+    input: SkillInput,
+  ): PendingGeneration {
+    const taskType = settleTaskType(inputs, request.taskType ?? 'text-to-image')
+    return {
       taskType,
       // The fill step reads this, so a pasted link is taken out of it.
       prompt:
-        stripUrls(plan.prompt?.trim() || String(input.message.content)) ||
+        stripUrls(request.prompt?.trim() || String(input.message.content)) ||
         taskTypeLabel(taskType),
-      options: plan.options,
+      options: request.options,
       requestMessageId: input.messageId,
       ...(inputs.length > 0 ? { inputs } : {}),
     }
+  }
 
-    const chosen = await this.chooseModel(plan.modelQuery, pending, input, ctx)
-    if (chosen.kind === 'reply') return chosen.output
-    return this.makeWith(chosen.model, pending, input, ctx, chosen.note)
+  // ── chains ────────────────────────────────────────────────────────────────
+
+  /**
+   * Several steps from one message. Every step gets its model, capability
+   * check and fields before anything is asked of the service, so a step that
+   * cannot be built stops the whole request with nothing spent.
+   */
+  private async generateChain(
+    steps: PlanStep[],
+    available: GenerationInput[],
+    input: SkillInput,
+    ctx: SkillContext,
+  ): Promise<SkillOutput> {
+    if (steps.length > MAX_CHAIN_STEPS) {
+      return this.say(input, ctx, {
+        operation: 'generation.tooManySteps',
+        text: formatTooManySteps(MAX_CHAIN_STEPS, steps.length),
+        require: [String(MAX_CHAIN_STEPS)],
+      })
+    }
+
+    const ready: ReadyStep[] = []
+    // what each earlier step will have made, for the steps that use it
+    const results: GenerationInput[] = []
+
+    for (const [index, step] of steps.entries()) {
+      const pending = this.pendingFor(
+        step,
+        this.stepInputs(step, available, results),
+        input,
+      )
+
+      let chosen: StepModel
+      try {
+        chosen = await this.stepModel(step.modelQuery, pending)
+      } catch (error) {
+        ctx.logger.warn({ error }, 'Could not load the MuAPI catalog')
+        return this.say(input, ctx, CATALOG_UNAVAILABLE)
+      }
+      if ('problem' in chosen) {
+        return this.stepBlocked(
+          index,
+          chosen.problem,
+          input,
+          ctx,
+          chosen.require,
+        )
+      }
+      const { model, note } = chosen
+
+      const misfit = misfitOf(model, pending.inputs ?? [])
+      if (misfit) {
+        return this.stepBlocked(index, `${model.name} ${misfit}.`, input, ctx, [
+          model.name,
+        ])
+      }
+
+      let fill: Fill
+      try {
+        fill = await this.filler(model, pending, ctx)
+      } catch (error) {
+        ctx.logger.warn({ error, model: model.name }, 'Could not load it')
+        return this.stepBlocked(
+          index,
+          DETAILS_UNAVAILABLE_TEXT(model.name),
+          input,
+          ctx,
+          [model.name],
+        )
+      }
+
+      ready.push({ model, pending, fill, note })
+      results.push({
+        ref: `S${index + 1}`,
+        kind: OUTPUT_KIND[model.taskType],
+        source: 'step',
+      })
+    }
+
+    const drafts: GenerationDraft[] = []
+    for (const { model, pending, fill } of ready) {
+      drafts.push(this.draftFor(model, pending, await fill(), input))
+    }
+
+    let result = await this.service.requestChain(drafts)
+    // one more try for each step whose values were turned down
+    const retried = new Set<number>()
+    while (
+      result.kind === 'invalid' &&
+      result.step !== undefined &&
+      !retried.has(result.step)
+    ) {
+      const { step, issues } = result
+      retried.add(step)
+      drafts[step] = { ...drafts[step], values: await ready[step].fill(issues) }
+      result = await this.service.requestChain(drafts)
+    }
+
+    const stopped = this.stoppedStep(result, ready)
+    if (stopped) {
+      return this.stepBlocked(
+        stopped.step,
+        stopped.why,
+        input,
+        ctx,
+        stopped.require,
+      )
+    }
+
+    const notes = ready.flatMap(({ note }, index) =>
+      note ? [`step ${index + 1}: ${note}`] : [],
+    )
+    return this.render(result, null, input, ctx, notes.join('\n') || undefined)
+  }
+
+  /**
+   * A step's inputs, from the listed ones and the earlier steps' results. A
+   * later step that needs media and names none takes the step before it.
+   */
+  private stepInputs(
+    step: PlanStep,
+    available: GenerationInput[],
+    results: GenerationInput[],
+  ): GenerationInput[] {
+    const inputs = chooseInputs(step.inputs, [...available, ...results])
+    const previous = results.at(-1)
+
+    return inputs.length === 0 &&
+      previous &&
+      step.taskType &&
+      NEEDS_MEDIA.has(step.taskType)
+      ? [{ ...previous, use: 'source' }]
+      : inputs
+  }
+
+  /**
+   * Like {@link chooseModel}, without a pick follow-up: a chain is asked for
+   * again as a whole, so the reason is all there is to say.
+   *
+   * @throws When the catalog cannot be loaded.
+   */
+  private async stepModel(
+    query: string | null,
+    pending: PendingGeneration,
+  ): Promise<StepModel> {
+    if (!query) {
+      const found = await this.pickDefault(pending)
+      return found.kind === 'model'
+        ? found
+        : { problem: found.say.text, require: found.say.require?.map(String) }
+    }
+
+    const resolution = await this.catalog.resolve(query, pending.taskType)
+    const names = (models: CatalogModel[]) =>
+      models
+        .slice(0, MAX_ALTERNATIVES)
+        .map(model => model.name)
+        .join(', ')
+
+    switch (resolution.kind) {
+      case 'exact':
+        return { model: resolution.model }
+      case 'ambiguous':
+        return {
+          problem: `"${cleanForReply(query)}" could mean several models: ${names(resolution.candidates)}. ask again with the full name of one.`,
+        }
+      case 'none':
+        return {
+          problem: `i couldn't find a model called "${cleanForReply(query)}".${resolution.suggestions.length > 0 ? ` the closest are ${names(resolution.suggestions)}. ask again with one of those.` : ''}`,
+        }
+    }
+  }
+
+  /** The reason the service turned one step down, if it did. */
+  private stoppedStep(
+    result: RequestResult,
+    ready: ReadyStep[],
+  ): { step: number; why: string; require: string[] } | null {
+    switch (result.kind) {
+      case 'invalid':
+        return result.step === undefined
+          ? null
+          : {
+              step: result.step,
+              why: GIVE_UP_TEXT(ready[result.step].model.name),
+              require: [ready[result.step].model.name],
+            }
+      case 'incapable': {
+        if (result.step === undefined) return null
+        const others = result.alternatives
+          .filter(takesPrompt)
+          .slice(0, MAX_ALTERNATIVES)
+          .map(model => model.name)
+        return {
+          step: result.step,
+          why: `${result.reasons.join('; ')}.${others.length > 0 ? ` these could: ${others.join(', ')}.` : ''}`,
+          require: [],
+        }
+      }
+      case 'error':
+        // a failed submit is not a step that could not be built
+        return result.step === undefined || result.laterStepsDropped
+          ? null
+          : { step: result.step, why: result.message, require: [] }
+      default:
+        return null
+    }
+  }
+
+  private stepBlocked(
+    step: number,
+    why: string,
+    input: SkillInput,
+    ctx: SkillContext,
+    require: string[] = [],
+  ): Promise<SkillOutput> {
+    return this.say(input, ctx, {
+      operation: 'generation.stepBlocked',
+      text: formatStepBlocked(step, why),
+      require: [`step ${step + 1}`, ...require],
+    })
   }
 
   /** A refusal from the service: not allowed, over a cap, or switched off. */
@@ -662,10 +947,20 @@ export class GenerationSkill implements Skill {
   }
 
   private async defaultModel(
-    { taskType, inputs = [] }: PendingGeneration,
+    pending: PendingGeneration,
     input: SkillInput,
     ctx: SkillContext,
   ): Promise<Chosen> {
+    const found = await this.pickDefault(pending)
+    return found.kind === 'model'
+      ? found
+      : { kind: 'reply', output: await this.say(input, ctx, found.say) }
+  }
+
+  private async pickDefault({
+    taskType,
+    inputs = [],
+  }: PendingGeneration): Promise<Defaulted> {
     const { defaultModels } = await this.settings.get()
     const name = defaultModels[taskType]
 
@@ -688,7 +983,7 @@ export class GenerationSkill implements Skill {
               require: [found.name],
             }
           : { operation: 'generation.noModels', text: NO_MODELS_TEXT }
-      return { kind: 'reply', output: await this.say(input, ctx, say) }
+      return { kind: 'none', say }
     }
 
     const note =
@@ -828,9 +1123,9 @@ export class GenerationSkill implements Skill {
       return this.offerAlternatives(model, misfit, pending, input, ctx, note)
     }
 
-    let spec: ModelInputSpec
+    let fill: Fill
     try {
-      spec = parseInputSpec(await this.catalog.detail(model.name))
+      fill = await this.filler(model, pending, ctx)
     } catch (error) {
       ctx.logger.warn({ error, model: model.name }, 'Could not load the model')
       return this.say(input, ctx, {
@@ -840,45 +1135,11 @@ export class GenerationSkill implements Skill {
       })
     }
 
-    const fields = spec.fields.filter(
-      field => !field.media && !field.unsupportedMedia,
-    )
-    const allowed = new Set(fields.map(field => field.name))
-    const described = describeFields(spec)
-    // With no image field of its own, the source joins the references' list.
-    const media = describeCarried(
-      inputs,
-      !spec.fields.some(
-        field =>
-          field.media?.kind === 'image' && !field.media.list && !field.endFrame,
-      ),
-    )
-
     let issues: { field: string; message: string }[] | undefined
     for (let attempt = 0; attempt < 2; attempt++) {
-      const values = await this.fill(
-        model,
-        described,
-        allowed,
-        pending,
-        media,
-        issues,
-        ctx,
+      const result = await this.service.request(
+        this.draftFor(model, pending, await fill(issues), input),
       )
-
-      const result = await this.service.request({
-        user: { ...input.discord, userId: input.userId },
-        guildId: input.guildId,
-        channelId: input.channelId,
-        taskType: model.taskType,
-        model: model.name,
-        values,
-        inputs,
-        requestMessageId: pending.requestMessageId ?? input.messageId,
-        promptSummary: pending.prompt
-          .replace(/\s+/g, ' ')
-          .slice(0, PROMPT_SUMMARY_CHARS),
-      })
 
       if (result.kind !== 'invalid') {
         return this.render(result, pending, input, ctx, note)
@@ -892,6 +1153,58 @@ export class GenerationSkill implements Skill {
       text: GIVE_UP_TEXT(model.name),
       require: [model.name],
     })
+  }
+
+  /**
+   * The fill step for one request: loads the model's fields.
+   *
+   * @throws When the model's schema cannot be loaded.
+   */
+  private async filler(
+    model: CatalogModel,
+    pending: PendingGeneration,
+    ctx: SkillContext,
+  ): Promise<Fill> {
+    const spec: ModelInputSpec = parseInputSpec(
+      await this.catalog.detail(model.name),
+    )
+    const fields = spec.fields.filter(
+      field => !field.media && !field.unsupportedMedia,
+    )
+    const allowed = new Set(fields.map(field => field.name))
+    const described = describeFields(spec)
+    // With no image field of its own, the source joins the references' list.
+    const media = describeCarried(
+      pending.inputs ?? [],
+      !spec.fields.some(
+        field =>
+          field.media?.kind === 'image' && !field.media.list && !field.endFrame,
+      ),
+    )
+
+    return issues =>
+      this.fill(model, described, allowed, pending, media, issues, ctx)
+  }
+
+  private draftFor(
+    model: CatalogModel,
+    pending: PendingGeneration,
+    values: Record<string, unknown>,
+    input: SkillInput,
+  ): GenerationDraft {
+    return {
+      user: { ...input.discord, userId: input.userId },
+      guildId: input.guildId,
+      channelId: input.channelId,
+      taskType: model.taskType,
+      model: model.name,
+      values,
+      inputs: pending.inputs ?? [],
+      requestMessageId: pending.requestMessageId ?? input.messageId,
+      promptSummary: pending.prompt
+        .replace(/\s+/g, ' ')
+        .slice(0, PROMPT_SUMMARY_CHARS),
+    }
   }
 
   /**
@@ -950,6 +1263,17 @@ export class GenerationSkill implements Skill {
   ): Promise<SkillOutput> {
     switch (result.kind) {
       case 'submitted': {
+        if (result.chain) {
+          const listing = listChainSubmitted(result.chain)
+          return this.sayList(
+            input,
+            ctx,
+            'generation.submitted',
+            { ...listing, keep: withNote(listing.keep ?? '', note) },
+            null,
+            ACK_TIMEOUT,
+          )
+        }
         const { model, estimatedCostUsd } = result.job
         return this.say(
           input,
@@ -969,6 +1293,20 @@ export class GenerationSkill implements Skill {
         )
       }
       case 'needs_confirmation': {
+        if (result.chain) {
+          const listing = listChainPriceAsk(
+            result.chain,
+            result.costUsd,
+            result.note,
+          )
+          return this.sayList(
+            input,
+            ctx,
+            'generation.priceAsk',
+            { ...listing, keep: withNote(listing.keep ?? '', note) },
+            { stage: 'confirm', jobId: result.job.id },
+          )
+        }
         const { model } = result.job
         const text = formatNeedsConfirmation(model, result.costUsd, result.note)
         return this.say(
@@ -994,7 +1332,7 @@ export class GenerationSkill implements Skill {
             {
               operation: 'generation.preparing',
               text: PREPARING_TEXT,
-              facts: `${PREPARING_TEXT} Model: ${result.job.model}.`,
+              facts: `${PREPARING_TEXT} Model${result.chain ? 's, step by step' : ''}: ${(result.chain ?? [result.job]).map(job => job.model).join(', ')}.`,
               require: [/price/i],
             },
             note,
@@ -1011,7 +1349,10 @@ export class GenerationSkill implements Skill {
             {
               operation: 'generation.error',
               text: result.message,
-              require: result.mayHaveCharged ? ['may still have charged'] : [],
+              require: [
+                ...(result.mayHaveCharged ? ['may still have charged'] : []),
+                ...(result.laterStepsDropped ? ['not run or charged'] : []),
+              ],
             },
             note,
           ),

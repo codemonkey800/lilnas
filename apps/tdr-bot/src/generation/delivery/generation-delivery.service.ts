@@ -24,6 +24,10 @@ import {
 import { formatUsd } from 'src/generation/money'
 import { MuapiResult } from 'src/generation/muapi/muapi.schemas'
 import {
+  GenerationService,
+  LATER_STEPS_DROPPED,
+} from 'src/generation/service/generation.service'
+import {
   GenerationVoiceService,
   Notice,
 } from 'src/generation/voice/generation-voice.service'
@@ -102,7 +106,16 @@ interface SendOptions {
   content: string
   files?: { attachment: string; name: string }[]
   replyTo?: string | null
-  userId: string
+  /** Who the post may ping; null for a post that mentions nobody. */
+  userId: string | null
+}
+
+/** Where a job sits in its chain. */
+interface ChainPlace {
+  /** "step 1 of 2". */
+  label: string
+  /** True when steps come after it. */
+  more: boolean
 }
 
 function cut(text: string, max: number): string {
@@ -130,6 +143,7 @@ export class GenerationDeliveryService {
     private readonly orchestration: LLMOrchestrationService,
     private readonly voice: GenerationVoiceService,
     @Inject(MINIO_CONNECTION) private readonly minio: MinioClient,
+    private readonly service: GenerationService,
   ) {}
 
   /**
@@ -167,14 +181,19 @@ export class GenerationDeliveryService {
    * and writes what was posted to the channel's thread. `followUp` makes the
    * job's user's next message route to that skill. Waits for the channel's
    * turn in flight first, so the post comes after that turn's reply.
+   *
+   * A failed step of a chain also drops the steps after it, and the post says
+   * which step it was and that the later ones were not run or charged.
    */
   async notify(
     job: GenerationJob,
     notice: Notice,
     followUp?: { skill: string; data: unknown },
   ): Promise<void> {
+    const said =
+      job.status === 'failed' ? await this.failedStep(job, notice) : notice
     await this.orchestration.whenIdle(job.channelId)
-    const voiced = await this.voice.voice(job.channelId, notice)
+    const voiced = await this.voice.voice(job.channelId, said)
     const mention = `<@${job.userId}> `
 
     await this.send(job, {
@@ -190,6 +209,37 @@ export class GenerationDeliveryService {
       }),
       followUp && { userId: job.userId, ...followUp },
     )
+  }
+
+  /** `notice` about a failed step, with the rest of its chain stopped and said. */
+  private async failedStep(
+    job: GenerationJob,
+    notice: Notice,
+  ): Promise<Notice> {
+    if (!job.chainId) return notice
+    await this.service.stopLaterSteps(job)
+    const place = await this.chainPlace(job)
+    if (!place) return notice
+
+    return {
+      ...notice,
+      text: `${place.label}: ${notice.text}${place.more ? ` ${LATER_STEPS_DROPPED}` : ''}`,
+      require: [
+        ...(notice.require ?? []),
+        place.label,
+        ...(place.more ? ['not run or charged'] : []),
+      ],
+    }
+  }
+
+  private async chainPlace(job: GenerationJob): Promise<ChainPlace | null> {
+    if (!job.chainId) return null
+    const total = (await this.jobs.listChain(job.chainId)).length
+    if (total < 2) return null
+    return {
+      label: `step ${job.stepIndex + 1} of ${total}`,
+      more: job.stepIndex + 1 < total,
+    }
   }
 
   /**
@@ -247,10 +297,14 @@ export class GenerationDeliveryService {
       this.logger.warn({ jobId: job.id }, 'Job left delivering before failing')
       return
     }
-    if (channelGone) return
+    // with nowhere to post, the steps after this one are still not wanted
+    if (channelGone) {
+      if (failed.chainId) await this.service.stopLaterSteps(failed)
+      return
+    }
 
     try {
-      await this.notify(job, {
+      await this.notify(failed, {
         operation: 'generation.undelivered',
         text: "that one finished but i couldn't deliver it.",
         context: `The finished result could not be posted. ${tagged('user_text', job.promptSummary ?? '')}`,
@@ -274,13 +328,16 @@ export class GenerationDeliveryService {
       ? ' try attaching the file instead of linking it.'
       : ''
 
-    await this.notify(job, {
-      operation: 'generation.failure',
-      text: `that one ${result.status === 'cancelled' ? 'was cancelled' : 'failed'}. you weren't charged.${hint}`,
-      context: tagged('user_text', job.promptSummary ?? ''),
-      require: ["weren't charged", ...(fetchError ? [/attach/i] : [])],
-      tail: `the error was: ${error}`,
-    })
+    await this.notify(
+      { ...job, status: 'failed' },
+      {
+        operation: 'generation.failure',
+        text: `that one ${result.status === 'cancelled' ? 'was cancelled' : 'failed'}. you weren't charged.${hint}`,
+        context: tagged('user_text', job.promptSummary ?? ''),
+        require: ["weren't charged", ...(fetchError ? [/attach/i] : [])],
+        tail: `the error was: ${error}`,
+      },
+    )
     await this.finish(job, { status: 'failed', error })
   }
 
@@ -295,8 +352,13 @@ export class GenerationDeliveryService {
 
     const outputs = await this.copyOutputs(job, result.outputs, dir)
 
-    const notice = this.resultNotice(job, outputs)
-    const mention = `<@${job.userId}> `
+    // a step with more behind it is posted as it lands, without a mention
+    const place = await this.chainPlace(job)
+    const step = place?.more ? place.label : null
+    const userId = step ? null : job.userId
+
+    const notice = this.resultNotice(job, outputs, step)
+    const mention = userId ? `<@${userId}> ` : ''
     let line = `${mention}${notice.text}`
     if (!job.deliveryMessageId) {
       // Wait for the turn that submitted the job to post its reply; voicing
@@ -309,12 +371,32 @@ export class GenerationDeliveryService {
         outputs,
         dir,
         `${mention}${voiced.discord}`,
+        userId,
       )
       await this.jobs.update(job.id, { deliveryMessageId: messageId })
     }
 
     await this.appendToThread(job, this.resultMessage(job, outputs, line))
+    // before the row is finished, so a restart in between comes back here
+    if (step) await this.startNextStep(job)
     await this.finish(job, { status: 'completed', completedAt: new Date() })
+  }
+
+  /** Submits the step after `job`, and says so when it could not start. */
+  private async startNextStep(job: GenerationJob): Promise<void> {
+    const next = await this.service.startNextStep(job)
+    if (next.kind !== 'failed') return
+
+    try {
+      await this.notify(next.job, {
+        operation: 'generation.stepFailed',
+        text: next.message,
+        context: tagged('user_text', next.job.promptSummary ?? ''),
+        require: next.mayHaveCharged ? ['may still have charged'] : [],
+      })
+    } catch (err) {
+      this.logger.warn({ err, jobId: next.job.id }, 'Could not tell the user')
+    }
   }
 
   private async finish(
@@ -465,6 +547,7 @@ export class GenerationDeliveryService {
     outputs: JobOutput[],
     dir: string,
     line: string,
+    userId: string | null,
   ): Promise<string> {
     const files = await this.localFiles(outputs, dir)
     try {
@@ -472,7 +555,7 @@ export class GenerationDeliveryService {
         content: line,
         files,
         replyTo: job.requestMessageId,
-        userId: job.userId,
+        userId,
       })
     } catch (err) {
       if (
@@ -487,7 +570,7 @@ export class GenerationDeliveryService {
         return this.send(job, {
           content: `${line}\n${links}`,
           replyTo: job.requestMessageId,
-          userId: job.userId,
+          userId,
         })
       }
       throw err
@@ -517,7 +600,11 @@ export class GenerationDeliveryService {
   }
 
   /** The finished result as a notice; its fixed text is the fallback line. */
-  private resultNotice(job: GenerationJob, outputs: JobOutput[]): Notice {
+  private resultNotice(
+    job: GenerationJob,
+    outputs: JobOutput[],
+    step: string | null,
+  ): Notice {
     const kind = outputs[0]?.kind ?? OUTPUT_KIND[job.taskType]
     const noun = outputs.length > 1 ? `${outputs.length} ${kind}s` : kind
     const lead =
@@ -525,18 +612,24 @@ export class GenerationDeliveryService {
     const price =
       job.estimatedCostUsd === null ? null : formatUsd(job.estimatedCostUsd)
 
+    const required = price ? [job.model, price] : [job.model]
+    const line = `${lead} (${price ? `${job.model}, ${price}` : job.model})`
+
     return {
-      operation: 'generation.result',
-      text: `${lead} (${price ? `${job.model}, ${price}` : job.model})`,
+      operation: step ? 'generation.stepResult' : 'generation.result',
+      text: step ? `${step}: ${line}` : line,
       context: [
         `The finished result is attached to this post: ${noun}, made with ${job.model}${price ? ` for ${price}` : ''}.`,
+        step
+          ? `It is ${step} of their request, not the final result; do not say the whole request is done.`
+          : null,
         job.promptSummary
           ? `What was asked for: ${tagged('user_text', job.promptSummary)}`
           : null,
       ]
         .filter(Boolean)
         .join(' '),
-      require: price ? [job.model, price] : [job.model],
+      require: step ? [step, ...required] : required,
     }
   }
 
@@ -597,7 +690,7 @@ export class GenerationDeliveryService {
             },
           }
         : {}),
-      allowedMentions: { users: [options.userId] },
+      allowedMentions: { users: options.userId ? [options.userId] : [] },
     })
     return message.id
   }

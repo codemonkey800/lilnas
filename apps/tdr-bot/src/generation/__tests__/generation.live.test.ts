@@ -178,6 +178,7 @@ describeLive('generation, end to end (MuAPI sandbox, Postgres, MinIO)', () => {
       recorder.orchestration,
       fixedVoice,
       minio,
+      service,
     )
     const poller = new GenerationPollerService(
       repository,

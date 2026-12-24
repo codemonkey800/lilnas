@@ -157,6 +157,8 @@ describe('GenerationDeliveryService', () => {
       orchestration as never,
       voice as never,
       minio as never,
+      // only chain steps use it, and none of these jobs is one
+      {} as never,
     )
 
   const run = async (

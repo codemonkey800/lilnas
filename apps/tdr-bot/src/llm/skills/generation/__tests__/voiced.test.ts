@@ -64,6 +64,7 @@ const PLAN: Plan = {
     count: null,
   },
   inputs: [],
+  steps: [],
 }
 
 const DEFAULT_MODELS = {

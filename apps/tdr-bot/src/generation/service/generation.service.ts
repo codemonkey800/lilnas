@@ -22,8 +22,11 @@ import {
 import {
   GenerationJob,
   GenerationJobsRepository,
+  newChainId,
+  NewGenerationJob,
   newJobId,
 } from 'src/generation/jobs/generation-jobs.repository'
+import { roundUsd } from 'src/generation/money'
 import { MuapiClient } from 'src/generation/muapi/muapi.client'
 import { MuapiError } from 'src/generation/muapi/muapi.errors'
 import {
@@ -51,23 +54,107 @@ export interface GenerationDraft {
   promptSummary: string
 }
 
+/**
+ * For a chain, `job` is its first step and `chain` every step in order, and
+ * `costUsd` is the sum of them all. `step` (0-based) says which step could not
+ * be run.
+ */
 export type RequestResult =
-  | { kind: 'submitted'; job: GenerationJob }
+  | { kind: 'submitted'; job: GenerationJob; chain?: GenerationJob[] }
   | {
       kind: 'needs_confirmation'
       job: GenerationJob
       costUsd: number
       note?: string
+      chain?: GenerationJob[]
     }
-  | { kind: 'preparing'; job: GenerationJob }
+  | { kind: 'preparing'; job: GenerationJob; chain?: GenerationJob[] }
   | { kind: 'refused'; reason: string; message: string }
-  | { kind: 'invalid'; issues: { field: string; message: string }[] }
-  | { kind: 'incapable'; reasons: string[]; alternatives: CatalogModel[] }
-  /** `mayHaveCharged`: no usable answer to a submit, so MuAPI may be running it. */
-  | { kind: 'error'; message: string; mayHaveCharged?: boolean }
+  | {
+      kind: 'invalid'
+      issues: { field: string; message: string }[]
+      step?: number
+    }
+  | {
+      kind: 'incapable'
+      reasons: string[]
+      alternatives: CatalogModel[]
+      step?: number
+    }
+  /**
+   * `mayHaveCharged`: no usable answer to a submit, so MuAPI may be running it.
+   * `laterStepsDropped`: a chain was stored and its first step failed to start.
+   */
+  | {
+      kind: 'error'
+      message: string
+      mayHaveCharged?: boolean
+      step?: number
+      laterStepsDropped?: boolean
+    }
+
+/** What handing a finished step on to the next one came to. */
+export type NextStep =
+  | { kind: 'none' }
+  | { kind: 'started'; job: GenerationJob }
+  /** `job` is the step that could not start, already marked failed. */
+  | {
+      kind: 'failed'
+      job: GenerationJob
+      message: string
+      mayHaveCharged?: boolean
+    }
 
 /** What the locked part of a request decided: an answer, or a counted job to send. */
 type Locked = { result: RequestResult } | { send: GenerationJob }
+
+/** The same for a chain, whose first step is the one to send. */
+type LockedChain = { result: RequestResult } | { send: GenerationJob[] }
+
+/** A request's inputs made ready and its body built, or why it cannot be. */
+type Built =
+  | {
+      ok: true
+      inputs: GenerationInput[]
+      body: Record<string, unknown>
+    }
+  | {
+      ok: false
+      result: Extract<
+        RequestResult,
+        { kind: 'error' | 'invalid' | 'incapable' }
+      >
+    }
+
+/** The most steps one request can chain. */
+export const MAX_CHAIN_STEPS = 3
+
+/** Said after a failed step of a chain that has steps behind it. */
+export const LATER_STEPS_DROPPED = 'the later steps were not run or charged.'
+
+const TOO_MANY_STEPS_MESSAGE = `i can do at most ${MAX_CHAIN_STEPS} steps in one go.`
+
+const PAGE_IN_LATER_STEP_MESSAGE =
+  'a link to a video page can only be used in the first step.'
+
+const BAD_STEP_INPUT_MESSAGE =
+  "that step uses the result of a step that doesn't come before it."
+
+const STEP_OUTPUT_LOST_MESSAGE =
+  "i couldn't find the earlier step's result, so i didn't start the next one."
+
+const STEP_UNBUILDABLE_MESSAGE =
+  "i couldn't build the next step from the earlier step's result, so i didn't start it."
+
+/**
+ * Stands where an earlier step's output will go while a later step is checked
+ * and priced. MuAPI's estimate does not open links, and the request is never
+ * sent with it: the body is rebuilt from the real output before the submit.
+ */
+const PENDING_STEP_URL: Record<MediaKind, string> = {
+  image: 'https://storage.lilnas.io/generations/earlier-step/result.png',
+  video: 'https://storage.lilnas.io/generations/earlier-step/result.mp4',
+}
 
 /** What a `preparing` row keeps in its `body` column until it is priced. */
 const PreparingBodySchema = z.object({
@@ -141,6 +228,65 @@ function maxDurationOf(spec: ModelInputSpec): number | undefined {
     .map(Number)
     .filter(value => Number.isFinite(value) && value > 0)
   return options.length > 0 ? Math.max(...options) : undefined
+}
+
+/** The 0-based step an `S1`-style input takes its media from. */
+function sourceStep(input: GenerationInput): number | null {
+  if (input.source !== 'step') return null
+  const match = /^S(\d+)$/.exec(input.ref)
+  return match ? Number(match[1]) - 1 : -1
+}
+
+/** Points each step input at the row of the step it comes from. */
+function linkSteps(
+  inputs: GenerationInput[],
+  ids: string[],
+): GenerationInput[] {
+  return inputs.map(input => {
+    const step = sourceStep(input)
+    return step === null
+      ? input
+      : { ...input, jobId: ids[step], outputIndex: input.outputIndex ?? 0 }
+  })
+}
+
+/** The length asked of a step, when its request names one. */
+function requestedSec(body: Record<string, unknown>): number | 'unknown' {
+  const seconds = Number(body.duration)
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : 'unknown'
+}
+
+/** The body without the stand-in links, for a row that waits on its input. */
+function withoutPendingUrls(
+  body: Record<string, unknown>,
+): Record<string, unknown> {
+  const pending = new Set<unknown>(Object.values(PENDING_STEP_URL))
+  return Object.fromEntries(
+    Object.entries(body).filter(([, value]) =>
+      Array.isArray(value)
+        ? !value.some(item => pending.has(item))
+        : !pending.has(value),
+    ),
+  )
+}
+
+/** The draft a stored row stands for, with `values` as its fields. */
+function draftOf(
+  job: GenerationJob,
+  values: Record<string, unknown>,
+  inputs: GenerationInput[] = job.inputs,
+): GenerationDraft {
+  return {
+    user: { userId: job.userId, username: job.userName },
+    guildId: job.guildId,
+    channelId: job.channelId,
+    requestMessageId: job.requestMessageId ?? undefined,
+    taskType: job.taskType,
+    model: job.model,
+    values,
+    inputs,
+    promptSummary: job.promptSummary,
+  }
 }
 
 /** The columns a job row takes from its draft, priced or not. */
@@ -256,6 +402,8 @@ export class GenerationService implements OnModuleDestroy {
       return refused(NOT_PREPARING, NOT_PREPARING_MESSAGE)
     }
 
+    if (job.chainId) return this.continuePreparedChain(job.chainId)
+
     const stored = PreparingBodySchema.safeParse(job.body)
     if (!stored.success || job.inputs.some(input => input.kind === 'page')) {
       this.logger.error({ jobId }, 'preparing row cannot be continued')
@@ -266,20 +414,185 @@ export class GenerationService implements OnModuleDestroy {
     if (!spec) return this.specFailed(job.model)
 
     return this.priceAndSend(
-      {
-        user: { userId: job.userId, username: job.userName },
-        guildId: job.guildId,
-        channelId: job.channelId,
-        requestMessageId: job.requestMessageId ?? undefined,
-        taskType: job.taskType,
-        model: job.model,
-        values: stored.data.draft.values,
-        inputs: job.inputs,
-        promptSummary: job.promptSummary,
-      },
+      draftOf(job, stored.data.draft.values),
       spec,
       job.id,
     )
+  }
+
+  /**
+   * A request of up to {@link MAX_CHAIN_STEPS} steps, each its own job, where a
+   * later step may take an earlier one's output (an input with `source: 'step'`
+   * and `ref` `S1`, `S2`). Every step is checked, built and priced first; the
+   * guard decides once on the sum, and the rows are stored together under one
+   * `chainId`: the first submitted (or all awaiting confirmation), the rest
+   * `waiting` for {@link startNextStep}.
+   */
+  async requestChain(drafts: GenerationDraft[]): Promise<RequestResult> {
+    const [first] = drafts
+    if (!first || drafts.length > MAX_CHAIN_STEPS) {
+      return refused('too_many_steps', TOO_MANY_STEPS_MESSAGE)
+    }
+    if (drafts.length === 1) return this.request(first)
+
+    const refusal = await this.guard.precheck(first.user.userId)
+    if (refusal) return refused(refusal.reason, refusal.message)
+
+    for (const [step, draft] of drafts.entries()) {
+      if (step > 0 && draft.inputs.some(input => input.kind === 'page')) {
+        return { kind: 'error', message: PAGE_IN_LATER_STEP_MESSAGE, step }
+      }
+      const earlier = draft.inputs.map(sourceStep)
+      if (earlier.some(from => from !== null && (from < 0 || from >= step))) {
+        return { kind: 'error', message: BAD_STEP_INPUT_MESSAGE, step }
+      }
+    }
+
+    const specs: ModelInputSpec[] = []
+    for (const [step, draft] of drafts.entries()) {
+      const spec = await this.spec(draft.model)
+      if (!spec) return { ...this.specFailed(draft.model), step }
+      specs.push(spec)
+    }
+
+    // a first step with a page link is built once its video has been fetched
+    const fetches = first.inputs.some(input => input.kind === 'page')
+    const built: Extract<Built, { ok: true }>[] = []
+    for (const [step, draft] of drafts.entries()) {
+      if (fetches && step === 0) continue
+      const one = await this.build(draft, specs[step])
+      if (!one.ok) return { ...one.result, step }
+      built.push(one)
+    }
+
+    return fetches
+      ? this.insertPreparingChain(drafts, specs)
+      : this.priceAndSendChain(drafts, specs, built)
+  }
+
+  /**
+   * Hands a finished step of a chain on: the next step gets the finished
+   * step's file on our storage as its input (MuAPI can fetch those links) and
+   * is submitted. It was priced and agreed to with the rest of the chain, so
+   * only whether the user may still generate is checked. Safe to call again:
+   * only a `waiting` step is ever started.
+   */
+  async startNextStep(done: GenerationJob): Promise<NextStep> {
+    if (!done.chainId) return { kind: 'none' }
+    const chain = await this.jobs.listChain(done.chainId)
+    const next = chain.find(row => row.stepIndex === done.stepIndex + 1)
+    if (next?.status !== 'waiting') return { kind: 'none' }
+
+    const fail = async (message: string): Promise<NextStep> => {
+      const failed = await this.jobs.transition(next.id, 'waiting', {
+        status: 'failed',
+        error: message,
+      })
+      return failed
+        ? { kind: 'failed', job: failed, message }
+        : { kind: 'none' }
+    }
+
+    const inputs: GenerationInput[] = []
+    for (const input of next.inputs) {
+      if (input.source !== 'step') {
+        inputs.push(input)
+        continue
+      }
+      const from = chain.find(row => row.id === input.jobId)
+      const output = from?.outputs[input.outputIndex ?? 0]
+      if (!output) return fail(STEP_OUTPUT_LOST_MESSAGE)
+      inputs.push({ ...input, url: output.publicUrl })
+    }
+
+    const spec = await this.spec(next.model)
+    if (!spec) {
+      return fail(
+        `i couldn't load the details for ${next.model}, so i didn't start it.`,
+      )
+    }
+
+    const values = (next.body ?? {}) as Record<string, unknown>
+    const built = await this.build(draftOf(next, values, inputs), spec)
+    if (!built.ok) {
+      this.logger.warn(
+        { jobId: next.id, result: built.result.kind },
+        'the next step of a chain cannot be built',
+      )
+      return fail(
+        built.result.kind === 'error'
+          ? built.result.message
+          : STEP_UNBUILDABLE_MESSAGE,
+      )
+    }
+
+    // already counted against the cap, so this asks only about access
+    const access = await this.guard.decide({
+      userId: next.userId,
+      costUsd: 0,
+      lengthUnknown: false,
+      confirmed: true,
+    })
+    if (access.action === 'refuse') return fail(access.message)
+
+    const claimed = await this.jobs.transition(next.id, 'waiting', {
+      status: 'submitted',
+      body: built.body,
+      inputs: built.inputs,
+      nextPollAt: this.submitGraceEnd(),
+    })
+    if (!claimed) return { kind: 'none' }
+
+    const result = await this.trackedSubmit(claimed)
+    return result.kind === 'error'
+      ? {
+          kind: 'failed',
+          job: { ...claimed, status: 'failed' },
+          message: result.message,
+          ...(result.mayHaveCharged ? { mayHaveCharged: true } : {}),
+        }
+      : { kind: 'started', job: claimed }
+  }
+
+  /** Cancels the steps of `job`'s chain that come after it and have not started. */
+  async stopLaterSteps(job: GenerationJob): Promise<void> {
+    if (!job.chainId) return
+    for (const row of await this.jobs.listChain(job.chainId)) {
+      if (row.stepIndex <= job.stepIndex) continue
+      await this.jobs.transition(row.id, ['awaiting_confirmation', 'waiting'], {
+        status: 'cancelled',
+      })
+    }
+  }
+
+  private async continuePreparedChain(chainId: string): Promise<RequestResult> {
+    const rows = await this.jobs.listChain(chainId)
+
+    const drafts: GenerationDraft[] = []
+    for (const row of rows) {
+      const stored = PreparingBodySchema.safeParse(row.body)
+      if (!stored.success || row.inputs.some(input => input.kind === 'page')) {
+        this.logger.error(
+          { jobId: row.id },
+          'preparing row cannot be continued',
+        )
+        return { kind: 'error', message: PREPARING_LOST_MESSAGE }
+      }
+      drafts.push(draftOf(row, stored.data.draft.values))
+    }
+
+    const specs: ModelInputSpec[] = []
+    const built: Extract<Built, { ok: true }>[] = []
+    for (const [step, draft] of drafts.entries()) {
+      const spec = await this.spec(draft.model)
+      if (!spec) return { ...this.specFailed(draft.model), step }
+      const one = await this.build(draft, spec)
+      if (!one.ok) return { ...one.result, step }
+      specs.push(spec)
+      built.push(one)
+    }
+
+    return this.priceAndSendChain(drafts, specs, built, rows)
   }
 
   /** The model's input fields; null when its schema cannot be loaded. */
@@ -292,7 +605,7 @@ export class GenerationService implements OnModuleDestroy {
     }
   }
 
-  private specFailed(model: string): RequestResult {
+  private specFailed(model: string): Extract<RequestResult, { kind: 'error' }> {
     return {
       kind: 'error',
       message: `i couldn't load the details for ${model}. try again in a bit.`,
@@ -318,10 +631,238 @@ export class GenerationService implements OnModuleDestroy {
     })
   }
 
+  private insertPreparingChain(
+    drafts: GenerationDraft[],
+    specs: ModelInputSpec[],
+  ): Promise<RequestResult> {
+    const userId = drafts[0].user.userId
+    return this.withUserLock<RequestResult>(userId, async () => {
+      const refusal = await this.guard.precheck(userId)
+      if (refusal) return refused(refusal.reason, refusal.message)
+
+      const ids = drafts.map(() => newJobId())
+      const chainId = newChainId()
+      const chain = await this.jobs.insertMany(
+        drafts.map((draft, step) => ({
+          ...rowOf(draft, specs[step]),
+          ...this.chainColumns(ids, chainId, step),
+          status: step === 0 ? 'preparing' : 'waiting',
+          body: { draft: { values: draft.values } },
+          inputs: linkSteps(draft.inputs, ids),
+        })),
+      )
+      return { kind: 'preparing', job: chain[0], chain }
+    })
+  }
+
+  /** A step's place in its chain; the times keep the steps in order in lists. */
+  private chainColumns(ids: string[], chainId: string, step: number) {
+    return {
+      id: ids[step],
+      chainId,
+      stepIndex: step,
+      createdAt: new Date(this.now() + step),
+    }
+  }
+
   /**
-   * Everything after the precheck: ready the inputs, place the media, build
-   * the body, price it, decide, then store and maybe submit. The job is a new
-   * row, or the `preparing` row `preparedId`.
+   * Prices every step, decides once on the sum, then stores the chain (new
+   * rows, or the `preparing` chain's own) and maybe submits its first step.
+   */
+  private async priceAndSendChain(
+    drafts: GenerationDraft[],
+    specs: ModelInputSpec[],
+    built: Extract<Built, { ok: true }>[],
+    stored?: GenerationJob[],
+  ): Promise<RequestResult> {
+    const userId = drafts[0].user.userId
+    const ids = stored?.map(row => row.id) ?? drafts.map(() => newJobId())
+
+    const locked = await this.withUserLock<LockedChain>(userId, async () => {
+      const prices: Price[] = []
+      for (const [step, draft] of drafts.entries()) {
+        try {
+          prices.push(await this.priceStep(draft, specs[step], built, step))
+        } catch (err) {
+          this.logger.warn({ err, model: draft.model }, 'price estimate failed')
+          return { result: refused('estimate_failed', ESTIMATE_FAILED_MESSAGE) }
+        }
+      }
+
+      const note = prices.flatMap(price => price.note ?? []).join(' ')
+      const decision = await this.guard.decide({
+        userId,
+        costUsd: roundUsd(
+          prices.reduce((total, price) => total + price.costUsd, 0),
+        ),
+        lengthUnknown: prices.some(price => price.lengthUnknown),
+        note: note || undefined,
+        confirmed: false,
+      })
+      if (decision.action === 'refuse') {
+        return { result: refused(decision.reason, decision.message) }
+      }
+
+      const ask = decision.action === 'confirm'
+      const patches = built.map(({ inputs, body }, step) => ({
+        status: ask
+          ? ('awaiting_confirmation' as const)
+          : step === 0
+            ? ('submitted' as const)
+            : ('waiting' as const),
+        body: step === 0 ? body : withoutPendingUrls(body),
+        inputs: linkSteps(inputs, ids),
+        estimatedCostUsd: prices[step].costUsd,
+        costNote: prices[step].note ?? null,
+        endpoint: specs[step].endpoint,
+        nextPollAt: !ask && step === 0 ? this.submitGraceEnd() : null,
+      }))
+
+      const chainId = newChainId()
+      const chain = stored
+        ? await this.claimPrepared(stored, patches)
+        : await this.jobs.insertMany(
+            drafts.map((draft, step) => ({
+              ...rowOf(draft, specs[step]),
+              ...this.chainColumns(ids, chainId, step),
+              ...patches[step],
+            })),
+          )
+      // cancelled while it was being priced
+      if (!chain) {
+        return { result: refused(NOT_PREPARING, NOT_PREPARING_MESSAGE) }
+      }
+
+      if (!ask) return { send: chain }
+      return {
+        result: {
+          kind: 'needs_confirmation',
+          job: chain[0],
+          costUsd: decision.costUsd,
+          ...(decision.note ? { note: decision.note } : {}),
+          chain,
+        },
+      }
+    })
+    return 'result' in locked ? locked.result : this.submitChain(locked.send)
+  }
+
+  /**
+   * One step's price. A step that edits an earlier step's video is priced by
+   * the length asked of that step, or as a video of unknown length.
+   */
+  private async priceStep(
+    draft: GenerationDraft,
+    spec: ModelInputSpec,
+    built: Extract<Built, { ok: true }>[],
+    step: number,
+  ): Promise<Price> {
+    const { inputs, body } = built[step]
+    const video = this.sourceVideo(inputs)
+    const from = video ? sourceStep(video) : null
+
+    const price = await this.guard.price(draft.model, body, {
+      sourceVideoSec:
+        from === null
+          ? this.sourceVideoSec(inputs)
+          : requestedSec(built[from].body),
+      maxDuration: maxDurationOf(spec),
+    })
+    return from !== null && price.lengthUnknown
+      ? {
+          ...price,
+          note: `step ${step + 1} is billed by how long step ${from + 1}'s video is, which isn't known yet, so it could differ from that estimate.`,
+        }
+      : price
+  }
+
+  /** Moves a `preparing` chain's rows on; null when it was cancelled meanwhile. */
+  private async claimPrepared(
+    rows: GenerationJob[],
+    patches: Partial<NewGenerationJob>[],
+  ): Promise<GenerationJob[] | null> {
+    const claimed: GenerationJob[] = []
+    for (const [step, row] of rows.entries()) {
+      const job = await this.jobs.transition(
+        row.id,
+        step === 0 ? 'preparing' : 'waiting',
+        patches[step],
+      )
+      if (!job) return null
+      claimed.push(job)
+    }
+    return claimed
+  }
+
+  /** Submits a stored chain's first step; if that fails the rest are dropped. */
+  private async submitChain(chain: GenerationJob[]): Promise<RequestResult> {
+    const [first, ...later] = chain
+    const result = await this.trackedSubmit(first)
+    if (result.kind === 'submitted') {
+      return { ...result, chain: [result.job, ...later] }
+    }
+    if (result.kind !== 'error') return result
+
+    await this.stopLaterSteps(first)
+    return {
+      ...result,
+      message: `${result.message} ${LATER_STEPS_DROPPED}`,
+      step: 0,
+      laterStepsDropped: true,
+    }
+  }
+
+  /**
+   * Readies the inputs, places the media and builds the body. A step input
+   * that has no file yet stands in as {@link PENDING_STEP_URL}.
+   */
+  private async build(
+    draft: GenerationDraft,
+    spec: ModelInputSpec,
+  ): Promise<Built> {
+    // fresh links and video lengths, then put each input with a URL where the
+    // model takes it
+    let inputs: GenerationInput[]
+    try {
+      inputs = await this.resolver.ready(draft.inputs)
+    } catch (err) {
+      if (err instanceof InputError) {
+        return { ok: false, result: { kind: 'error', message: err.message } }
+      }
+      throw err
+    }
+    const supplied: SuppliedMedia[] = []
+    for (const input of inputs) {
+      if (input.kind === 'page') continue
+      const url =
+        input.url ??
+        (input.source === 'step' ? PENDING_STEP_URL[input.kind] : undefined)
+      if (url) {
+        supplied.push({ kind: input.kind, use: input.use ?? 'source', url })
+      }
+    }
+    const placement = placeMedia(spec, supplied)
+    if (!placement.ok) {
+      return {
+        ok: false,
+        result: {
+          kind: 'incapable',
+          reasons: placement.reasons,
+          alternatives: await this.alternatives(draft, supplied),
+        },
+      }
+    }
+
+    const built = buildBody(spec, draft.values, placement.media)
+    return built.ok
+      ? { ok: true, inputs, body: built.body }
+      : { ok: false, result: { kind: 'invalid', issues: built.issues } }
+  }
+
+  /**
+   * Everything after the precheck: build the request, price it, decide, then
+   * store and maybe submit. The job is a new row, or the `preparing` row
+   * `preparedId`.
    */
   private async priceAndSend(
     draft: GenerationDraft,
@@ -330,39 +871,9 @@ export class GenerationService implements OnModuleDestroy {
   ): Promise<RequestResult> {
     const userId = draft.user.userId
 
-    // fresh links and video lengths, then put each input with a URL where the
-    // model takes it
-    let inputs: GenerationInput[]
-    try {
-      inputs = await this.resolver.ready(draft.inputs)
-    } catch (err) {
-      if (err instanceof InputError) {
-        return { kind: 'error', message: err.message }
-      }
-      throw err
-    }
-    const supplied: SuppliedMedia[] = []
-    for (const input of inputs) {
-      if (input.url && input.kind !== 'page') {
-        supplied.push({
-          kind: input.kind,
-          use: input.use ?? 'source',
-          url: input.url,
-        })
-      }
-    }
-    const placement = placeMedia(spec, supplied)
-    if (!placement.ok) {
-      return {
-        kind: 'incapable',
-        reasons: placement.reasons,
-        alternatives: await this.alternatives(draft, supplied),
-      }
-    }
-
-    const built = buildBody(spec, draft.values, placement.media)
-    if (!built.ok) return { kind: 'invalid', issues: built.issues }
-    const body = built.body
+    const built = await this.build(draft, spec)
+    if (!built.ok) return built.result
+    const { inputs, body } = built
 
     // Price, decide and store under the user's lock so two requests cannot both
     // pass the cap. The lock is let go before the submit: a slow MuAPI call
@@ -429,51 +940,92 @@ export class GenerationService implements OnModuleDestroy {
     return 'result' in locked ? locked.result : this.trackedSubmit(locked.send)
   }
 
-  /** The user said yes to an awaiting_confirmation job. */
+  /** The user said yes to an awaiting_confirmation job, or to its whole chain. */
   async confirm(jobId: string, userId: string): Promise<RequestResult> {
     const refusal = await this.guard.precheck(userId)
     if (refusal) return refused(refusal.reason, refusal.message)
 
-    const locked = await this.withUserLock<Locked>(userId, async () => {
-      const found = await this.jobs.findById(jobId)
-      if (
-        !found ||
-        found.userId !== userId ||
-        found.status !== 'awaiting_confirmation'
-      ) {
-        return { result: refused('not_found', NOT_FOUND_MESSAGE) }
-      }
+    const locked = await this.withUserLock<Locked | LockedChain>(
+      userId,
+      async () => {
+        const found = await this.jobs.findById(jobId)
+        if (!found || found.userId !== userId) {
+          return { result: refused('not_found', NOT_FOUND_MESSAGE) }
+        }
+        const chain = found.chainId
+          ? await this.jobs.listChain(found.chainId)
+          : [found]
+        const [first, ...later] = chain
+        if (first?.status !== 'awaiting_confirmation') {
+          return { result: refused('not_found', NOT_FOUND_MESSAGE) }
+        }
 
-      // allowlist, cap and concurrency may have changed since the question
-      const decision = await this.guard.decide({
-        userId,
-        costUsd: found.estimatedCostUsd ?? 0,
-        lengthUnknown: false,
-        confirmed: true,
-      })
-      if (decision.action === 'refuse') {
-        return { result: refused(decision.reason, decision.message) }
-      }
+        // allowlist, cap and concurrency may have changed since the question
+        const decision = await this.guard.decide({
+          userId,
+          costUsd: roundUsd(
+            chain.reduce(
+              (total, row) => total + (row.estimatedCostUsd ?? 0),
+              0,
+            ),
+          ),
+          lengthUnknown: false,
+          confirmed: true,
+        })
+        if (decision.action === 'refuse') {
+          return { result: refused(decision.reason, decision.message) }
+        }
 
-      // compare-and-set: of two yeses only one gets the job
-      const claimed = await this.jobs.transition(
-        found.id,
-        'awaiting_confirmation',
-        { status: 'submitted', nextPollAt: this.submitGraceEnd() },
-      )
-      return claimed
-        ? { send: claimed }
-        : { result: refused('not_found', NOT_FOUND_MESSAGE) }
-    })
-    return 'result' in locked ? locked.result : this.trackedSubmit(locked.send)
+        // compare-and-set: of two yeses only one gets the job
+        const claimed = await this.jobs.transition(
+          first.id,
+          'awaiting_confirmation',
+          { status: 'submitted', nextPollAt: this.submitGraceEnd() },
+        )
+        if (!claimed) {
+          return { result: refused('not_found', NOT_FOUND_MESSAGE) }
+        }
+        if (!found.chainId) return { send: claimed }
+
+        const waiting: GenerationJob[] = []
+        for (const row of later) {
+          const job = await this.jobs.transition(
+            row.id,
+            'awaiting_confirmation',
+            { status: 'waiting' },
+          )
+          if (job) waiting.push(job)
+        }
+        return { send: [claimed, ...waiting] }
+      },
+    )
+    if ('result' in locked) return locked.result
+    return Array.isArray(locked.send)
+      ? this.submitChain(locked.send)
+      : this.trackedSubmit(locked.send)
   }
 
-  /** awaiting_confirmation, preparing or waiting become cancelled; a submitted job is marked cancelled and no longer polled. */
+  /**
+   * awaiting_confirmation, preparing or waiting become cancelled; a submitted
+   * job is marked cancelled and no longer polled. On any step of a chain this
+   * cancels every step that still can be.
+   */
   async cancel(jobId: string, userId: string): Promise<GenerationJob | null> {
     const found = await this.jobs.findById(jobId)
     if (!found || found.userId !== userId) return null
-    if (!CANCELLABLE.includes(found.status)) return null
-    return this.jobs.transition(found.id, CANCELLABLE, { status: 'cancelled' })
+
+    const rows = found.chainId
+      ? await this.jobs.listChain(found.chainId)
+      : [found]
+    const cancelled: GenerationJob[] = []
+    for (const row of rows) {
+      if (!CANCELLABLE.includes(row.status)) continue
+      const job = await this.jobs.transition(row.id, CANCELLABLE, {
+        status: 'cancelled',
+      })
+      if (job) cancelled.push(job)
+    }
+    return cancelled.find(job => job.id === found.id) ?? cancelled[0] ?? null
   }
 
   pendingConfirmation(
@@ -557,13 +1109,17 @@ export class GenerationService implements OnModuleDestroy {
     return new Date(this.now() + SUBMIT_GRACE_MS)
   }
 
+  private sourceVideo(inputs: GenerationInput[]): GenerationInput | undefined {
+    return inputs.find(
+      input => input.kind === 'video' && (input.use ?? 'source') === 'source',
+    )
+  }
+
   /** Seconds of the source video, 'unknown' when it has none, undefined without one. */
   private sourceVideoSec(
     inputs: GenerationInput[],
   ): number | 'unknown' | undefined {
-    const video = inputs.find(
-      input => input.kind === 'video' && (input.use ?? 'source') === 'source',
-    )
+    const video = this.sourceVideo(inputs)
     if (!video) return undefined
     return video.durationSec !== undefined && video.durationSec > 0
       ? video.durationSec

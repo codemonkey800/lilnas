@@ -16,6 +16,7 @@ const FULL_NULL = {
     count: null,
   },
   inputs: [],
+  steps: [],
 }
 
 describe('PlanSchema', () => {
@@ -40,6 +41,7 @@ describe('PlanSchema', () => {
         { ref: 'A1', use: 'source' },
         { ref: 'L1', use: 'reference' },
       ],
+      steps: [],
     }
 
     expect(PlanSchema.parse(plan)).toEqual(plan)
@@ -59,6 +61,7 @@ describe('PlanSchema', () => {
     'listQuery',
     'options',
     'inputs',
+    'steps',
   ])('requires %s', key => {
     const rest = Object.fromEntries(
       Object.entries(FULL_NULL).filter(([k]) => k !== key),

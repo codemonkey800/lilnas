@@ -53,6 +53,10 @@ export function newJobId(): string {
   return `gen_${nanoid(12)}`
 }
 
+export function newChainId(): string {
+  return `chain_${nanoid(12)}`
+}
+
 function fromRow(row: GenerationJobRow): GenerationJob {
   const cost = row.estimatedCostUsd
   return {
@@ -85,6 +89,15 @@ export class GenerationJobsRepository {
       .values(toRow(row))
       .returning()
     return fromRow(created)
+  }
+
+  /** Inserts the rows in one statement, so a chain is stored whole or not at all. */
+  async insertMany(rows: NewGenerationJob[]): Promise<GenerationJob[]> {
+    const created = await this.drizzle.db
+      .insert(generationJobs)
+      .values(rows.map(toRow))
+      .returning()
+    return created.map(fromRow).sort((a, b) => a.stepIndex - b.stepIndex)
   }
 
   async findById(id: string): Promise<GenerationJob | null> {

@@ -91,6 +91,13 @@ export function buildPlanPrompt(
     - "reference": a picture to borrow a person, object or style from.
     - With nothing attached, "this", "it" and "that one" mean the replied-to message (its R refs) or, when it is not a reply, the most recent result (P1).
 
+    steps: almost always an empty list, because most requests are one step. A chain is only for a message that names two or more results in order, where a later one is made from an earlier one ("generate an image of a knight, then animate it", "make this photo a cartoon and then turn it into a 5 second video"). Then list every step in order, each as { "taskType", "modelQuery", "prompt", "options", "inputs" } holding only what belongs to that step, with the rules above.
+    - A step's inputs may also use "S1" or "S2": the result of step 1 or step 2, as in { "ref": "S1", "use": "source" }. "then animate it" is an "image-to-video" step with S1 as its source.
+    - Getting a video from a link is not a step: the link is an input of the step that uses it.
+    - Several versions of one thing are count, not steps.
+    - When steps is not empty, set the top-level taskType, modelQuery and prompt to null and inputs to an empty list.
+    - List every step the user asked for, even if there are more than three.
+
     Earlier messages are context only; plan the latest message.${attachedBlock}${availableBlock}
   `)
 }

@@ -1,7 +1,7 @@
 import type { JobStatus } from 'src/generation/generation.types'
 import { TASK_TYPES, TaskType } from 'src/generation/generation.types'
 import type { GenerationJob } from 'src/generation/jobs/generation-jobs.repository'
-import { formatUsd } from 'src/generation/money'
+import { formatUsd, roundUsd } from 'src/generation/money'
 
 /** Discord's limit is 2000; stay under it with room for a mention. */
 export const MAX_REPLY_CHARS = 1900
@@ -383,6 +383,71 @@ export const formatNeedsConfirmation = (
 
 export const PREPARING_TEXT =
   "fetching the video from that link first, i'll come back with the price."
+
+// ── chains ──────────────────────────────────────────────────────────────────
+
+const chainTotal = (chain: GenerationJob[]) =>
+  roundUsd(chain.reduce((sum, job) => sum + (job.estimatedCostUsd ?? 0), 0))
+
+const stepPrice = (job: GenerationJob) =>
+  `about ${formatUsd(job.estimatedCostUsd ?? 0)}`
+
+/** "step 1 with flux (about $0.01), step 2 with wan (about $0.20)". */
+const chainLine = (chain: GenerationJob[]) =>
+  chain
+    .map(
+      (job, index) => `step ${index + 1} with ${job.model} (${stepPrice(job)})`,
+    )
+    .join(', ')
+
+const chainItems = (chain: GenerationJob[]) =>
+  chain.map(
+    (job, index) =>
+      `${index + 1}. **${job.model}** (${taskTypeLabel(job.taskType)}): ${stepPrice(job)}`,
+  )
+
+export const formatChainSubmitted = (chain: GenerationJob[]) =>
+  `on it: ${chainLine(chain)}, about ${formatUsd(chainTotal(chain))} in total. i'll post each step as it finishes.`
+
+export const formatChainNeedsConfirmation = (
+  chain: GenerationJob[],
+  costUsd: number,
+  note?: string,
+) =>
+  `that'll cost about ${formatUsd(costUsd)} in total: ${chainLine(chain)}.${note ? ` ${note}` : ''} reply **yes** to run them all or **no** to cancel.`
+
+/** A started chain: its steps, with the total added by code. */
+export function listChainSubmitted(chain: GenerationJob[]): Listing {
+  return {
+    head: 'the steps:',
+    keep: `on it: ${chain.length} steps, about ${formatUsd(chainTotal(chain))} in total. i'll post each one as it finishes.`,
+    items: chainItems(chain),
+    tail: '',
+    facts: `The user's request runs as ${chain.length} steps, one after another, and has been started. The list names each step with its model and price. The total, and that each step is posted as it finishes, are added by code after your lead-in, so do not repeat them.`,
+  }
+}
+
+/** A priced chain waiting for one yes; the total and the question are code's. */
+export function listChainPriceAsk(
+  chain: GenerationJob[],
+  costUsd: number,
+  note?: string,
+): Listing {
+  return {
+    head: 'the steps:',
+    keep: `${chain.length} steps, about ${formatUsd(costUsd)} in total.${note ? ` ${note}` : ''} reply **yes** to run them all or **no** to cancel.`,
+    items: chainItems(chain),
+    tail: '',
+    facts: `The user's request takes ${chain.length} steps, one after another. It costs money, so nothing runs until they agree. The list names each step with its model and price. The total and the question (reply yes to run all, no to cancel) are added by code after your lead-in, so do not repeat them.`,
+  }
+}
+
+/** Why a chain was not started, naming the step (0-based) that stopped it. */
+export const formatStepBlocked = (step: number, why: string) =>
+  `i didn't start anything: step ${step + 1} can't be done. ${why}`
+
+export const formatTooManySteps = (most: number, asked: number) =>
+  `i can do at most ${most} steps in one go and that's ${asked}, so i didn't start any. ask for fewer and do the rest after.`
 
 /** A reason as a sentence, so that several read apart. */
 const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`)

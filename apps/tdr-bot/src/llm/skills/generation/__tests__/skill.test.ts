@@ -41,6 +41,7 @@ const NULL_PLAN: Plan = {
     count: null,
   },
   inputs: [],
+  steps: [],
 }
 
 const input = (text: string, extra: Partial<SkillInput> = {}): SkillInput => ({

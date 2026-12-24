@@ -108,6 +108,34 @@ describe('GenerationJobsRepository', () => {
     expect(created.estimatedCostUsd).toBeNull()
   })
 
+  it('inserts a chain in one statement and returns it in step order', async () => {
+    const { repo, calls } = fakeDb([
+      jobRow({ id: 'gen_b', stepIndex: 1 }),
+      jobRow({ id: 'gen_a', stepIndex: 0 }),
+    ])
+    const step = {
+      userId: 'u',
+      userName: 'n',
+      guildId: 'g',
+      channelId: 'c',
+      status: 'waiting' as const,
+      taskType: 'text-to-image' as const,
+      model: 'm',
+      endpoint: 'e',
+      estimatedCostUsd: 0.25,
+    }
+    const created = await repo.insertMany([
+      { ...step, id: 'gen_a', stepIndex: 0 },
+      { ...step, id: 'gen_b', stepIndex: 1 },
+    ])
+    expect(calls.map(c => c.method)).toEqual(['insert', 'values', 'returning'])
+    expect(argOf(calls, 'values')).toEqual([
+      expect.objectContaining({ id: 'gen_a', estimatedCostUsd: '0.2500' }),
+      expect.objectContaining({ id: 'gen_b', estimatedCostUsd: '0.2500' }),
+    ])
+    expect(created.map(job => job.id)).toEqual(['gen_a', 'gen_b'])
+  })
+
   it('never returns a string cost', async () => {
     const { repo } = fakeDb([jobRow({ estimatedCostUsd: '1.5000' })])
     const job = await repo.findById('gen_a')

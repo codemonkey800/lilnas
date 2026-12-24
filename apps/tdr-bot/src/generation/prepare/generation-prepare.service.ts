@@ -20,6 +20,8 @@ import {
 import { Notice } from 'src/generation/voice/generation-voice.service'
 import { tagged } from 'src/generation/voice/voice'
 import {
+  formatChainNeedsConfirmation,
+  formatChainSubmitted,
   formatNeedsConfirmation,
   formatSubmitted,
 } from 'src/llm/skills/generation/format'
@@ -61,22 +63,33 @@ function stoppedReason(
 ): string {
   switch (result.kind) {
     case 'refused':
-    case 'error':
       return result.message
+    case 'error':
+      return `${stepPrefix(result)}${result.message}`
     case 'invalid':
-      return result.issues
+      return `${stepPrefix(result)}${result.issues
         .map(issue => `${issue.field}: ${issue.message}`)
-        .join('; ')
+        .join('; ')}`
     case 'incapable': {
       const others = result.alternatives.map(model => model.name)
-      return [
+      return `${stepPrefix(result)}${[
         result.reasons.join('; '),
         others.length > 0 ? `these could: ${others.join(', ')}` : null,
       ]
         .filter(Boolean)
-        .join('. ')
+        .join('. ')}`
     }
   }
+}
+
+/** Which step of a chain could not be built; a failed submit says it itself. */
+function stepPrefix(result: {
+  step?: number
+  laterStepsDropped?: boolean
+}): string {
+  return result.step === undefined || result.laterStepsDropped
+    ? ''
+    : `step ${result.step + 1}: `
 }
 
 /**
@@ -289,34 +302,42 @@ export class GenerationPrepareService implements OnModuleDestroy {
     switch (result.kind) {
       case 'submitted': {
         const { model, estimatedCostUsd } = result.job
+        const { chain } = result
         await this.tell(result.job, {
           operation: 'generation.prepared',
           text: noted(
-            `got the video. ${formatSubmitted(model, estimatedCostUsd)}`,
+            `got the video. ${chain ? formatChainSubmitted(chain) : formatSubmitted(model, estimatedCostUsd)}`,
           ),
           context,
           require: [
             ...require,
-            model,
-            ...(estimatedCostUsd === null ? [] : [formatUsd(estimatedCostUsd)]),
+            ...(chain
+              ? chain.map(step => step.model)
+              : [
+                  model,
+                  ...(estimatedCostUsd === null
+                    ? []
+                    : [formatUsd(estimatedCostUsd)]),
+                ]),
           ],
         })
         return
       }
       case 'needs_confirmation': {
         const { model } = result.job
+        const { chain, costUsd } = result
         await this.tell(
           result.job,
           {
             operation: 'generation.preparedPrice',
             text: noted(
-              `got the video. ${formatNeedsConfirmation(model, result.costUsd, result.note)}`,
+              `got the video. ${chain ? formatChainNeedsConfirmation(chain, costUsd, result.note) : formatNeedsConfirmation(model, costUsd, result.note)}`,
             ),
             context,
             require: [
               ...require,
-              model,
-              formatUsd(result.costUsd),
+              ...(chain ? chain.map(step => step.model) : [model]),
+              formatUsd(costUsd),
               /\byes\b/i,
               /\bno\b/i,
             ],
@@ -357,7 +378,7 @@ export class GenerationPrepareService implements OnModuleDestroy {
   /**
    * Marks a `preparing` row failed and tells the user. A row that has left
    * `preparing` was cancelled, and is left alone and unsaid unless
-   * `tellAnyway`.
+   * `tellAnyway`. The first step of a chain takes the rest with it.
    */
   private async fail(
     job: GenerationJob,
@@ -369,7 +390,19 @@ export class GenerationPrepareService implements OnModuleDestroy {
       status: 'failed',
       error: reason,
     })
-    if (failed || tellAnyway) await this.tell(failed ?? job, notice)
+    if (!failed || !job.chainId) {
+      if (failed || tellAnyway) await this.tell(failed ?? job, notice)
+      return
+    }
+
+    // failed here, before any submit: nothing of the chain ran. Told with the
+    // row as it was, so it is not also reported as one step failing.
+    await this.service.stopLaterSteps(failed)
+    await this.tell(job, {
+      ...notice,
+      text: `${notice.text} none of the steps were run or charged.`,
+      require: [...(notice.require ?? []), 'none of the steps'],
+    })
   }
 
   private async tell(
