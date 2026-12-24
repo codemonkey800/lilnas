@@ -4863,7 +4863,8 @@ phases:
         after: []
         files:
           - apps/tdr-bot/src/api/reminders.controller.ts
-        status: todo
+        status: done
+        commit: c0dec7359c6c5cfd62bf70e5ad19f6f7f1eaea9d
         body: |-
           T40 · Automated push-2 checklist on the dev bot and the admin page, with a report for the owner reported this blocking defect (attempt 1):
 

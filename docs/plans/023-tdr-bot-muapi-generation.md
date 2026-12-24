@@ -2220,3 +2220,8 @@ The endpoint is also on main, where the reminders page calls it only from the re
 generation page (src/app/generation/page.tsx:45, useMembers) calls it on every load.
 curl http://127.0.0.1:8091/api/reminders/members inside the window also returns 500.
 Screenshot: /storage/files/tdr-bot/plan-023/push-2/12-members-error-after-reload-1280.png
+
+### 2026-12-24 · R20 · done
+RemindersController.members() calls guild.members.fetch() only when members.cache.size < guild.memberCount, and concurrent requests share the one in-flight fetch. Otherwise it serves the cache, which the GuildMembers intent keeps current (read in discord.js 14.27.0 source).
+For T40 re-check 12: move the dev bot's trial checkout to a commit containing 61ed7497, load /generation, then reload within 30 s. Not verified against real Discord here, only with fakes.
+Remaining edge: on a freshly restarted bot, if the previous process fetched all members less than about 30 s earlier, the first load can still be rate limited and return 500 until a later request succeeds. So leave about 30 s between the restart and the first load if the old process had just served the page.
