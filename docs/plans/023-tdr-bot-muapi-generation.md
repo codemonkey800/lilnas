@@ -1692,3 +1692,10 @@ Worker
 Limits
 - Fill values are not checked until after the download. An `invalid` result then fails the job and tells the user, with no retry of the fill step.
 - A restart between pricing and the post loses that message. A price question then expires unseen after 30 minutes. A submitted job's result is still delivered.
+
+### 2026-12-23 · T43 · done
+- `GET /generation/jobs` now returns `counts`; each spend row of `GET /generation/summary` has `roomAt` (ISO or null). `api.client.ts` and `useGeneration.ts` needed no change.
+- The status filter shows each count as a trailing detail inside `Select.Item`. The count is aria-hidden and set as the option's description, so option names are still "Failed", "Done" and so on.
+- Counts come from the first page of the current query, so the toolbar count and filter counts are absent while a newly picked filter is loading.
+- Existing page tests that expected "1+ jobs" and "2 jobs" now expect "1 of 2" and "2 of 2".
+- Not checked visually in a browser; layout of the filter counts and the at-cap line is covered only by jsdom tests.

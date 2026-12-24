@@ -3625,7 +3625,8 @@ phases:
           - apps/tdr-bot/src/generation/jobs/
           - apps/tdr-bot/src/app/generation/
           - apps/tdr-bot/src/queries/useGeneration.ts
-        status: todo
+        status: done
+        commit: 806ebba360b8b495f8b7b88e7d7b32caf0c08d71
         body: |-
           The generation admin page (`apps/tdr-bot/src/app/generation/`, route `/generation`)
           was built from the approved mockup `docs/features/tdr-bot/designs/generation.html`
