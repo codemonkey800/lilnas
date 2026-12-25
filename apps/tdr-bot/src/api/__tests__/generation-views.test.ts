@@ -87,9 +87,18 @@ describe('toGenerationJobView', () => {
           source: 'attachment',
           use: 'source',
           name: 'in.png',
+          previewable: true,
         },
-        { ref: 'S1', kind: 'image', source: 'step', use: null, name: null },
+        {
+          ref: 'S1',
+          kind: 'image',
+          source: 'step',
+          use: null,
+          name: null,
+          previewable: false,
+        },
       ],
+      muapiRequestId: 'req-1',
       body: { prompt: 'wave', image_url: 'https://cdn.example/in.png' },
       outputs: [
         {

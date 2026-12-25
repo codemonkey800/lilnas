@@ -190,6 +190,18 @@ export class GenerationInputResolver {
     return ready
   }
 
+  /**
+   * A link to an input's file that works now, for the admin page. Null when
+   * there is none: a page not downloaded yet, or a step that has not run.
+   *
+   * @throws {InputError} When a Discord attachment cannot be re-read.
+   */
+  async currentUrl(input: GenerationInput): Promise<string | null> {
+    if (input.kind === 'page') return null
+    if (input.discord) return this.freshAttachmentUrl(input)
+    return input.url ?? null
+  }
+
   private async readyOne(input: GenerationInput): Promise<GenerationInput> {
     let next = input
     if (input.source === 'reply' || input.source === 'history') {

@@ -62,6 +62,15 @@ export function inputLines(input: GenerationJobView['inputs'][number]) {
   }
 }
 
+/** Redirects to the input's file, with a fresh link where Discord's expired. */
+export function inputFileUrl(jobId: string, ref: string): string {
+  return `/api/generation/jobs/${encodeURIComponent(jobId)}/inputs/${encodeURIComponent(ref)}`
+}
+
+export function muapiUrl(requestId: string): string {
+  return `https://muapi.ai/predictions/${encodeURIComponent(requestId)}`
+}
+
 /**
  * The cost column: what the job counts toward the cap. `~` marks a price not
  * charged yet. Failed and expired jobs count nothing, and so does a cancelled

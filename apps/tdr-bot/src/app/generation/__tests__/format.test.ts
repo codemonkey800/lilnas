@@ -101,6 +101,7 @@ describe('row formatting', () => {
         source: 'attachment',
         use: 'source',
         name: 'market.jpg',
+        previewable: false,
       }),
     ).toEqual({ label: 'Image', value: 'Attachment · market.jpg' })
     expect(
@@ -110,6 +111,7 @@ describe('row formatting', () => {
         source: 'step',
         use: 'reference',
         name: null,
+        previewable: false,
       }),
     ).toEqual({
       label: 'Video, as a reference',

@@ -12,11 +12,16 @@ import {
   Post,
   Put,
   Query,
+  Redirect,
 } from '@nestjs/common'
 import { Client } from 'discord.js'
 
 import { MuapiCatalogService } from 'src/generation/catalog/muapi-catalog.service'
 import { JobStatus, TASK_TYPES } from 'src/generation/generation.types'
+import {
+  GenerationInputResolver,
+  InputError,
+} from 'src/generation/inputs/generation-input-resolver.service'
 import { GenerationJobsRepository } from 'src/generation/jobs/generation-jobs.repository'
 import { MuapiClient } from 'src/generation/muapi/muapi.client'
 import { GenerationPollerService } from 'src/generation/poller/generation-poller.service'
@@ -89,6 +94,7 @@ export class GenerationController {
     private readonly poller: GenerationPollerService,
     private readonly generation: GenerationService,
     private readonly discord: Client,
+    private readonly inputs: GenerationInputResolver,
   ) {}
 
   /** Never returns a key and never throws on a MuAPI failure. */
@@ -227,6 +233,26 @@ export class GenerationController {
         chain: chain.map(step => toGenerationJobView(step, resolve)),
       }),
     }
+  }
+
+  /**
+   * Redirects to an input's file. The page cannot use the stored link: Discord's
+   * are signed and expire.
+   */
+  @Get('jobs/:id/inputs/:ref')
+  @Redirect()
+  async inputFile(
+    @Param('id') id: string,
+    @Param('ref') ref: string,
+  ): Promise<{ url: string }> {
+    const input = (await this.findJob(id)).inputs.find(item => item.ref === ref)
+    try {
+      const url = input && (await this.inputs.currentUrl(input))
+      if (url) return { url }
+    } catch (err) {
+      if (!(err instanceof InputError)) throw err
+    }
+    throw new NotFoundException('That input has no file to show')
   }
 
   /** Cancels on behalf of the job's own user. */

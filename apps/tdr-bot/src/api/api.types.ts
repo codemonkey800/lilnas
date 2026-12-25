@@ -249,7 +249,11 @@ export interface GenerationJobView {
     source: string
     use: string | null
     name: string | null
+    /** `GET /generation/jobs/:id/inputs/:ref` has a file to show. */
+    previewable: boolean
   }[]
+  /** MuAPI's id for the job; null until it accepted it. */
+  muapiRequestId: string | null
   body: Record<string, unknown> | null
   outputs: { publicUrl: string; kind: string; sizeBytes: number }[]
   error: string | null

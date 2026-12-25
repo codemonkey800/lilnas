@@ -73,7 +73,10 @@ export function toGenerationJobView(
       source: input.source,
       use: input.use ?? null,
       name: input.name ?? null,
+      // a page has no file until it is downloaded, nor a step until it has run
+      previewable: input.kind !== 'page' && Boolean(input.discord ?? input.url),
     })),
+    muapiRequestId: job.muapiRequestId,
     body: toBody(job.body),
     outputs: job.outputs.map(output => ({
       publicUrl: output.publicUrl,

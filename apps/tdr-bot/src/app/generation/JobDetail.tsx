@@ -1,7 +1,8 @@
 'use client'
 
-import { Badge } from '@lilnas/ui'
+import { Badge, Icon } from '@lilnas/ui'
 import { cns } from '@lilnas/utils/cns'
+import { useState } from 'react'
 
 import type { GenerationJobView } from 'src/api/api.types'
 import { formatUsd } from 'src/generation/money'
@@ -9,7 +10,9 @@ import { useGenerationJob } from 'src/queries/useGeneration'
 
 import {
   costLabel,
+  inputFileUrl,
   inputLines,
+  muapiUrl,
   shortUrl,
   STATUS_DISPLAY,
   stepNote,
@@ -85,6 +88,80 @@ function Chain({ jobId }: { jobId: string }) {
   )
 }
 
+const MEDIA_CLASS =
+  'max-h-64 max-w-full self-start rounded-md border border-line bg-surface'
+
+/** The file itself; a note once it is gone (downloads last a day). */
+function InputMedia({ src, kind }: { src: string; kind: string }) {
+  const [failed, setFailed] = useState(false)
+
+  if (failed) {
+    return (
+      <p className="text-cap text-ink-3">This file is no longer available.</p>
+    )
+  }
+
+  if (kind === 'video') {
+    return (
+      <video
+        aria-label="Input video"
+        className={MEDIA_CLASS}
+        controls
+        playsInline
+        preload="metadata"
+        src={src}
+        onError={() => setFailed(true)}
+      />
+    )
+  }
+
+  return (
+    <a className="self-start" href={src} rel="noreferrer" target="_blank">
+      <img
+        alt="Input image"
+        className={MEDIA_CLASS}
+        referrerPolicy="no-referrer"
+        src={src}
+        onError={() => setFailed(true)}
+      />
+    </a>
+  )
+}
+
+function Input({
+  jobId,
+  input,
+}: {
+  jobId: string
+  input: GenerationJobView['inputs'][number]
+}) {
+  const { label, value } = inputLines(input)
+  const link = input.name?.match(/^https?:\/\//) ? input.name : null
+
+  return (
+    <li className="flex flex-col gap-1">
+      <span className="text-cap text-ink-3">{label}</span>
+      {input.previewable && (
+        <InputMedia kind={input.kind} src={inputFileUrl(jobId, input.ref)} />
+      )}
+      {link ? (
+        <a
+          className="font-mono text-mono-sm break-all text-accent-hi hover:underline"
+          href={link}
+          rel="noreferrer"
+          target="_blank"
+        >
+          {value}
+        </a>
+      ) : (
+        <span className="font-mono text-mono-sm break-all text-ink-2">
+          {value}
+        </span>
+      )}
+    </li>
+  )
+}
+
 /** What a row opens to: the error, inputs, request, details and chain. */
 export function JobDetail({
   job,
@@ -115,19 +192,10 @@ export function JobDetail({
         <div className="flex min-w-0 flex-col gap-2">
           <Heading>Inputs</Heading>
           {job.inputs.length > 0 ? (
-            <ul aria-label="Inputs" className="flex flex-col gap-2">
-              {job.inputs.map(input => {
-                const { label, value } = inputLines(input)
-
-                return (
-                  <li key={input.ref} className="flex flex-col">
-                    <span className="text-cap text-ink-3">{label}</span>
-                    <span className="font-mono text-mono-sm break-all text-ink-2">
-                      {value}
-                    </span>
-                  </li>
-                )
-              })}
+            <ul aria-label="Inputs" className="flex flex-col gap-3">
+              {job.inputs.map(input => (
+                <Input key={input.ref} jobId={job.id} input={input} />
+              ))}
             </ul>
           ) : (
             <p className="text-cap text-ink-3">
@@ -159,6 +227,17 @@ export function JobDetail({
               </div>
             ))}
           </dl>
+          {job.muapiRequestId && (
+            <a
+              className="inline-flex items-center gap-1 self-start text-cap text-accent-hi hover:underline"
+              href={muapiUrl(job.muapiRequestId)}
+              rel="noreferrer"
+              target="_blank"
+            >
+              View on MuAPI
+              <Icon name="external" size={12} />
+            </a>
+          )}
           {job.costNote && (
             <p className="text-cap text-ink-3">{job.costNote}</p>
           )}

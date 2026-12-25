@@ -1,6 +1,13 @@
 import { ToastProvider } from '@lilnas/ui'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { ApiRequestError } from 'src/api/api.client'
@@ -141,6 +148,7 @@ function job(
     submittedAt: null,
     completedAt: null,
     cancellable: false,
+    muapiRequestId: null,
     ...overrides,
   }
 }
@@ -894,6 +902,7 @@ describe('GenerationPage', () => {
                 source: 'link',
                 use: 'source',
                 name: 'dog.jpg',
+                previewable: false,
               },
             ],
           }),
@@ -923,6 +932,65 @@ describe('GenerationPage', () => {
       )
 
       expect(within(open).queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    it('shows the input files and links to the job on MuAPI', async () => {
+      const user = userEvent.setup()
+      const page = 'https://www.youtube.com/shorts/abc'
+      mockGetJobs.mockResolvedValue(
+        jobs([
+          job('job_1', {
+            muapiRequestId: 'req-1',
+            inputs: [
+              {
+                ref: 'L1',
+                kind: 'video',
+                source: 'page',
+                use: 'source',
+                name: page,
+                previewable: true,
+              },
+              {
+                ref: 'A1',
+                kind: 'image',
+                source: 'attachment',
+                use: 'source',
+                name: 'image.png',
+                previewable: true,
+              },
+            ],
+          }),
+        ]),
+      )
+      renderPage()
+      const found = await row('job_1')
+
+      await user.click(
+        within(found).getByRole('button', { name: 'Show details for job_1' }),
+      )
+
+      const open = within(await table())
+      expect(open.getByLabelText('Input video')).toHaveAttribute(
+        'src',
+        '/api/generation/jobs/job_1/inputs/L1',
+      )
+      expect(
+        open.getByRole('link', { name: `Downloaded from a page · ${page}` }),
+      ).toHaveAttribute('href', page)
+      expect(open.getByRole('link', { name: 'View on MuAPI' })).toHaveAttribute(
+        'href',
+        'https://muapi.ai/predictions/req-1',
+      )
+
+      const image = open.getByRole('img', { name: 'Input image' })
+      expect(image).toHaveAttribute(
+        'src',
+        '/api/generation/jobs/job_1/inputs/A1',
+      )
+      fireEvent.error(image)
+      expect(
+        open.getByText('This file is no longer available.'),
+      ).toBeInTheDocument()
     })
 
     it('shows the steps of a chain in order', async () => {

@@ -7,6 +7,10 @@ import type { CatalogModel } from 'src/generation/catalog/muapi-catalog.service'
 import { MuapiCatalogService } from 'src/generation/catalog/muapi-catalog.service'
 import { JOB_STATUSES, JobStatus } from 'src/generation/generation.types'
 import {
+  GenerationInputResolver,
+  InputError,
+} from 'src/generation/inputs/generation-input-resolver.service'
+import {
   GenerationJob,
   GenerationJobsRepository,
 } from 'src/generation/jobs/generation-jobs.repository'
@@ -51,6 +55,7 @@ function build(options: Options = {}) {
     poller as GenerationPollerService,
     {} as GenerationService,
     {} as Client,
+    {} as GenerationInputResolver,
   )
 
   return { controller, catalog, jobs }
@@ -221,6 +226,7 @@ describe('GenerationController admin routes', () => {
     updatedAt: jest.fn(),
   }
   const generation = { cancel: jest.fn() }
+  const inputs = { currentUrl: jest.fn() }
   const discord = {
     guilds: {
       cache: {
@@ -258,6 +264,7 @@ describe('GenerationController admin routes', () => {
         { provide: GenerationPollerService, useValue: {} },
         { provide: GenerationService, useValue: generation },
         { provide: Client, useValue: discord },
+        { provide: GenerationInputResolver, useValue: inputs },
       ],
     }).compile()
     app = module.createNestApplication({ logger: false })
@@ -286,6 +293,47 @@ describe('GenerationController admin routes', () => {
     jobs.chargedSince.mockResolvedValue([])
     jobs.countByStatus.mockResolvedValue(byStatus())
     jobs.list.mockResolvedValue([])
+  })
+
+  describe('GET /generation/jobs/:id/inputs/:ref', () => {
+    const input = { ref: 'A1', kind: 'image', source: 'attachment' } as const
+    const open = (ref: string) =>
+      fetch(`${base}/generation/jobs/gen_1/inputs/${ref}`, {
+        redirect: 'manual',
+      })
+
+    beforeEach(() => {
+      jobs.findById.mockResolvedValue(job({ inputs: [input] }))
+    })
+
+    it('redirects to a link that works now', async () => {
+      inputs.currentUrl.mockResolvedValue('https://cdn.example/in.png?fresh')
+
+      const res = await open('A1')
+
+      expect(res.status).toBe(302)
+      expect(res.headers.get('location')).toBe(
+        'https://cdn.example/in.png?fresh',
+      )
+      expect(inputs.currentUrl).toHaveBeenCalledWith(input)
+    })
+
+    it('is not found for an input the job does not have', async () => {
+      expect((await open('A2')).status).toBe(404)
+      expect(inputs.currentUrl).not.toHaveBeenCalled()
+    })
+
+    it('is not found when there is no file', async () => {
+      inputs.currentUrl.mockResolvedValue(null)
+
+      expect((await open('A1')).status).toBe(404)
+    })
+
+    it('is not found when the attachment is gone', async () => {
+      inputs.currentUrl.mockRejectedValue(new InputError('gone'))
+
+      expect((await open('A1')).status).toBe(404)
+    })
   })
 
   describe('GET /generation/settings', () => {
