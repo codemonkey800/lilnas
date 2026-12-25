@@ -528,3 +528,41 @@ name). On the box, with the examples in `scripts/gpu/blender-examples/`:
 
 After a render the idle check sees no job lock and no GPU process, so the box suspends
 after the usual 30 minutes (see Wake and sleep); `gpu-blender status` shows the jobs.
+
+## FigCraft and EffectCraft
+
+The headless CLIs of [ArtCraft](https://getartcraft.com)'s
+[FigCraft](https://getartcraft.com/apps/figcraft) and
+[EffectCraft](https://getartcraft.com/apps/effectcraft), installed natively on
+the box as the AUR packages `figcraft-bin` and `effectcraft-bin`, which repack
+the official GitHub release binaries. CI never installs them.
+
+Install or upgrade from lilnas, with the box awake (`scripts/wake-gpu.sh`). The
+box has no AUR helper or `base-devel`, so package them on lilnas. `makepkg -d`
+only packages: nothing is installed on lilnas. Read each `PKGBUILD` before
+running `makepkg`, which executes it:
+
+```bash
+d=$(mktemp -d)
+for p in figcraft-bin effectcraft-bin; do
+  git clone https://aur.archlinux.org/$p.git "$d/$p"
+done
+less "$d"/*-bin/PKGBUILD
+for p in figcraft-bin effectcraft-bin; do (cd "$d/$p" && PKGDEST="$d" makepkg -d); done
+
+B=$(ssh 192.168.1.97 mktemp -d)
+scp "$d"/*.pkg.tar.zst 192.168.1.97:"$B"/
+ssh 192.168.1.97 "sudo pacman -U --noconfirm $B/*.pkg.tar.zst; rm -rf $B"
+rm -rf "$d"
+```
+
+Run a job under a lock, or the box can suspend in the middle of it (see Job
+locks):
+
+```bash
+ssh 192.168.1.97 lilnas-gpu-job run <name> -- effectcraft-cli render --comp <comp> --out <file.mp4>
+```
+
+`effectcraft-cli bench --gpu` renders on the 4090 over Vulkan. `effectcraft-cli
+render` reports a software compositor and a software H.264 encoder in a CLI
+session, so a CLI export does not use the GPU.
