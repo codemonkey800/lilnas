@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common'
 import { Counter, Gauge, Histogram, register } from '@prometheus-io/client'
 
-type MessageHandler = 'chat' | 'keywords'
+type MessageHandler = 'chat' | 'christmas' | 'keywords'
 type HandledStatus = 'success' | 'error'
 type LlmStatus = 'success' | 'error'
 type ImageGenerationStatus = 'success' | 'error'
@@ -9,7 +9,11 @@ type ResponseSentStatus =
   'success' | 'shortened' | 'truncated' | 'error' | 'fallback'
 type ReminderType = 'recurring' | 'one_time'
 
-const MESSAGE_HANDLERS: readonly MessageHandler[] = ['chat', 'keywords']
+const MESSAGE_HANDLERS: readonly MessageHandler[] = [
+  'chat',
+  'christmas',
+  'keywords',
+]
 const OUTCOME_STATUSES: readonly (
   HandledStatus | LlmStatus | ImageGenerationStatus
 )[] = ['success', 'error']

@@ -32,6 +32,7 @@ export const OPERATIONS = [
   'emoji.describe',
   'emoji.describe.batch',
   'response.shorten',
+  'christmas.greet',
   'playground.chat',
   'reminder.extract',
   'reminder.confirm',
