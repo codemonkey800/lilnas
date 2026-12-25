@@ -83,7 +83,8 @@ function jobsWord(n: number): string {
 /**
  * The only gate between a request and a paid MuAPI call: configured, switched
  * on, on the allowlist, within the concurrency limits, under the 24-hour cap,
- * and either cheap enough to run or confirmed by the user.
+ * and either cheap enough to run or confirmed by the user. An owner skips the
+ * concurrency limits and the cap, but is still asked about the price.
  */
 @Injectable()
 export class GenerationGuardService {
@@ -109,6 +110,7 @@ export class GenerationGuardService {
     const settings = await this.settings.get()
     const refusal = await this.checkAccess(userId, settings.enabled)
     if (refusal) return refusal
+    if (this.settings.isOwner(userId)) return null
 
     const userActive = await this.jobs.countActive(userId)
     if (userActive >= settings.maxConcurrentPerUser) {
@@ -188,14 +190,16 @@ export class GenerationGuardService {
     const refusal = await this.checkAccess(userId, settings.enabled)
     if (refusal) return refusal
 
-    const since = new Date(this.now() - DAY_MS)
-    const spent = roundUsd(await this.jobs.spentSince(userId, since))
-    if (roundUsd(spent + costUsd) > settings.dailyCapUsd) {
-      const left = Math.max(0, roundUsd(settings.dailyCapUsd - spent))
-      return refuse(
-        'daily_cap',
-        `that would take you over today's ${formatUsd(settings.dailyCapUsd)} limit (${formatUsd(spent)} used). you have ${formatUsd(left)} left.`,
-      )
+    if (!this.settings.isOwner(userId)) {
+      const since = new Date(this.now() - DAY_MS)
+      const spent = roundUsd(await this.jobs.spentSince(userId, since))
+      if (roundUsd(spent + costUsd) > settings.dailyCapUsd) {
+        const left = Math.max(0, roundUsd(settings.dailyCapUsd - spent))
+        return refuse(
+          'daily_cap',
+          `that would take you over today's ${formatUsd(settings.dailyCapUsd)} limit (${formatUsd(spent)} used). you have ${formatUsd(left)} left.`,
+        )
+      }
     }
 
     if (!confirmed && (lengthUnknown || costUsd >= settings.autoRunMaxUsd)) {

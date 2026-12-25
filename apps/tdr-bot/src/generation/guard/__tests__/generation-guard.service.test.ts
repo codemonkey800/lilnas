@@ -20,6 +20,7 @@ interface Setup {
   countActive: jest.Mock
   spentSince: jest.Mock
   isAllowed: jest.Mock
+  isOwner: jest.Mock
   settings: GenerationSettings
 }
 
@@ -40,6 +41,7 @@ function setup(
   const countActive = jest.fn().mockResolvedValue(0)
   const spentSince = jest.fn().mockResolvedValue(0)
   const isAllowed = jest.fn().mockResolvedValue(true)
+  const isOwner = jest.fn().mockReturnValue(false)
 
   const client = {
     configured: opts.configured ?? true,
@@ -52,13 +54,22 @@ function setup(
   const settingsService = {
     get: jest.fn().mockImplementation(async () => settings),
     isAllowed,
+    isOwner,
   } as unknown as GenerationSettingsService
 
   const guard = new GenerationGuardService(client, jobs, settingsService, {
     now: () => NOW,
   })
 
-  return { guard, estimateCost, countActive, spentSince, isAllowed, settings }
+  return {
+    guard,
+    estimateCost,
+    countActive,
+    spentSince,
+    isAllowed,
+    isOwner,
+    settings,
+  }
 }
 
 function estimate(costUsd: number) {
@@ -125,6 +136,21 @@ describe('GenerationGuardService', () => {
       const { guard, countActive } = setup({ maxConcurrentTotal: 4 })
       countActive.mockImplementation(async (id?: string) => (id ? 0 : 3))
       await expect(guard.precheck(USER)).resolves.toBeNull()
+    })
+
+    it('lets an owner go on past both concurrency limits', async () => {
+      const { guard, countActive, isOwner } = setup()
+      isOwner.mockReturnValue(true)
+      countActive.mockResolvedValue(99)
+      await expect(guard.precheck(USER)).resolves.toBeNull()
+    })
+
+    it('still refuses an owner when generation is disabled', async () => {
+      const { guard, isOwner } = setup({ enabled: false })
+      isOwner.mockReturnValue(true)
+      await expect(guard.precheck(USER)).resolves.toMatchObject({
+        reason: 'disabled',
+      })
     })
 
     describe('precedence', () => {
@@ -406,6 +432,24 @@ describe('GenerationGuardService', () => {
         guard.decide({ ...DECIDE, costUsd: 0.01 }),
       ).resolves.toMatchObject({
         reason: 'not_allowed',
+      })
+    })
+
+    it('runs an owner’s cheap job however much they have spent', async () => {
+      const { guard, spentSince, isOwner } = setup({ dailyCapUsd: 0 })
+      isOwner.mockReturnValue(true)
+      spentSince.mockResolvedValue(100)
+      await expect(guard.decide({ ...DECIDE, costUsd: 0.01 })).resolves.toEqual(
+        { action: 'run', costUsd: 0.01 },
+      )
+    })
+
+    it('still asks an owner about an expensive job over the cap', async () => {
+      const { guard, isOwner } = setup({ dailyCapUsd: 10 })
+      isOwner.mockReturnValue(true)
+      await expect(guard.decide({ ...DECIDE, costUsd: 50 })).resolves.toEqual({
+        action: 'confirm',
+        costUsd: 50,
       })
     })
 

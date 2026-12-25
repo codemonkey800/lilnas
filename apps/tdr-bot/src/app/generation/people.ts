@@ -54,7 +54,8 @@ export function withoutUser(ids: readonly string[], id: string): string[] {
 
 export interface SpendRow extends Person {
   spentUsd: number
-  capUsd: number
+  /** Null for an owner, who has no cap. */
+  capUsd: number | null
   atCap: boolean
   /** ISO time there is room again; null when below the cap or unknown. */
   roomAt: string | null
@@ -85,13 +86,15 @@ export function spendRows(
     .map(id => {
       const row = spend.find(r => r.userId === id)
       const spentUsd = row?.spentUsd ?? 0
-      const capUsd = row?.capUsd ?? settings.dailyCapUsd
+      const capUsd = settings.ownerUserIds.includes(id)
+        ? null
+        : (row?.capUsd ?? settings.dailyCapUsd)
 
       return {
         ...toPerson(id, members, row?.userName),
         spentUsd,
         capUsd,
-        atCap: spentUsd > 0 && spentUsd >= capUsd,
+        atCap: capUsd !== null && spentUsd > 0 && spentUsd >= capUsd,
         roomAt: row?.roomAt ?? null,
       }
     })
@@ -99,5 +102,7 @@ export function spendRows(
 }
 
 export function spendDetail(row: Pick<SpendRow, 'spentUsd' | 'capUsd'>) {
-  return `${formatUsd(row.spentUsd)} of ${formatUsd(row.capUsd)}`
+  return row.capUsd === null
+    ? `${formatUsd(row.spentUsd)}, no cap`
+    : `${formatUsd(row.spentUsd)} of ${formatUsd(row.capUsd)}`
 }

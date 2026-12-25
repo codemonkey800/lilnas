@@ -151,9 +151,14 @@ export class GenerationSettingsService {
     return [...new Set(ids)]
   }
 
+  /** An owner is always allowed, with no spend cap and no job limit. */
+  isOwner(userId: string): boolean {
+    return this.ownerUserIds().includes(userId)
+  }
+
   /** Owners plus allowedUserIds. */
   async isAllowed(userId: string): Promise<boolean> {
-    if (this.ownerUserIds().includes(userId)) return true
+    if (this.isOwner(userId)) return true
     return (await this.get()).allowedUserIds.includes(userId)
   }
 

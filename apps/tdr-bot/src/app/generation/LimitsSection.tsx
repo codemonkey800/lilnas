@@ -176,7 +176,7 @@ export function LimitsSection({
 
   return (
     <SectionCard
-      subtitle="What one request, one person and the whole bot may spend."
+      subtitle="What one request, one person and the whole bot may spend. Owners have no cap or job limit."
       title="Limits"
     >
       <form className="flex flex-col gap-5" noValidate onSubmit={save}>

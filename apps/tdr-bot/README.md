@@ -144,7 +144,7 @@ bucket on `storage.lilnas.io` and kept for 30 days.
 | `MUAPI_API_KEY`               | `.env.prod` (encrypted)        | Real key, read only by the production process. Generations cost real money.                                            |
 | `MUAPI_SANDBOX_API_KEY`       | `.env.dev` (gitignored)        | Test key for dev and live tests. Returns mock results and is not charged.                                              |
 | `MUAPI_USE_LIVE_KEY`          | any non-production env         | Set to `true` to make a non-production process use the real key instead of the sandbox key. It then spends real money. |
-| `GENERATION_ALLOWED_USER_IDS` | `.env.prod` (encrypted)        | Comma-separated Discord user IDs allowed to generate. Nobody can generate while it is unset.                           |
+| `GENERATION_ALLOWED_USER_IDS` | `.env.prod` (encrypted)        | Comma-separated owner IDs: may generate with no spend cap or job limit. Others are added on the admin page.            |
 | `GENERATION_BUCKET`           | env, defaults to `generations` | Bucket the results are copied to.                                                                                      |
 
 To rotate the key, run

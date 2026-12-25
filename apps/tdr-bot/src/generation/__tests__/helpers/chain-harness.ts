@@ -242,6 +242,7 @@ export function chainHarness(extraModels: MuapiModelDetail[] = []) {
   const settingsService = {
     get: jest.fn(async () => settings),
     isAllowed: jest.fn(async () => true),
+    isOwner: jest.fn(() => false),
   }
 
   const prices: Record<string, number> = {

@@ -217,6 +217,7 @@ describe('GenerationController admin routes', () => {
     get: jest.fn(),
     update: jest.fn(),
     ownerUserIds: jest.fn(),
+    isOwner: jest.fn(),
     updatedAt: jest.fn(),
   }
   const generation = { cancel: jest.fn() }
@@ -483,6 +484,26 @@ describe('GenerationController admin routes', () => {
       const day = 24 * 60 * 60 * 1000
       expect(since.getTime()).toBeGreaterThanOrEqual(before - day)
       expect(since.getTime()).toBeLessThanOrEqual(Date.now() - day)
+    })
+
+    it('gives an owner no cap and no time of next room', async () => {
+      settings.isOwner.mockImplementation((id: string) => id === 'u1')
+      jobs.spentSinceByUser.mockResolvedValue([
+        { userId: 'u1', userName: 'stored', spentUsd: 50 },
+      ])
+
+      const res = await get('/summary')
+
+      expect(res.body.spend).toEqual([
+        {
+          userId: 'u1',
+          userName: 'Ada',
+          spentUsd: 50,
+          capUsd: null,
+          roomAt: null,
+        },
+      ])
+      expect(jobs.chargedSince).not.toHaveBeenCalled()
     })
 
     it('says when a person at the cap next has room', async () => {

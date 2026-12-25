@@ -221,7 +221,8 @@ export interface GenerationSummary {
     userId: string
     userName: string
     spentUsd: number
-    capUsd: number
+    /** Null for an owner, who has no cap. */
+    capUsd: number | null
     /**
      * ISO time the person next has room under the cap. Null below the cap, and
      * when no job leaving the window can make room.

@@ -72,12 +72,21 @@ export function SpendSection({
                   src={row.avatarUrl ?? undefined}
                 />
                 <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                  <Meter
-                    detail={spendDetail(row)}
-                    label={row.name}
-                    max={row.capUsd}
-                    value={row.spentUsd}
-                  />
+                  {row.capUsd === null ? (
+                    <p className="flex items-baseline justify-between gap-3 text-sm text-ink">
+                      <span>{row.name}</span>
+                      <span className="text-ink-3 tabular-nums">
+                        {spendDetail(row)}
+                      </span>
+                    </p>
+                  ) : (
+                    <Meter
+                      detail={spendDetail(row)}
+                      label={row.name}
+                      max={row.capUsd}
+                      value={row.spentUsd}
+                    />
+                  )}
                   {row.atCap && <AtCapNote roomAt={row.roomAt} />}
                 </div>
               </li>

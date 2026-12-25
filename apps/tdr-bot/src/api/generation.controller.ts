@@ -166,14 +166,23 @@ export class GenerationController {
       balanceUsd,
       activeJobs,
       spend: await Promise.all(
-        spend.map(async row => ({
-          userId: row.userId,
-          userName:
-            resolve.userName(row.userId) ?? (row.userName || row.userId),
-          spentUsd: row.spentUsd,
-          capUsd: settings.dailyCapUsd,
-          roomAt: await this.readRoomAt(row, settings.dailyCapUsd, since),
-        })),
+        spend.map(async row => {
+          const capUsd = this.settings.isOwner(row.userId)
+            ? null
+            : settings.dailyCapUsd
+
+          return {
+            userId: row.userId,
+            userName:
+              resolve.userName(row.userId) ?? (row.userName || row.userId),
+            spentUsd: row.spentUsd,
+            capUsd,
+            roomAt:
+              capUsd === null
+                ? null
+                : await this.readRoomAt(row, capUsd, since),
+          }
+        }),
       ),
     }
   }

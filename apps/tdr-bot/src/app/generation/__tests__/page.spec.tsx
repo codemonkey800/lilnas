@@ -618,9 +618,11 @@ describe('GenerationPage', () => {
       expect(sam).toHaveAttribute('aria-valuenow', '0.92')
       expect(sam).toHaveAttribute('aria-valuemax', '10')
       expect(spend).toHaveTextContent('$0.92 of $10.00')
+      // the owner has no cap, so nothing to meter
+      expect(spend).toHaveTextContent('$0, no cap')
       expect(
-        within(spend).getByRole('meter', { name: 'Jeremy' }),
-      ).toHaveAttribute('aria-valuenow', '0')
+        within(spend).queryByRole('meter', { name: 'Jeremy' }),
+      ).not.toBeInTheDocument()
       expect(within(spend).queryByText(/At the cap/)).not.toBeInTheDocument()
     })
 

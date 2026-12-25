@@ -78,13 +78,14 @@ describe('people', () => {
       ['Removed', 1, false],
       ['Jeremy', 0, false],
     ])
+    expect(rows.map(r => r.capUsd)).toEqual([10, 10, null])
     expect(rows.map(r => r.roomAt)).toEqual([
       '2026-12-13T03:10:00.000Z',
       null,
       null,
     ])
     expect(spendDetail(rows[0])).toBe('$10.00 of $10.00')
-    expect(spendDetail(rows[2])).toBe('$0 of $10.00')
+    expect(spendDetail(rows[2])).toBe('$0, no cap')
   })
 
   it('does not call a $0 spender capped when the cap is $0', () => {
